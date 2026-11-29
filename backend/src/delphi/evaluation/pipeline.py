@@ -1,0 +1,199 @@
+"""One evaluation, end to end (docs/22 §1, #124): generate the profile, train sensing, replay
+every policy, work each policy's holds through the investigation queue, compute the metrics
+with their CIs, and render the report.
+
+The steps are the modules' own; this joins them in the docs/22 §1 order:
+
+1. ``generate_dataset``, in memory;
+2. ``train_and_score``: the sensing prior of every stream payment;
+3. ``run_policies``: B1, B2, DELPHI and its two ablations, each on its own bank;
+4. the queue (§3), per policy, all sharing one evidence oracle:
+   - B1 and B2 work the full checklist in FIFO order, from the sensing prior;
+   - DELPHI and its ablations follow the planner, in SLA-then-expected-loss order, from the
+     session's posterior;
+5. ``settle``: released holds execute, confirmed frauds are declined, and each disposition
+   gives its labels;
+6. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
+7. ``render_report``: the §5–6 markdown.
+
+Labels: the label coverage the report states is over held payments (docs/12 §4), and a held
+payment's labels are the ones its case gives when disposed (§3). The simulator's later labels
+(docs/14 §7, complaints about executed payments) enter no reported metric, so the stream's
+labels are the queue's.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
+from datetime import date, timedelta
+from uuid import UUID
+
+from delphi.engine import CompiledProfile, compile_profile
+from delphi.evaluation.config import EvaluationConfig
+from delphi.evaluation.delphi_policy import Delphi
+from delphi.evaluation.evidence import build_oracle
+from delphi.evaluation.harness import WORKERS, run_policies
+from delphi.evaluation.metrics import Estimate, evaluate_policy
+from delphi.evaluation.outcomes import LabelRecord, PaymentOutcome
+from delphi.evaluation.queue import (
+    QUEUED_DECISIONS,
+    EvidenceOracle,
+    Investigate,
+    Order,
+    by_sla_then_expected_loss,
+    checklist,
+    fifo,
+    held_payments,
+    navigator,
+    run_queue,
+    settle,
+)
+from delphi.evaluation.replay import B1, B2, Policy
+from delphi.evaluation.report import Reproducibility, render_report
+from delphi.evaluation.sensing import HarnessSensing, train_and_score
+from delphi.guardian.api import session_prior
+from delphi.kb.canonical import content_sha256
+from delphi.kb.model import KnowledgeBase
+from delphi.sim.dataset import Dataset, generate_dataset
+from delphi.sim.generator_config import GeneratorConfig
+from delphi.sim.response_models import ResponseModels
+
+GUARDIAN = "GUARDIAN_PAYMENT"
+CASE = "CASE_PAYMENT_HOLD"
+BASELINES = frozenset({"B1", "B2"})  # the checklist investigators; every other policy is DELPHI's
+
+
+@dataclass(frozen=True, slots=True)
+class Evaluation:
+    """One run's results: each policy's settled outcomes, labels and metrics."""
+
+    outcomes: Mapping[str, tuple[PaymentOutcome, ...]]
+    labels: Mapping[str, tuple[LabelRecord, ...]]
+    results: Mapping[str, Mapping[str, Estimate]]
+
+
+def policies(
+    kb: KnowledgeBase, config: GeneratorConfig, profile: CompiledProfile, sensing: HarnessSensing
+) -> list[Policy]:
+    """docs/22 §2: the baselines, DELPHI, and its two ablations."""
+    inputs = sensing.inputs
+    return [
+        B1(config, kb.config.classifiers.new_device_days),
+        B2(config, profile, inputs),
+        Delphi(kb, profile, inputs),
+        Delphi.myopic(kb, profile, sensing=inputs),
+        Delphi.no_active(kb, profile, sensing=inputs),
+    ]
+
+
+def sensing_prior(
+    profile: CompiledProfile, sensing: HarnessSensing
+) -> Callable[[UUID], Mapping[str, float]]:
+    """A payment's sensing prior by hypothesis: the belief a B1 or B2 case opens with (§3)."""
+
+    def prior(payment_id: UUID) -> Mapping[str, float]:
+        built = session_prior(profile, sensing.inputs[payment_id]).prior
+        return dict(zip(profile.hypotheses, map(float, built), strict=True))
+
+    return prior
+
+
+def investigation(
+    policy: str,
+    case: CompiledProfile,
+    kb: KnowledgeBase,
+    oracle: EvidenceOracle,
+    config: EvaluationConfig,
+    *,
+    seed: int,
+) -> tuple[Investigate, Order]:
+    """How ``policy``'s holds are worked (§3): the checklist in FIFO order for the baselines,
+    the planner in SLA-then-expected-loss order for DELPHI and its ablations."""
+    if policy in BASELINES:
+        return checklist(case, kb, oracle, config.queue), fifo
+    return (
+        navigator(case, kb, oracle, config.queue, seed=seed),
+        by_sla_then_expected_loss(case, kb),
+    )
+
+
+def evaluate_dataset(
+    dataset: Dataset,
+    kb: KnowledgeBase,
+    generator: GeneratorConfig,
+    models: ResponseModels,
+    config: EvaluationConfig,
+    *,
+    seed: int,
+    workers: int = WORKERS,
+) -> Evaluation:
+    """Steps 2–6 on a generated dataset."""
+    guardian = compile_profile(kb, GUARDIAN)
+    case = compile_profile(kb, CASE)
+    sensing = train_and_score(dataset, kb, generator)
+    run = run_policies(
+        dataset,
+        policies(kb, generator, guardian, sensing),
+        seed=seed,
+        models=models,
+        workers=workers,
+    )
+    held = {
+        o.payment_id
+        for outcomes in run.outcomes.values()
+        for o in outcomes
+        if o.decision in QUEUED_DECISIONS
+    }
+    oracle = build_oracle(dataset, kb, models, seed=seed, payments=held)
+    prior = sensing_prior(guardian, sensing)
+    window = generator.profiles[dataset.population.profile].window_days or 0
+    until = dataset.population.history_end + timedelta(days=window)
+    settled: dict[str, tuple[PaymentOutcome, ...]] = {}
+    labels: dict[str, tuple[LabelRecord, ...]] = {}
+    results: dict[str, Mapping[str, Estimate]] = {}
+    for name, outcomes in run.outcomes.items():
+        investigate, order = investigation(name, case, kb, oracle, config, seed=seed)
+        resolutions = run_queue(
+            held_payments(outcomes, prior), investigate, order, config.queue, until=until
+        )
+        done, given = settle(outcomes, resolutions)
+        settled[name], labels[name] = tuple(done), tuple(given)
+        results[name] = evaluate_policy(
+            done, given, kb_hypotheses=frozenset(kb.hypotheses), config=config
+        )
+    return Evaluation(settled, labels, results)
+
+
+def evaluate(
+    profile: str,
+    kb: KnowledgeBase,
+    generator: GeneratorConfig,
+    models: ResponseModels,
+    config: EvaluationConfig,
+    *,
+    seed: int,
+    generator_version: int,
+    git_sha: str,
+    on: date,
+    workers: int = WORKERS,
+) -> tuple[Evaluation, str]:
+    """docs/22 §1 on ``profile``: the run and its report."""
+    dataset = generate_dataset(generator, profile, kb=kb)
+    run = evaluate_dataset(dataset, kb, generator, models, config, seed=seed, workers=workers)
+    reproducibility = Reproducibility(
+        dataset_id=f"{profile} profile, generated in memory",
+        generator_version=str(generator_version),
+        seeds={
+            "dataset": generator.profiles[profile].seed,
+            "replay": seed,
+            "bootstrap": config.bootstrap.seed,
+        },
+        kb_version=kb.name,
+        kb_sha256=content_sha256(kb),
+        git_sha=git_sha,
+    )
+    report = render_report(
+        run.results, targets=config.targets, reproducibility=reproducibility, on=on
+    )
+    return run, report

@@ -61,8 +61,17 @@ sampled every 0.2 s during the replay.
   own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 
-Before batching, scoring the stream row by row took about 106 minutes. The CLI and job entry
-point that writes the report comes with #124.
+Before batching, scoring the stream row by row took about 106 minutes.
+
+**Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
+`docs/reports/evaluation-<date>.md` (`delphi.evaluation.pipeline`). It uses no database.
+`--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
+least memory. `--profile test` runs in seconds, for checking the pipeline. Step 8's
+`evaluations.metrics` table and the `RUN_EVALUATION` job come with the evaluation page (#125).
+- **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
+  payment's labels are those its case gives when it is disposed (§3). The simulator's later
+  labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run
+  uses only the queue's labels.
 
 **Implementation (#123).**
 - **Stream** (`delphi.evaluation.stream`): the window's sessions in initiation order (ties by

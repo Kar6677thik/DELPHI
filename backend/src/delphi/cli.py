@@ -27,6 +27,9 @@ from sqlalchemy import Engine, text
 from delphi.api.app import create_app
 from delphi.api.contract import OPENAPI_FILE, openapi_document
 from delphi.chase.jobs import register_chase_jobs
+from delphi.evaluation.config import load_evaluation_config
+from delphi.evaluation.harness import WORKERS as EVAL_WORKERS
+from delphi.evaluation.pipeline import evaluate
 from delphi.guardian.api import (
     LiveGuardian,
     WorkerGuardian,
@@ -517,6 +520,35 @@ def _llm_eval(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+# docs/22 §1: the profiles with an evaluation window (`demo` has none).
+EVAL_PROFILES = ("test", "eval")
+EVAL_SEED = 7  # docs/22 §1: the replay's seed, as the `eval` profile's
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    """docs/22 §1: one evaluation run in memory, written as the report. It uses no database:
+    the dataset is generated, and the policies replayed, in this process."""
+    kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
+    today = datetime.now(UTC).date()
+    run, report = evaluate(
+        args.profile,
+        kb,
+        load_generator_config(),
+        load_response_models(),
+        load_evaluation_config(),
+        seed=args.seed,
+        generator_version=load_config().generator_version,
+        git_sha=args.git_sha,
+        on=today,
+        workers=args.workers,
+    )
+    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / f"evaluation-{today.isoformat()}.md"
+    out.write_text(report, encoding="utf-8")
+    held = {name: sum(o.held_at is not None for o in rows) for name, rows in run.outcomes.items()}
+    print(f"evaluate: {args.profile}; holds per policy {held}; report written to {out}")
+    return 0
+
+
 # The schemas whose tables the restore check counts (docs/17).
 RESTORE_SCHEMAS = ("delphi", "bank")
 
@@ -611,6 +643,26 @@ def build_parser() -> argparse.ArgumentParser:
     llm_eval.add_argument("--cases", default=str(CASES_FILE), help="the eval cases (JSONL)")
     llm_eval.add_argument("--out", help="default: docs/reports/llm-eval-<date>.md")
     llm_eval.set_defaults(func=_llm_eval)
+
+    evaluation = sub.add_parser(
+        "evaluate", help="run the evaluation in memory and write its report (docs/22)"
+    )
+    evaluation.add_argument("--profile", default="test", choices=EVAL_PROFILES)
+    evaluation.add_argument("--seed", type=int, default=EVAL_SEED, help="the replay's seed")
+    evaluation.add_argument(
+        "--workers",
+        type=int,
+        default=int(os.environ.get("DELPHI_EVAL_WORKERS", EVAL_WORKERS)),
+        help="replay worker processes (DELPHI_EVAL_WORKERS; 1 uses the least memory)",
+    )
+    evaluation.add_argument(
+        "--kb", default=str(_REPO_KB_DIR), help="KB v1 directory (default: kb/)"
+    )
+    evaluation.add_argument(
+        "--git-sha", default=os.environ.get("DELPHI_VERSION", "dev"), help="for the report"
+    )
+    evaluation.add_argument("--out", help="default: docs/reports/evaluation-<date>.md")
+    evaluation.set_defaults(func=_evaluate)
 
     sub.add_parser(
         "verify-restore",
