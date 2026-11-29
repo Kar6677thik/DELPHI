@@ -163,6 +163,43 @@ def test_closing_stores_the_metrics_of_a_lien_placed_in_the_same_run(
     assert metrics["recovered_in_golden_hour_paise"] == 0
 
 
+def test_a_ticket_settled_after_a_manual_close_updates_the_metrics(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#258 review: an investigator closes the operation before CFCFRMS acknowledges its
+    ticket. The ticket still settles (docs/10 §5), and the lien it places within the golden
+    hour reaches the stored metrics, though a closed operation is never re-traced."""
+    client, _ = writer
+    view, _external, _ticket = _ticketed(client, env)
+    closed = _post(client, f"/chase/operations/{view['id']}/close", {})
+    assert closed.status_code == 200 and closed.json()["status"] == "CLOSED"
+    before = _stored_metrics(env, view["id"])
+    assert before["tracing_delay_s"] is None and before["recovered_in_golden_hour_paise"] == 0
+    env.clock.advance(ACK_AFTER)  # within the golden hour
+    assert _settle(env, ACK_AFTER) == {"acknowledged": 1, "expired": 0}
+    lien = _lien(client, view["id"])
+    assert lien["status"] == "PLACED"  # the post-close settlement still happens
+    after = _stored_metrics(env, view["id"])
+    assert after["tracing_delay_s"] is not None and after["tracing_delay_s"] > 0
+    assert after["recovered_in_golden_hour_paise"] == lien["amount_paise"] > 0
+    assert after["golden_hour_recovery_ratio"] > 0
+    with env.owner.connect() as conn:
+        status = conn.execute(
+            select(chase_operations.c.status).where(chase_operations.c.id == UUID(view["id"]))
+        ).scalar_one()
+    assert status == "CLOSED"
+
+
+def _stored_metrics(env: Env, op_id: str) -> dict[str, Any]:  # noqa: F811
+    with env.owner.connect() as conn:
+        return dict(
+            conn.execute(
+                select(chase_operations.c.metrics).where(chase_operations.c.id == UUID(op_id))
+            ).scalar_one()
+        )
+
+
 def test_release_and_manual_close(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811

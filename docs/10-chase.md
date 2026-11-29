@@ -177,7 +177,9 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
     `work_mem`, and at most `DELPHI_CHASE_RETRACE_MAX_PER_RUN` (50) per run; the next run
     carries on. Each batch takes advisory lock 56 and the run stops while another holds it.
   - The re-trace refreshes the operation's `metrics` (§6, `chase.metrics`), from each lien's
-    `taint_at_approval_paise`, since the re-trace overwrites the candidates' taint.
+    `taint_at_approval_paise`, since the re-trace overwrites the candidates' taint. A closed
+    operation is never re-traced, so closing stores its metrics, and a ticket that settles after
+    the close refreshes them, so a lien placed then still counts (#258 review).
   - `SIM_TICK` step 1 (`sim.tick`, registered when `DELPHI_SIMULATION_ENABLED`) executes the
     ring's due transfers. A mule moves only what its balance holds beyond its PLACED liens (doc 14
     §9), so a liened amount stays put. The tick takes the payers' lien-account locks (class 52)

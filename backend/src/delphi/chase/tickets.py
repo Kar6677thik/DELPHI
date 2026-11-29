@@ -87,7 +87,8 @@ def process_tickets(
     demo_time: bool = False,
 ) -> Mapping[str, int]:
     """Acknowledge or expire the due tickets among the ``limit`` oldest SENT ones (``ack_delay``
-    None: none is acknowledged, but they still expire). Returns the counts."""
+    None: none is acknowledged, but they still expire). A ticket of a closed operation settles
+    too, and that operation's stored metrics are refreshed. Returns the counts."""
     now = clock.now()
     t, lien = cfcfrms_tickets.c, liens.c
     rows = session.execute(
@@ -108,6 +109,7 @@ def process_tickets(
         .with_for_update(of=cfcfrms_tickets, skip_locked=True)
     ).all()
     counts = {"acknowledged": 0, "expired": 0}
+    settled: set[UUID] = set()
     kbs: dict[int, Any] = {}
 
     def kb_of(row: Any) -> Any:
@@ -174,7 +176,31 @@ def process_tickets(
             payload={"ticket_id": str(row.id), "lien_status": status},
         )
         _lien_event(session, row.lien_id, row.operation_id, status)
+        settled.add(row.operation_id)
+    _refresh_closed(session, settled)
     return counts
+
+
+def _refresh_closed(session: Session, operation_ids: set[UUID]) -> None:
+    """A ticket may settle after its operation closed (docs/10 §5 lets it), and a closed
+    operation is never re-traced, so its stored metrics are refreshed here: a lien placed
+    after a manual close still reaches the recovery ratio and the tracing delay (#258 review)."""
+    if not operation_ids:
+        return
+    c = chase_operations.c
+    closed = session.execute(
+        select(chase_operations)
+        .where(c.id.in_(sorted(operation_ids, key=str)), c.status == "CLOSED")
+        .order_by(c.id)
+    ).all()
+    for op in closed:
+        session.execute(
+            update(chase_operations)
+            .where(c.id == op.id)
+            .values(metrics=current_metrics(session, op), version=op.version + 1)
+        )
+    for op in closed:
+        publish(session, EventType.CHASE_UPDATED, str(op.id), {"operation_id": str(op.id)})
 
 
 def _close(session: Session, clock: Clock, op: Any, *, by: UUID | None, reason: str) -> None:
