@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import Engine, select
 
 from delphi.api.app import create_app
+from delphi.api.idempotency import job_key
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.canonical import content_sha256
 from delphi.kb.loader import load_and_validate
@@ -211,16 +212,19 @@ def test_the_queue_lists_pending_variants_beside_the_english_original(env: Env) 
 
 
 def test_generate_queues_a_job_for_a_question_probe(env: Env) -> None:
+    key = uuid4()
     reply = env.client.post(
         f"{URL}/generate",
         json={"probe_key": PROBE, "languages": ["te", "te", "hi"]},
-        headers={"Idempotency-Key": str(uuid4())},
+        headers={"Idempotency-Key": str(key)},
     )
     assert reply.status_code == 202
     with env.engine.connect() as conn:
         job = conn.execute(select(jobs).where(jobs.c.id == UUID(reply.json()["job_id"]))).one()
     assert job.type == "LLM_QUESTION_VARIANTS"
     assert job.params == {"probe_key": PROBE, "languages": ["te", "hi"]}
+    # The job's key is the user's (#321, #332): another user's same key is another job.
+    assert job.idempotency_key == job_key("LLM_QUESTION_VARIANTS", FDE.user_id, key)
     unknown = env.client.post(
         f"{URL}/generate",
         json={"probe_key": "NO_SUCH_PROBE", "languages": ["te"]},

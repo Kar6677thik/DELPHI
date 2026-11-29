@@ -4,7 +4,6 @@ with the LLM, review them, and bundle the approved ones into a CANDIDATE KB vers
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from datetime import datetime
 from http import HTTPStatus
@@ -16,7 +15,14 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    invalid_cursor,
+    keyset_id,
+    keyset_time,
+)
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.model import Language
@@ -155,14 +161,12 @@ def _encode_cursor(record: VariantRecord) -> str:
 
 
 def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    """The shared keyset parser (#321, #332): any hand-made cursor is a 422, never a 500."""
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        at = datetime.fromisoformat(raw["at"])
-        if at.tzinfo is None:
-            raise ValueError("the cursor's time has no zone")
-        return at, UUID(raw["id"])
-    except (binascii.Error, ValueError, KeyError, TypeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        raw = decode_keyset(cursor)
+        return keyset_time(raw["at"]), keyset_id(raw)
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/question-bank/variants")
@@ -220,7 +224,8 @@ def generate_variants(
             session,
             platform.clock,
             JobType.LLM_QUESTION_VARIANTS,
-            idempotency_key=f"LLM_QUESTION_VARIANTS:api:{key}",
+            # Per user, as request keys are (#321): two users' same key are two jobs.
+            idempotency_key=job_key(JobType.LLM_QUESTION_VARIANTS.value, principal.user_id, key),
             params={"probe_key": body.probe_key, "languages": languages},
             created_by=principal.user_id,
         )
