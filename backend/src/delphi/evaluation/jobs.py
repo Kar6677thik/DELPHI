@@ -7,6 +7,11 @@ is the in-memory dataset's (docs/04 §4.1 rule 5 lets it read truth).
 
 Memory: `eval` peaks near 9 GiB (docs/22 §1), so a deployment that cannot hold it keeps `eval`
 out of ``DELPHI_DATASET_PROFILES``, and ``POST /evaluations`` refuses it there.
+
+The replay runs in the worker's own process (one replay worker). The worker process has several
+threads, and forking replay workers from it (``fork`` on Linux) could copy a lock another thread
+holds, so it never forks; ``delphi evaluate`` (``DELPHI_EVAL_WORKERS``) is the way to use more
+cores.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from delphi.sim.generator_config import load_generator_config
 from delphi.sim.response_models import load_config, load_response_models
 
 KB_V1 = 1  # docs/22 §2: DELPHI runs KB v1, frozen
+IN_PROCESS = 1  # replay workers: never fork the multithreaded worker process
 # Progress after each step, out of 1 (the worker reports it on the job).
 _GENERATED, _EVALUATED = 0.2, 0.9
 
@@ -48,7 +54,6 @@ def metrics_json(run: Evaluation) -> dict[str, dict[str, dict[str, Any]]]:
 class RunEvaluationJob:
     sessions: sessionmaker[Session]
     clock: Clock
-    workers: int
     git_sha: str
     config: Callable[[], EvaluationConfig] = load_evaluation_config
 
@@ -74,7 +79,7 @@ class RunEvaluationJob:
             load_response_models(),
             evaluation,
             seed=seed,
-            workers=self.workers,
+            workers=IN_PROCESS,
             names=names,
         )
         ctx.report(_EVALUATED)
@@ -116,7 +121,6 @@ def register_evaluation_jobs(
     *,
     sessions: sessionmaker[Session],
     clock: Clock,
-    workers: int,
     git_sha: str,
 ) -> None:
-    registry.register(JobType.RUN_EVALUATION, RunEvaluationJob(sessions, clock, workers, git_sha))
+    registry.register(JobType.RUN_EVALUATION, RunEvaluationJob(sessions, clock, git_sha))

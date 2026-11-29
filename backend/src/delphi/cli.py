@@ -325,7 +325,6 @@ def worker_registry(
         registry,
         sessions=platform.sessions,
         clock=platform.clock,
-        workers=settings.eval_workers,
         git_sha=settings.version,
     )
     llm = LlmService(
