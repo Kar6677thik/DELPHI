@@ -655,6 +655,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/campaigns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Campaigns */
+        get: operations["read_campaigns_api_v1_campaigns_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaign_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Campaign */
+        get: operations["read_campaign_api_v1_campaigns__campaign_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chase/operations": {
         parameters: {
             query?: never;
@@ -831,6 +865,50 @@ export interface paths {
         options?: never;
         head?: never;
         patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Drafts
+         * @description The drafts of one status (CANDIDATE unless asked, the owner's decision on #255), most
+         *     recently edited first; keyset paging (docs/16 §1).
+         */
+        get: operations["read_drafts_api_v1_typology_drafts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Draft */
+        get: operations["read_draft_api_v1_typology_drafts__draft_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Draft
+         * @description docs/11 §3: a partial edit, validated as ACTIVE + the draft; the next revision, back to
+         *     DRAFT. 412 on a stale If-Match; 422 with `errors` when it breaks KB rules (nothing saved);
+         *     409 for a draft in shadow, promoted or rejected.
+         */
+        patch: operations["patch_draft_api_v1_typology_drafts__draft_id__patch"];
         trace?: never;
     };
     "/api/v1/guardian/sessions": {
@@ -1071,6 +1149,108 @@ export interface components {
              */
             biometric: "MATCH" | "NO_MATCH" | "CANCEL";
         };
+        /** CampaignCaseView */
+        CampaignCaseView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Type */
+            type: string;
+            /** Status */
+            status: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /**
+             * Opened At
+             * Format: date-time
+             */
+            opened_at: string;
+            /** Amount At Stake Paise */
+            amount_at_stake_paise: number;
+        };
+        /** CampaignDetail */
+        CampaignDetail: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /** Case Count */
+            case_count: number;
+            /** F3 Stage Max */
+            f3_stage_max: string | null;
+            /** Expected Loss Paise */
+            expected_loss_paise: number;
+            /** Vulnerable Victims */
+            vulnerable_victims: number;
+            /** Rank Score */
+            rank_score: number;
+            /** Merged Into */
+            merged_into: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Cases
+             * @description The oldest 200 cases at most, oldest first; GET /cases?campaign_id= pages all of them.
+             */
+            cases: components["schemas"]["CampaignCaseView"][];
+            /**
+             * Shared Entities
+             * @description Entities two or more of the cases share, most shared first (at most 20).
+             */
+            shared_entities: components["schemas"]["SharedEntity"][];
+        };
+        /** CampaignPage */
+        CampaignPage: {
+            /** Items */
+            items: components["schemas"]["CampaignView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** CampaignView */
+        CampaignView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /** Case Count */
+            case_count: number;
+            /** F3 Stage Max */
+            f3_stage_max: string | null;
+            /** Expected Loss Paise */
+            expected_loss_paise: number;
+            /** Vulnerable Victims */
+            vulnerable_victims: number;
+            /** Rank Score */
+            rank_score: number;
+            /** Merged Into */
+            merged_into: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** CandidateView */
         CandidateView: {
             /**
@@ -1145,6 +1325,8 @@ export interface components {
             };
             /** Amount At Stake Paise */
             amount_at_stake_paise: number;
+            /** Campaign Id */
+            campaign_id?: string | null;
             /**
              * Opened At
              * Format: date-time
@@ -1271,6 +1453,8 @@ export interface components {
             } | null;
             /** Amount At Stake Paise */
             amount_at_stake_paise: number;
+            /** Campaign Id */
+            campaign_id?: string | null;
             /**
              * Opened At
              * Format: date-time
@@ -1509,6 +1693,105 @@ export interface components {
             note?: string | null;
             /** Override Rationale */
             override_rationale?: string | null;
+        };
+        /** DraftIssue */
+        DraftIssue: {
+            /** Path */
+            path: string;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** DraftPage */
+        DraftPage: {
+            /** Items */
+            items: components["schemas"]["DraftView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * DraftPatch
+         * @description A partial update: the fields given replace the spec's (docs/16: partial update).
+         */
+        DraftPatch: {
+            /** Name */
+            name?: string | null;
+            /** Key */
+            key?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Color */
+            color?: string | null;
+            /** F3 Stages */
+            f3_stages?: ("INITIAL_ACCESS" | "POSITIONING" | "EXECUTION" | "MONETIZATION")[] | null;
+            /** Contexts */
+            contexts?: ("OUTBOUND_PAYMENT" | "ACCOUNT_REVIEW")[] | null;
+            /** Likelihoods */
+            likelihoods?: {
+                [key: string]: components["schemas"]["LikelihoodRow"];
+            } | null;
+            /** Open Mass Share */
+            open_mass_share?: number | null;
+            /** Loss */
+            loss?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["LossCell"];
+                };
+            } | null;
+            /** Enabled Sources */
+            enabled_sources?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["LikelihoodRow"];
+                };
+            } | null;
+        };
+        /**
+         * DraftStatus
+         * @enum {string}
+         */
+        DraftStatus: "CANDIDATE" | "DRAFT" | "BACKTESTED" | "IN_SHADOW" | "PROMOTED" | "REJECTED" | "SUPERSEDED";
+        /** DraftView */
+        DraftView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Cluster Id */
+            cluster_id: string | null;
+            /** Status */
+            status: string;
+            /** Revision */
+            revision: number;
+            /** Spec */
+            spec: {
+                [key: string]: unknown;
+            };
+            /** Editors */
+            editors: string[];
+            /** Last Edited By */
+            last_edited_by: string | null;
+            /** Backtest Report */
+            backtest_report: {
+                [key: string]: unknown;
+            } | null;
+            /** Backtested Revision */
+            backtested_revision: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+            /** Issues */
+            issues: components["schemas"]["DraftIssue"][];
         };
         /**
          * EvidenceRecordView
@@ -1789,7 +2072,7 @@ export interface components {
          * @description Every job type in docs/04 §5.4. A type is only claimed once a handler is registered.
          * @enum {string}
          */
-        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "AUDIT_VERIFY";
+        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "CAMPAIGN_RECOMPUTE" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "AUDIT_VERIFY";
         /** JobView */
         JobView: {
             /**
@@ -1947,12 +2230,36 @@ export interface components {
             /** Release Reason */
             release_reason: string | null;
         };
+        /**
+         * LikelihoodRow
+         * @description One Dirichlet row: P(outcome | hypothesis) as probabilities plus an ESS (docs/06 §2).
+         */
+        LikelihoodRow: {
+            /** Probs */
+            probs: number[];
+            /** Ess */
+            ess: number;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Username */
             username: string;
             /** Password */
             password: string;
+        };
+        /**
+         * LossCell
+         * @description Loss(d, h) = (base_inr * 100 + rate * A) * m  (docs/06 §4).
+         *
+         *     YAML form: ``[base_inr, rate, vulnerability_scaled]``.
+         */
+        LossCell: {
+            /** Base Inr */
+            base_inr: number;
+            /** Rate */
+            rate: number;
+            /** Vulnerability Scaled */
+            vulnerability_scaled: boolean;
         };
         /** MeView */
         MeView: {
@@ -2439,6 +2746,15 @@ export interface components {
          * @enum {string}
          */
         SessionStatus: "CREATED" | "PASSIVE_PROBING" | "PLANNING" | "AWAITING_CUSTOMER" | "DECIDED" | "CANCELLED_BY_CUSTOMER";
+        /** SharedEntity */
+        SharedEntity: {
+            /** Kind */
+            kind: string;
+            /** Value */
+            value: string;
+            /** Case Count */
+            case_count: number;
+        };
         /** StartChase */
         StartChase: {
             /** Complaint Id */
@@ -3529,6 +3845,7 @@ export interface operations {
                 status?: components["schemas"]["CaseStatus"] | null;
                 type?: components["schemas"]["CaseType"] | null;
                 protocol?: components["schemas"]["CaseProtocol"] | null;
+                campaign_id?: string | null;
                 sort?: components["schemas"]["CaseSort"];
                 limit?: number;
                 cursor?: string | null;
@@ -3753,6 +4070,69 @@ export interface operations {
                 content: {
                     "application/json": unknown;
                     "text/html": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_campaigns_api_v1_campaigns_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_campaign_api_v1_campaigns__campaign_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignDetail"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
@@ -4059,6 +4439,107 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ClusterPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_drafts_api_v1_typology_drafts_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["DraftStatus"];
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_draft_api_v1_typology_drafts__draft_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_draft_api_v1_typology_drafts__draft_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
