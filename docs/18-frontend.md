@@ -40,6 +40,17 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
 | `/admin` | Admin | `admin` | users, datasets, sensing training, demo story runner, demo reset, jobs |
 
+**The evaluation page (#125):** `/evaluation` shows the newest run of `GET /evaluations` (or one
+chosen from the list):
+- the doc 22 §4 metrics for B1, B2 and DELPHI, each "value [low, high]" (95% CI), with "∞" for an
+  unresolved hold's resolution time and "n/a" where a metric is undefined;
+- the ablations' table, DELPHI's information yield per probe, and the caveats;
+- the markdown report's download (`GET /evaluations/{id}/report`).
+
+An admin runs one on the `test` profile, and the page follows the job until its results show.
+Still to come: the doc 22 §6 charts (genuine-hold rate against fraud recall, the resolution-time
+distribution, the yield per probe, label coverage).
+
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
 countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_breached`),
 the leading hypothesis's display name (linking to `/cases/:id`, still a placeholder), type,

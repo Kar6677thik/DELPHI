@@ -84,6 +84,11 @@ test.
 The journeys share one stack and one bank, and E2E-RESET deletes what the others made, so the
 spec files run one at a time (`workers: 1` in `frontend/playwright.config.ts`).
 
+**E2E-S5 (#125).** `frontend/e2e/evaluation.spec.ts`: the admin clicks "Run an evaluation (test
+profile)" on `/evaluation`, and within 3 minutes the results table shows B1, B2 and DELPHI with a
+cell per metric. The run generates `test` in memory (doc 22 §1 step 8), so it needs no `test`
+dataset in the bank and runs on the demo-seeded stack.
+
 **Implementation (#131).** `frontend/e2e/rbac.spec.ts`, `stories.spec.ts` and `a11y.spec.ts` run
 with the login smoke test, against the same stack.
 - **E2E-RBAC** creates a VIEWER through `POST /admin/users`.
