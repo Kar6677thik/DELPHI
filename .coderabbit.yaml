@@ -34,6 +34,31 @@ reviews:
   in_progress_fortune: false
   poem: false
   enable_prompt_for_ai_agents: false  # shorter inline comments
+  # Generated files and lockfiles: CI's contract check covers them; a review would be noise.
+  path_filters:
+    - "!backend/openapi.json"
+    - "!frontend/src/api/schema.d.ts"
+    - "!backend/uv.lock"
+    - "!frontend/pnpm-lock.yaml"
+  # The hard rules from AGENTS.md §3 and §4, where they apply.
+  path_instructions:
+    - path: "backend/src/delphi/engine/**"
+      instructions: >-
+        The engine is pure: it imports only numpy and delphi.kb.model. Flag any I/O, clock,
+        randomness without a passed generator, or global state.
+    - path: "backend/src/delphi/**"
+      instructions: >-
+        Money is integer paise, time is timezone-aware UTC, probabilities are float64. Only
+        delphi.sim and delphi.evaluation may read ground truth (sim_truth). An LLM never decides
+        a hold, release, freeze or disposition. Tunable numbers belong in kb/, the sim config or
+        settings, not in code.
+    - path: "backend/tests/golden/**"
+      instructions: >-
+        Expected values pin the demo stories. Flag any change to an expected value: it needs
+        the owner's approval and must not be changed to make a test pass.
+    - path: "kb/**"
+      instructions: >-
+        KB numbers are spec changes (docs/07): flag a change that docs/07 does not match.
   auto_review:
     enabled: true
     drafts: false  # a draft is not reviewed; it is once marked ready (no comment before that)
