@@ -4,10 +4,12 @@
 case opened in them, that stored its prior components (``p_model`` and the anomaly percentile)
 is replayed twice, under ACTIVE and under the candidate KB (``candidate_kb``): the prior is
 rebuilt (docs/06 §11) and the stored observations are applied in their original order (a
-session's completed probe runs; a case's current evidence records, after its session's probe
-runs for a payment case), with the live Guardian's own steps (``observe``,
-``final_decision``). Comparing the two replays isolates the draft's effect: both start from the
-same stored inputs. An observation whose source or outcome the profile doesn't have is skipped.
+session's completed probe runs; a case's current evidence records), with the live Guardian's own
+steps (``observe``, ``final_decision``). A payment case opens as the live one does: its
+session's prior and probe outcomes under the Guardian profile, that posterior carried into the
+case profile, then its evidence (#300 review). Comparing the two replays isolates the draft's
+effect: both start from the same stored inputs. An observation whose source or outcome the
+profile doesn't have is skipped.
 
 A replay cannot run probes that were never run: an item keeps the observations it has. The
 report says so (``limitations``).
@@ -55,7 +57,12 @@ from delphi.guardian.api import (
 )
 from delphi.kb.model import GENUINE, UNEXPLAINED, KnowledgeBase
 from delphi.kb.store import active_version
-from delphi.navigator.api import case_profile, cases_with_prior, current_outcomes_by_case
+from delphi.navigator.api import (
+    belief_vector,
+    case_profile,
+    cases_with_prior,
+    current_outcomes_by_case,
+)
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError
 from delphi.platform.jobs import JobContext
@@ -108,12 +115,29 @@ class Item:
     vulnerable: bool
     in_queue: bool  # flagged unexplained, and not dismissed from the Scout's queue
     label_subject: tuple[str, UUID] | None  # (subject type, id) of its label, if any
+    # A payment case opens with its Guardian session's posterior (docs/09 §2): the profile that
+    # session ran under, and its probe outcomes in order. None for a session or account review.
+    opening_profile: str | None = None
+    inherited: Sequence[tuple[str, str]] = ()
 
 
 @dataclass(frozen=True, slots=True)
 class Replayed:
     decision: str
     argmax: str
+
+
+def _applied(
+    profile: CompiledProfile, belief: np.ndarray, observations: Iterable[tuple[str, str]]
+) -> np.ndarray:
+    """``observations`` applied in order; one the profile has no source or outcome for is
+    skipped."""
+    for source, outcome in observations:
+        src = profile.sources.get(source)
+        if src is None or outcome not in src.outcomes:
+            continue
+        belief = observe(profile, belief, source, outcome)
+    return belief
 
 
 def replay(
@@ -124,17 +148,28 @@ def replay(
     *,
     amount_paise: int,
     vulnerable: bool,
+    opening: CompiledProfile | None = None,
+    inherited: Iterable[tuple[str, str]] = (),
 ) -> Replayed:
-    """The prior rebuilt (docs/06 §11), the observations applied in order, the decision."""
+    """The prior rebuilt (docs/06 §11), the observations applied in order, the decision.
+
+    With ``opening`` (a payment case's Guardian profile), the replay opens the way the live case
+    does: the prior under ``opening``, the session's ``inherited`` probe outcomes under its
+    likelihoods, and that posterior carried into ``profile`` (``belief_vector``), before the
+    case's own ``observations`` (#300 review)."""
+    first = opening if opening is not None else profile
     try:
-        belief = build_prior(profile, p_model, anomaly_percentile)
+        belief = build_prior(first, p_model, anomaly_percentile)
     except ValueError as err:
         raise UnfitPriorError(str(err)) from err
-    for source, outcome in observations:
-        src = profile.sources.get(source)
-        if src is None or outcome not in src.outcomes:
-            continue
-        belief = observe(profile, belief, source, outcome)
+    if opening is not None:
+        belief = _applied(opening, belief, inherited)
+        posterior = dict(zip(opening.hypotheses, (float(p) for p in belief), strict=True))
+        try:
+            belief = belief_vector(profile, posterior)
+        except ValueError as err:  # no mass on the case profile's hypotheses
+            raise UnfitPriorError(str(err)) from err
+    belief = _applied(profile, belief, observations)
     decision, _risks = final_decision(
         profile, belief, amount_paise=amount_paise, vulnerable=vulnerable
     )
@@ -226,7 +261,7 @@ def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> 
             )
         )
     for c in case_rows:
-        before = outcomes.get(c.guardian_session_id, []) if c.guardian_session_id else []
+        session_id = c.guardian_session_id
         payment = c.subject_payment_id
         subject = (
             (PAYMENT, payment)
@@ -239,11 +274,13 @@ def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> 
                 c.type,
                 c.p_model,
                 c.anomaly_percentile,
-                [*before, *evidence.get(c.id, [])],
+                evidence.get(c.id, []),
                 c.amount_at_stake_paise,
                 payments.get(payment, (0, False))[1] if payment is not None else False,
                 c.unexplained and c.id not in dismissed_cases,
                 subject,
+                opening_profile=GUARDIAN_PROFILE if session_id is not None else None,
+                inherited=outcomes.get(session_id, []) if session_id is not None else (),
             )
         )
     return items
@@ -306,6 +343,12 @@ def report(
                     item.observations,
                     amount_paise=item.amount_paise,
                     vulnerable=item.vulnerable,
+                    opening=(
+                        profile(which, item.opening_profile)
+                        if item.opening_profile is not None
+                        else None
+                    ),
+                    inherited=item.inherited,
                 )
                 for which in ("active", "candidate")
             )

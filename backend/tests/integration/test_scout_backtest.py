@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text, update
 
+from delphi.engine import compile_profile
 from delphi.guardian.tables import guardian_sessions
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version
@@ -151,6 +152,68 @@ def test_the_replay_rebuilds_the_prior_and_applies_the_observations(env: Env) ->
     assert skipped == alone  # an observation the profile does not know is skipped
 
 
+def test_a_payment_case_replays_its_sessions_probes_under_the_guardian_profile(
+    env: Env,  # noqa: F811
+) -> None:
+    """#300 review: a payment case opens with its session's posterior, so its replay applies the
+    session's probe outcomes under the Guardian profile (CASE_PAYMENT_HOLD has only evidence
+    sources) before its own evidence. Here the case has an informative probe and no evidence."""
+    payment = env.payment()
+    session_id = env.new_session(payment)
+    with env.owner.begin() as conn:  # the device was known: a strong GENUINE signal
+        conn.execute(
+            text(
+                "INSERT INTO delphi.probe_runs (id, session_id, seq, probe_key, mode, status,"
+                " outcome, started_at, completed_at) VALUES (gen_random_uuid(), :s, 1,"
+                " 'DEVICE_POSTURE', 'PASSIVE', 'COMPLETED', 'KNOWN_DEVICE', :at, :at)"
+            ),
+            {"s": session_id, "at": env.clock.now()},
+        )
+    with env.sessions.begin() as s:
+        open_case(
+            s,
+            env.clock,
+            decision="PROTECTIVE_HOLD",
+            payment_id=payment,
+            guardian_session_id=session_id,
+            kb_version_id=env.kb_version_id,
+            prior_components={"p_model": P_MODEL, "anomaly_percentile": Q},
+            unexplained=True,
+            posterior={"UNEXPLAINED": 0.6, "GENUINE": 0.4},
+            amount_at_stake_paise=100_000,
+        )
+    with env.sessions() as s:
+        items = bt.load_items(s, env.clock, days=30, max_items=50)
+        version = active_version(s)
+    assert version is not None
+    [case] = [i for i in items if i.kind == "case"]
+    assert case.opening_profile == bt.GUARDIAN_PROFILE and case.observations == []
+    assert list(case.inherited) == [("DEVICE_POSTURE", "KNOWN_DEVICE")]
+    profile = bt.case_profile(version.kb, case.profile_key)
+    guardian = compile_profile(version.kb, bt.GUARDIAN_PROFILE)
+    assert "DEVICE_POSTURE" not in profile.sources  # why the old replay skipped it
+
+    def run(inherited: Any) -> Any:
+        return bt.replay(
+            profile,
+            case.p_model,
+            case.anomaly_percentile,
+            case.observations,
+            amount_paise=case.amount_paise,
+            vulnerable=case.vulnerable,
+            opening=guardian,
+            inherited=inherited,
+        )
+
+    without = run([])  # what the old replay amounted to: the probe skipped
+    replayed = run(case.inherited)
+    assert replayed.argmax == "GENUINE" and replayed.decision == "RELEASE"
+    assert replayed != without  # the probe moved the replayed belief
+    # The report replays the case the same way, under ACTIVE and the candidate alike.
+    out = bt.report(version.kb, version.kb, "NO_SUCH_KEY", [case], {})
+    assert out["decision_changes"] == {"RELEASE→RELEASE": 1}
+
+
 def _post(fde: TestClient, url: str) -> dict[str, Any]:  # noqa: F811
     reply = fde.post(url, headers={**BROWSER, "Idempotency-Key": str(uuid4())})
     assert reply.status_code == 202, reply.text
@@ -278,8 +341,9 @@ def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(
     first = items[0]
     assert first.label_subject == ("PAYMENT", newest.payment_id) and first.in_queue is False
     case = next(i for i in items if i.kind == "case")
-    # A payment case replays its session's probe runs, then its evidence.
-    assert list(case.observations[: len(first.observations)]) == list(first.observations)
+    # A payment case opens with its session's probe runs, under the Guardian profile (#300).
+    assert case.opening_profile == bt.GUARDIAN_PROFILE
+    assert list(case.inherited) == list(first.observations)
 
 
 def test_genuine_disturbed_counts_a_genuine_session_whose_decision_changes(

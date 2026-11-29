@@ -103,10 +103,24 @@ missing from an item sits at its training mean (z = 0).
   - Each cluster is stored with its size, members and time span (`first_at`/`last_at`, next to
     its features), plus a CANDIDATE `typology_drafts` row. The draft's spec holds the suggested
     name, the draft likelihood rows and the outcome profile.
-- **Gap fills:**
-  - z-scores use the run's own items, because the sensing artifacts store no feature means.
-  - F3 stage indicators are empty until the event → stage mapping is specified (A-07 names only
-    the stages).
+- **F3 stage indicators** (the owner's mapping on #255, `delphi.scout.f3`): the customer's
+  events in the `scout.f3_window_h` (24 h, a KB model default) before the item's payment, from
+  the event types the simulator emits. Each stage is a 0/1 column of the matrix:
+  - `INITIAL_ACCESS`: a login from a device first seen in the window, a reported SIM swap
+    (`crm_events` `SIM_SWAP_REPORTED`), or remote access or screen sharing active in one of the
+    customer's payment sessions in the window (the item's own included). A reported lost device
+    is not mapped.
+  - `POSITIONING`: a payee added in the window. Limit and profile/contact changes would count
+    too, but the simulator emits none yet.
+  - `EXECUTION`: an outgoing payment; every item with a payment has its own.
+  - `MONETIZATION`: onward movement from the payee, which the bank sees only for its own
+    accounts: an executed payment out of a home-bank payee account within the window after the
+    item's payment. Otherwise 0.
+  - An item without a payment (an account review) has none set.
+  - Each check is a bounded existence query on an index; about four per item, so at most about
+    2,000 in a run of 500 items. Making them set-based is a later optimisation.
+- **Gap fill:** z-scores use the run's own items, because the sensing artifacts store no feature
+  means.
 
 ## 3. FDE drafting (`DRAFT`)
 
@@ -193,8 +207,11 @@ draft.
   about 15 minutes in all (30 s doubling), longer than a bounded replay takes. If they run out
   the job ends FAILED, and asking again starts a new one. Each is replayed twice, under ACTIVE and under ACTIVE + the draft, with
   the live Guardian's own steps (`observe`, `final_decision`): comparing the two isolates the
-  draft's effect. A session's observations are its completed probe runs; a case's are its
-  session's probe runs (a payment case), then its current evidence records. An observation the
+  draft's effect. A session's observations are its completed probe runs. A payment case opens
+  the way the live case does (doc 09 §2): its session's prior and probe outcomes under the
+  Guardian profile, that posterior carried into the case profile, then its current evidence
+  records under the case profile (#300 review). An account review starts from its own prior and
+  evidence. An observation the
   profile has no source or outcome for is skipped, and an item whose stored prior fits neither
   profile is counted as `skipped`; any other error in a replay fails the job.
 - Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account),
