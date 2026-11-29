@@ -1,0 +1,51 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews pull requests here. This file keeps it to one review per push:
+# its findings as inline comments and one short summary, and nothing else.
+language: en-US
+
+chat:
+  # Answer only when someone writes @coderabbitai. Without this it answers every reply in
+  # its threads, and adds an "I received your request" comment for each one (#288).
+  auto_reply: false
+  art: false
+
+reviews:
+  profile: chill
+  # Never write into the PR description: the commit-policy check reads it.
+  high_level_summary: false
+  # No "Draft PR not reviewed" and similar status comments. Drafts stay unreviewed.
+  review_status: false
+  in_progress_fortune: false
+  poem: false
+  # A shorter summary comment.
+  collapse_walkthrough: true
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  # Shorter inline comments.
+  enable_prompt_for_ai_agents: false
+  auto_review:
+    enabled: true
+    drafts: false
+  # CodeRabbit only reviews. It never writes code or pushes to a branch: commits here are
+  # authored by the contributor alone (AGENTS.md §2).
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
