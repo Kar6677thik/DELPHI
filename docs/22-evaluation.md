@@ -73,7 +73,9 @@ least memory. `--profile test` runs in seconds, for checking the pipeline.
 never touches the bank, so it runs on any deployment whatever dataset the bank holds), runs the
 pipeline under KB v1 from the database, and stores one `evaluations` row: the profile and its
 seed, the policies, the replay's seed, every policy's metrics with their CIs, and the markdown
-report. A run fails rather than retries: it is deterministic. `POST /evaluations` refuses a
+report. A run fails rather than retries: it is deterministic. The job replays in the worker's
+own process: the worker has several threads, and forking replay workers from it could copy a
+lock another thread holds. `delphi evaluate` uses `DELPHI_EVAL_WORKERS`. `POST /evaluations` refuses a
 profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
 memory (doc 23 §4), runs only `test`.
 - **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held

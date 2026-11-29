@@ -94,7 +94,7 @@ def env(create_database: Callable[[], str], kb: KnowledgeBase) -> Iterator[Env]:
         migration_head=migration_head(MIGRATIONS_DIR),
     )
     registry = JobRegistry()
-    register_evaluation_jobs(registry, sessions=sessions, clock=clock, workers=1, git_sha="abc1234")
+    register_evaluation_jobs(registry, sessions=sessions, clock=clock, git_sha="abc1234")
     app = create_app(platform)
     client = TestClient(app, headers=BROWSER)
     env = Env(platform, client, JobQueue(sessions, clock, QueueConfig()), registry)
