@@ -20,6 +20,7 @@ from delphi.engine import (
     static_ineligibility,
     with_sources,
 )
+from delphi.engine.planner import exploration_set
 
 UNIFORMISH = np.array([0.5, 0.1, 0.2, 0.1, 0.05, 0.05])
 CONSENT = SessionFacts(consents=frozenset({"call_status"}))
@@ -167,3 +168,44 @@ class TestSelection:
         assert b.risk_by_decision["RELEASE"] == pytest.approx(  # type: ignore[attr-defined]
             (194_400 * 1.5 + 12_000) * 100
         )
+
+
+class TestExplorationSet:
+    """docs/06 §10, #319: the plan carries the E it drew from, built from the float nets."""
+
+    def test_e_is_built_from_the_float_nets_not_the_rounded_ones(
+        self, guardian: CompiledProfile
+    ) -> None:
+        by_tier = sorted(guardian.sources, key=lambda k: (guardian.sources[k].tier_rank, k))
+        low, high = by_tier[0], by_tier[-1]
+        assert guardian.sources[low].tier_rank < guardian.sources[high].tier_rank
+        others = [k for k in by_tier[1:-1] if k != low]
+        negative = others[0]
+        # −0.4 paise rounds to 0 but is net-negative: it is not in E.
+        net = {high: 100.6, low: 99.5, negative: -0.4}
+        assert exploration_set(guardian, net, high) == tuple(sorted({high, low}))
+        # 100.6 and 99.5 round to a tie that would make `low` a*; from the floats a* is `high`,
+        # and with a* = `low` (the lower tier) E would be just {low}.
+        assert exploration_set(guardian, net, low) == (low,)
+
+    def test_an_exploring_plan_returns_its_e_and_propensity(
+        self, guardian: CompiledProfile
+    ) -> None:
+        greedy = _plan(guardian)
+        assert greedy.exploration_set is None  # type: ignore[attr-defined]  # no rng, no E
+        nets = {
+            c.source_key: c.net_value_paise
+            for c in greedy.candidates  # type: ignore[attr-defined]
+            if c.eligible and c.net_value_paise is not None
+        }
+        pool = exploration_set(guardian, nets, greedy.action)  # type: ignore[attr-defined]
+        eps = guardian.exploration_epsilon
+        kinds = set()
+        for seed in range(200):
+            plan = _plan(guardian, rng=np.random.default_rng(seed))
+            assert plan.exploration_set == pool  # type: ignore[attr-defined]
+            assert plan.action in pool  # type: ignore[attr-defined]
+            hit = 1.0 if plan.action == greedy.action else 0.0  # type: ignore[attr-defined]
+            assert plan.propensity == (1.0 - eps) * hit + eps / len(pool)  # type: ignore[attr-defined]
+            kinds.add(plan.selected_by)  # type: ignore[attr-defined]
+        assert len(kinds) == 2  # both greedy and explored rounds were checked
