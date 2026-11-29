@@ -69,7 +69,10 @@ the case's `recommended_decision` in its `risk_by_decision`, which the backend s
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and
 `/cases?campaign_id=` lists one campaign's cases (#107). The queue loads 50 at a time with
-"Load more", so every case of a large campaign can be reached.
+"Load more", so every case of a large campaign can be reached. On both lists a failed "Load
+more" keeps the rows already loaded and shows the error beside the button, which stays to
+retry; only a failed first page replaces the list with the error. A polite live region
+announces the loaded count ("51 cases loaded, more to load.") without moving focus (#299).
 `/cases/:id` follows doc 09 §2 from `GET /cases/{id}`:
 - the posterior `HypothesisBar` and the `RiskTable`;
 - the "Evidence sufficient — recommend {decision} (expected loss ₹X)" banner while
