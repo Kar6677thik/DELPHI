@@ -29,6 +29,7 @@ from delphi.api.contract import OPENAPI_FILE, openapi_document
 from delphi.chase.jobs import register_chase_jobs
 from delphi.evaluation.config import load_evaluation_config
 from delphi.evaluation.harness import WORKERS as EVAL_WORKERS
+from delphi.evaluation.jobs import register_evaluation_jobs
 from delphi.evaluation.pipeline import evaluate
 from delphi.guardian.api import (
     LiveGuardian,
@@ -319,6 +320,13 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         tickets_per_run=settings.chase_tickets_per_run,
+    )
+    register_evaluation_jobs(
+        registry,
+        sessions=platform.sessions,
+        clock=platform.clock,
+        workers=settings.eval_workers,
+        git_sha=settings.version,
     )
     llm = LlmService(
         platform.sessions,

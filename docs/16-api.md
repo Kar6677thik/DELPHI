@@ -158,8 +158,9 @@ is not built yet.
 | GET `/learning/ope` | `view` | OPE table (doc 12 §3) |
 | GET `/learning/probe-yield` | `view` | daily yields and alerts |
 | GET `/learning/trace-analytics` | `view` | |
-| POST `/evaluations` | `admin` | `{dataset_id, policies: ["B1","B2","DELPHI"], seed}` → job |
-| GET `/evaluations`, `/evaluations/{id}` | `view` | metrics with CIs |
+| POST `/evaluations` | `admin` | `{dataset_id, policies?, seed?}` → 202 with the `RUN_EVALUATION` job. `dataset_id` must be the bank's dataset, of a profile with an evaluation window (`test`, `eval`; 422 otherwise); `policies` from `B1, B2, DELPHI, DELPHI-myopic, DELPHI-no-active` (default: all five); `seed` default 7. 409 `JOB_ALREADY_RUNNING` while one runs |
+| GET `/evaluations`, `/evaluations/{id}` | `view` | the runs, newest first; one run with every policy's metrics: `{value, low, high}` each, a number, `"inf"` for +∞ (an unresolved hold's resolution time) or null (undefined) |
+| GET `/evaluations/{id}/report` | `view` | the doc 22 §6 markdown, as `evaluation-<date>.md` |
 | GET `/metrics/summary` | `view` | live KPIs (doc 22 §7) over `?hours=` (1–720, default 24): `{window_hours, as_of, guardian: {decided, decisions, median_session_seconds, active_probes_per_session, info_yield_bits, held, label_coverage_held, dd_pack_completeness}, cases: {open_cases, open_by_protocol, sla_breaches, disposed, median_hold_resolution_minutes}, golden_hour_ratio, alerts: [{code, message, count}], alerts_not_tracked}`. A figure with nothing to count is null. The open queue and the alerts are as of now |
 
 ### Admin and jobs

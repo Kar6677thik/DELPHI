@@ -24,7 +24,7 @@ labels are the queue's.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import date, timedelta
 from uuid import UUID
@@ -61,6 +61,7 @@ from delphi.sim.response_models import ResponseModels
 
 GUARDIAN = "GUARDIAN_PAYMENT"
 CASE = "CASE_PAYMENT_HOLD"
+POLICY_NAMES = ("B1", "B2", "DELPHI", "DELPHI-myopic", "DELPHI-no-active")  # docs/22 §2
 BASELINES = frozenset({"B1", "B2"})  # the checklist investigators; every other policy is DELPHI's
 
 
@@ -127,18 +128,14 @@ def evaluate_dataset(
     *,
     seed: int,
     workers: int = WORKERS,
+    names: Collection[str] = POLICY_NAMES,
 ) -> Evaluation:
-    """Steps 2–6 on a generated dataset."""
+    """Steps 2–6 on a generated dataset, for the policies ``names``."""
     guardian = compile_profile(kb, GUARDIAN)
     case = compile_profile(kb, CASE)
     sensing = train_and_score(dataset, kb, generator)
-    run = run_policies(
-        dataset,
-        policies(kb, generator, guardian, sensing),
-        seed=seed,
-        models=models,
-        workers=workers,
-    )
+    chosen = [p for p in policies(kb, generator, guardian, sensing) if p.name in names]
+    run = run_policies(dataset, chosen, seed=seed, models=models, workers=workers)
     held = {
         o.payment_id
         for outcomes in run.outcomes.values()
@@ -165,6 +162,31 @@ def evaluate_dataset(
     return Evaluation(settled, labels, results)
 
 
+def report_of(
+    run: Evaluation,
+    kb: KnowledgeBase,
+    config: EvaluationConfig,
+    *,
+    dataset: str,
+    seeds: Mapping[str, int],
+    generator_version: int,
+    git_sha: str,
+    on: date,
+) -> str:
+    """Step 7: the docs/22 §5–6 report of ``run``."""
+    reproducibility = Reproducibility(
+        dataset_id=dataset,
+        generator_version=str(generator_version),
+        seeds=dict(seeds),
+        kb_version=kb.name,
+        kb_sha256=content_sha256(kb),
+        git_sha=git_sha,
+    )
+    return render_report(
+        run.results, targets=config.targets, reproducibility=reproducibility, on=on
+    )
+
+
 def evaluate(
     profile: str,
     kb: KnowledgeBase,
@@ -181,19 +203,18 @@ def evaluate(
     """docs/22 §1 on ``profile``: the run and its report."""
     dataset = generate_dataset(generator, profile, kb=kb)
     run = evaluate_dataset(dataset, kb, generator, models, config, seed=seed, workers=workers)
-    reproducibility = Reproducibility(
-        dataset_id=f"{profile} profile, generated in memory",
-        generator_version=str(generator_version),
+    report = report_of(
+        run,
+        kb,
+        config,
+        dataset=f"{profile} profile, generated in memory",
         seeds={
             "dataset": generator.profiles[profile].seed,
             "replay": seed,
             "bootstrap": config.bootstrap.seed,
         },
-        kb_version=kb.name,
-        kb_sha256=content_sha256(kb),
+        generator_version=generator_version,
         git_sha=git_sha,
-    )
-    report = render_report(
-        run.results, targets=config.targets, reproducibility=reproducibility, on=on
+        on=on,
     )
     return run, report

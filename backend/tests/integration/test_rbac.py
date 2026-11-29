@@ -42,6 +42,10 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("PATCH", "/api/v1/admin/users/{user_id}"): Permission.ADMIN,
     ("GET", "/api/v1/admin/audit/verify"): Permission.ADMIN,
     ("POST", "/api/v1/admin/datasets"): Permission.ADMIN,
+    ("POST", "/api/v1/evaluations"): Permission.ADMIN,
+    ("GET", "/api/v1/evaluations"): Permission.VIEW,
+    ("GET", "/api/v1/evaluations/{evaluation_id}"): Permission.VIEW,
+    ("GET", "/api/v1/evaluations/{evaluation_id}/report"): Permission.VIEW,
     ("POST", "/api/v1/admin/demo/reset"): Permission.ADMIN,
     ("POST", "/api/v1/admin/demo/scenarios/{story}/run"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/admin/sensing/train"): Permission.ADMIN,
@@ -158,6 +162,7 @@ def test_access(
         .replace("{version_id}", "999")
         .replace("{case_id}", str(uuid4()))
         .replace("{campaign_id}", str(uuid4()))
+        .replace("{evaluation_id}", str(uuid4()))
         .replace("{operation_id}", str(uuid4()))
         .replace("{lien_id}", str(uuid4()))
         .replace("{item_id}", str(uuid4()))
