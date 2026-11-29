@@ -5,7 +5,7 @@ import { useCases } from '../api/cases';
 import type { CaseSort, CaseView } from '../api/types';
 import { MoneyText } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
-import { humanise } from '../lib/format';
+import { humanise, loadedText } from '../lib/format';
 
 const MINUTE_MS = 60_000;
 /** How often the countdown re-renders. */
@@ -97,7 +97,7 @@ export function CasesPage() {
             Case queue
           </h1>
           <p className="mt-1 text-[14px] text-muted">
-            {cases.isSuccess && items.length > 0
+            {items.length > 0
               ? summary(items, more)
               : 'The payments Guardian held, for an investigator to decide.'}
           </p>
@@ -133,13 +133,17 @@ export function CasesPage() {
       </div>
       <div className="mt-6">
         {cases.isPending && <p className="text-[14px] text-muted">Loading cases…</p>}
-        {cases.isError && <ProblemAlert error={cases.error} title="Could not load the cases" />}
+        {/* A failed "Load more" keeps the loaded pages: the error replaces the table only when
+            nothing has loaded (#299 review). */}
+        {cases.isError && items.length === 0 && (
+          <ProblemAlert error={cases.error} title="Could not load the cases" />
+        )}
         {cases.isSuccess && items.length === 0 && (
           <p className="rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
             No cases yet. Guardian holds open them.
           </p>
         )}
-        {cases.isSuccess && items.length > 0 && (
+        {items.length > 0 && (
           <div className="overflow-x-auto rounded-md bg-surface px-8 py-5">
             <table className="w-full min-w-[860px] text-left text-[14px]">
               <caption className="sr-only">{CAPTIONS[sort]}</caption>
@@ -230,6 +234,16 @@ export function CasesPage() {
             </table>
           </div>
         )}
+        {cases.isError && items.length > 0 && (
+          <div className="mt-4">
+            <ProblemAlert error={cases.error} title="Could not load more cases" />
+          </div>
+        )}
+        {/* Announces the count after "Load more" without moving focus; the summary above
+            changes every tick (SLA countdowns), so it is not the live region itself. */}
+        <p role="status" className="sr-only">
+          {items.length > 0 ? loadedText(items.length, 'case', more) : ''}
+        </p>
         {cases.hasNextPage && (
           <button
             type="button"

@@ -4,7 +4,7 @@ import { useCampaigns } from '../api/campaigns';
 import { F3Strip } from '../components/F3Strip';
 import { MoneyText } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
-import { keyText } from '../lib/format';
+import { keyText, loadedText } from '../lib/format';
 
 /**
  * The campaigns (docs/18 §2 `/campaigns`, docs/09 §8): the live campaigns, highest
@@ -26,7 +26,9 @@ export function CampaignsPage() {
       </p>
       <div className="mt-6">
         {campaigns.isPending && <p className="text-[14px] text-muted">Loading campaigns…</p>}
-        {campaigns.isError && (
+        {/* A failed "Load more" keeps the pages already loaded (TanStack Query retains them),
+            so the error replaces the list only when nothing has loaded (#299 review). */}
+        {campaigns.isError && items.length === 0 && (
           <ProblemAlert error={campaigns.error} title="Could not load the campaigns" />
         )}
         {campaigns.isSuccess && items.length === 0 && (
@@ -34,7 +36,7 @@ export function CampaignsPage() {
             No campaigns yet. They form when two or more cases share infrastructure.
           </p>
         )}
-        {campaigns.isSuccess && items.length > 0 && (
+        {items.length > 0 && (
           <div className="overflow-x-auto rounded-md bg-surface px-8 py-5">
             <table className="w-full min-w-[860px] text-left text-[14px]">
               <caption className="sr-only">Campaigns, highest ranked first</caption>
@@ -82,6 +84,14 @@ export function CampaignsPage() {
             </table>
           </div>
         )}
+        {campaigns.isError && items.length > 0 && (
+          <div className="mt-4">
+            <ProblemAlert error={campaigns.error} title="Could not load more campaigns" />
+          </div>
+        )}
+        <p role="status" className="sr-only">
+          {items.length > 0 ? loadedText(items.length, 'campaign', campaigns.hasNextPage) : ''}
+        </p>
         {campaigns.hasNextPage && (
           <button
             type="button"

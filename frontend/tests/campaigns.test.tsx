@@ -200,6 +200,79 @@ describe('campaigns', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
+  it('keeps the loaded campaigns when Load more fails, and retries', async () => {
+    setMockSession('viewer');
+    let failures = 1;
+    server.use(
+      http.get('/api/v1/campaigns', ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        if (cursor !== 'c2') return HttpResponse.json({ items: [campaign()], next_cursor: 'c2' });
+        if (failures-- > 0) {
+          return problem(
+            422,
+            'Unprocessable Content',
+            'VALIDATION_FAILED',
+            'Bad cursor.',
+            request.url,
+          );
+        }
+        return HttpResponse.json({
+          items: [campaign({ id: 'c-2', leading_hypothesis: 'APP_INVESTMENT' })],
+          next_cursor: null,
+        });
+      }),
+    );
+    const { user } = renderApp('/campaigns');
+    expect(await screen.findByRole('link', { name: 'APP digital arrest' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByText('Could not load more campaigns')).toBeVisible();
+    // The first page stays on screen, and Load more is still there to retry.
+    expect(screen.getByRole('link', { name: 'APP digital arrest' })).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    expect(await screen.findByRole('link', { name: 'APP investment' })).toBeVisible();
+    expect(screen.queryByText('Could not load more campaigns')).toBeNull();
+    expect(screen.getByText('2 campaigns loaded.')).toHaveAttribute('role', 'status');
+  });
+
+  it('keeps the loaded cases when Load more fails, retries, and announces the count', async () => {
+    setMockSession('viewer');
+    let failures = 1;
+    server.use(
+      http.get('/api/v1/cases', ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        if (cursor !== 'p2') {
+          return HttpResponse.json({ items: [mockCase({ campaign_id: ID })], next_cursor: 'p2' });
+        }
+        if (failures-- > 0) {
+          return problem(
+            422,
+            'Unprocessable Content',
+            'VALIDATION_FAILED',
+            'Bad cursor.',
+            request.url,
+          );
+        }
+        return HttpResponse.json({
+          items: [mockCase({ id: 'case-51', campaign_id: ID })],
+          next_cursor: null,
+        });
+      }),
+    );
+    const { user } = renderApp('/cases');
+    expect(await screen.findAllByRole('row')).toHaveLength(2);
+    expect(screen.getByText('1 case loaded, more to load.')).toHaveAttribute('role', 'status');
+    const more = screen.getByRole('button', { name: 'Load more' });
+    await user.click(more);
+    expect(await screen.findByText('Could not load more cases')).toBeVisible();
+    expect(screen.getAllByRole('row')).toHaveLength(2); // the loaded case is still listed
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    await waitFor(() => {
+      expect(screen.getAllByRole('row')).toHaveLength(3);
+    });
+    expect(screen.queryByText('Could not load more cases')).toBeNull();
+    expect(screen.getByText('2 cases loaded.')).toHaveAttribute('role', 'status');
+  });
+
   it("pages a campaign's cases in the queue, so none is out of reach", async () => {
     setMockSession('viewer');
     const seen: string[] = [];
