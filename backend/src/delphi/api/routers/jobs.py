@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import base64
-import binascii
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -11,13 +10,12 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 
+from delphi.api.parsing import CURSOR_ERRORS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.platform.errors import (
-    DelphiError,
     InvalidStateTransitionError,
     NotFoundError,
-    ProblemCode,
 )
 from delphi.platform.jobs import JobQueue, JobRecord, JobStatus, JobType, get_job, list_jobs
 from delphi.platform.wiring import Platform
@@ -70,9 +68,9 @@ def _encode_cursor(job_id: UUID) -> str:
 
 def _decode_cursor(cursor: str) -> UUID:
     try:
-        return UUID(bytes=base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-    except (binascii.Error, ValueError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        return UUID(bytes=decode_cursor(cursor))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/jobs/{job_id}")
