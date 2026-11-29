@@ -194,7 +194,8 @@ draft.
   (`created: false`, with its `status`) while it is queued, running or has written its report.
   Once it FAILED, was cancelled or ended skipped (no report), asking again queues a new attempt
   (job key `RUN_BACKTEST:{draft}:{revision}:{n}`), so a failed run never blocks its revision.
-- The replay covers the sessions decided in the last `scout.lookback_days` (30) and the cases
+- The replay covers the sessions decided (status DECIDED: a cancelled session has a
+  `decided_at` too, but no decision) in the last `scout.lookback_days` (30) and the cases
   opened in them that stored their prior components (`p_model`, the anomaly percentile), the
   newest `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` (5,000) of each, in one transaction with `SET LOCAL`
   limits (after #263). Sessions are read in two branches, the unexplained ones and the rest, so
@@ -224,8 +225,9 @@ draft.
   queue item, since its session is (#300 review). The report also gives the numbers of
   sessions, cases and skipped items, the
   revision and ACTIVE's version id, and the limitation above.
-- A job whose revision already has a report skips without replaying it again, so a second
-  attempt (a retried older one, say) does no duplicate work (#300 review).
+- A job whose revision already has a report ends without replaying it again
+  (`already_backtested`, not `skipped`), so a second attempt (a retry after the report
+  committed, say) does no duplicate work, and asking again reuses that job (#300 review).
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
