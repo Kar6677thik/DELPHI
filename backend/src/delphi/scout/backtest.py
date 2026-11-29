@@ -429,7 +429,14 @@ class RunBacktestJob:
                 select(d.backtested_revision).where(d.id == draft_id)
             ).scalar_one_or_none()
             if done == revision:
-                return {"skipped": f"revision {revision} is backtested already"}
+                # Not ``skipped``: the API reuses a job that ended with the revision's report
+                # written, and would otherwise queue yet another attempt (#300 review).
+                return {
+                    "draft_id": str(draft_id),
+                    "revision": revision,
+                    "written": False,
+                    "already_backtested": True,
+                }
             spec = stored_spec(row)
             candidate, _issues = candidate_kb(version.kb, spec)
             assert candidate is not None and spec.key is not None  # backtest_target validated it

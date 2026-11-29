@@ -12,6 +12,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text, update
 
+from delphi.api.routers import scout as scout_router
 from delphi.engine import compile_profile
 from delphi.guardian.tables import guardian_sessions
 from delphi.kb.model import KnowledgeBase
@@ -70,6 +71,10 @@ def _ctx(params: dict[str, Any]) -> Any:
     ctx: Any = JobContext.__new__(JobContext)
     ctx.job = type("J", (), {"id": UUID(int=1), "params": params})()
     return ctx
+
+
+def _job_record(status: str, result: dict[str, Any]) -> Any:
+    return type("JobRecord", (), {"status": status, "result": result})()
 
 
 def _session_of(e: Env, payment_id: UUID) -> UUID:
@@ -135,8 +140,15 @@ def test_a_backtest_reports_and_marks_the_draft_backtested(
     assert view["status"] == "BACKTESTED" and view["backtest_report"]["attributed"] == 6
     # #300 review: a second attempt of the same revision (a retried older job) does not replay.
     again_run = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
-    assert again_run == {"skipped": "revision 2 is backtested already"}
+    assert again_run == {
+        "draft_id": str(candidate),
+        "revision": 2,
+        "written": False,
+        "already_backtested": True,
+    }
     assert _row(env).version == 3  # nothing written again
+    # Not a "skipped" result, so asking again reuses a job instead of queuing more attempts.
+    assert not scout_router._rerunnable(_job_record("SUCCEEDED", again_run))
 
 
 def test_a_report_for_an_edited_revision_is_not_written(
@@ -286,8 +298,6 @@ def test_a_concurrently_queued_attempt_reports_its_own_status(
 ) -> None:
     """#300 review: when another request queued this attempt between the lookup and the insert,
     the answer carries that job's status, not QUEUED."""
-    from delphi.api.routers import scout as scout_router
-
     assert _patch(fde, candidate, VALID, '"1"').status_code == 200
     url = f"{DRAFTS}/{candidate}/backtest"
     first = _post(fde, url)
