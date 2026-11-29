@@ -29,8 +29,9 @@ the job is retried later rather than skipped
 (``DELPHI_SCOUT_BACKTEST_MAX_ATTEMPTS`` attempts, set when the API enqueues it).
 
 **Labels** follow docs/05 §8's precedence (INVESTIGATOR_DISPOSITION first), the one the sensing
-trainers use, not the latest known. **The queue** is the unexplained items not dismissed from the
-Scout's queue.
+trainers use, not the latest known. **The queue** is the Scout's queue as it stands, by its own
+rules (``queued_subjects``): flagged sessions and disposed account reviews at the threshold,
+less dismissals and promoted clusters. A payment case is never a queue item: its session is.
 """
 
 from __future__ import annotations
@@ -75,8 +76,8 @@ from delphi.scout.drafts import (
     record_backtest,
     stored_spec,
 )
-from delphi.scout.queue import SubjectType
-from delphi.scout.tables import scout_queue_dismissals
+from delphi.scout.queue import SubjectType, queued_subjects
+from delphi.scout.tables import typology_drafts
 from delphi.sensing.api import label_precedence
 from delphi.sim import api as bank
 
@@ -113,7 +114,7 @@ class Item:
     observations: Sequence[tuple[str, str]]  # (source, outcome), in their original order
     amount_paise: int
     vulnerable: bool
-    in_queue: bool  # flagged unexplained, and not dismissed from the Scout's queue
+    in_queue: bool  # in the Scout's queue now, by its own rules (``queued_subjects``)
     label_subject: tuple[str, UUID] | None  # (subject type, id) of its label, if any
     # A payment case opens with its Guardian session's posterior (docs/09 §2): the profile that
     # session ran under, and its probe outcomes in order. None for a session or account review.
@@ -205,22 +206,9 @@ def _payments(session: Session, payment_ids: Iterable[UUID]) -> dict[UUID, tuple
     return found
 
 
-def _dismissed(session: Session, subject_type: SubjectType, ids: Iterable[UUID]) -> set[UUID]:
-    """The items dismissed from the Scout's queue (docs/11 §1): no longer in it."""
-    d = scout_queue_dismissals.c
-    found: set[UUID] = set()
-    for chunk in _chunks(ids):
-        found.update(
-            session.execute(
-                select(d.subject_id).where(
-                    d.subject_type == subject_type.value, d.subject_id == _any(chunk)
-                )
-            ).scalars()
-        )
-    return found
-
-
-def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> list[Item]:
+def load_items(
+    session: Session, clock: Clock, kb: KnowledgeBase, *, days: int, max_items: int
+) -> list[Item]:
     """The newest ``max_items`` decided sessions and ``max_items`` cases of the last ``days``
     that stored their prior components, with their observations, in a few statements per
     chunk of ids."""
@@ -238,12 +226,13 @@ def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> 
         [s.payment_id for s in decided]
         + [c.subject_payment_id for c in case_rows if c.subject_payment_id is not None],
     )
-    dismissed_sessions = _dismissed(
-        session, SubjectType.GUARDIAN_SESSION, (s.id for s in decided if s.unexplained)
+    # In the queue by the live queue's own rules (#300 review): a session flagged unexplained,
+    # or a disposed ACCOUNT_REVIEW at the threshold; less dismissals and promoted clusters. A
+    # PAYMENT_HOLD case is never an item: its session already is.
+    queued_sessions = queued_subjects(
+        session, kb, SubjectType.GUARDIAN_SESSION, [s.id for s in decided]
     )
-    dismissed_cases = _dismissed(
-        session, SubjectType.CASE, (c.id for c in case_rows if c.unexplained)
-    )
+    queued_cases = queued_subjects(session, kb, SubjectType.CASE, [c.id for c in case_rows])
     items: list[Item] = []
     for s in decided:
         amount, vulnerable = payments.get(s.payment_id, (0, False))
@@ -256,7 +245,7 @@ def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> 
                 outcomes.get(s.id, []),
                 amount,
                 vulnerable,
-                s.unexplained and s.id not in dismissed_sessions,
+                s.id in queued_sessions,
                 (PAYMENT, s.payment_id),
             )
         )
@@ -277,7 +266,7 @@ def load_items(session: Session, clock: Clock, *, days: int, max_items: int) -> 
                 evidence.get(c.id, []),
                 c.amount_at_stake_paise,
                 payments.get(payment, (0, False))[1] if payment is not None else False,
-                c.unexplained and c.id not in dismissed_cases,
+                c.id in queued_cases,
                 subject,
                 opening_profile=GUARDIAN_PROFILE if session_id is not None else None,
                 inherited=outcomes.get(session_id, []) if session_id is not None else (),
@@ -398,7 +387,9 @@ def backtest(
 ) -> dict[str, Any]:
     """Load, replay and report, in the caller's transaction (bounded)."""
     _bound(session)
-    items = load_items(session, clock, days=active.config.scout.lookback_days, max_items=max_items)
+    items = load_items(
+        session, clock, active, days=active.config.scout.lookback_days, max_items=max_items
+    )
     item_labels = _labels(session, (i.label_subject for i in items if i.label_subject))
     return report(active, candidate, new_key, items, item_labels)
 
@@ -431,6 +422,14 @@ class RunBacktestJob:
                 text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": BACKTEST_LOCK_KEY}
             ).scalar_one():
                 raise BacktestBusyError("another backtest is replaying; this job is retried")
+            # Under the lock, as committed now: another attempt of this revision (a retried
+            # older one, #300 review) may have written its report while this one waited.
+            d = typology_drafts.c
+            done = session.execute(
+                select(d.backtested_revision).where(d.id == draft_id)
+            ).scalar_one_or_none()
+            if done == revision:
+                return {"skipped": f"revision {revision} is backtested already"}
             spec = stored_spec(row)
             candidate, _issues = candidate_kb(version.kb, spec)
             assert candidate is not None and spec.key is not None  # backtest_target validated it

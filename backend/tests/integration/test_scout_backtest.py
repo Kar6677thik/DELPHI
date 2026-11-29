@@ -20,6 +20,7 @@ from delphi.navigator.api import open_case
 from delphi.platform.jobs import JobContext
 from delphi.platform.locks import BACKTEST_LOCK_KEY
 from delphi.scout import backtest as bt
+from delphi.scout import queue as bt_queue
 from delphi.scout.api import typology_drafts
 from delphi.scout.backtest import (
     LIMITATION,
@@ -71,6 +72,19 @@ def _ctx(params: dict[str, Any]) -> Any:
     return ctx
 
 
+def _session_of(e: Env, payment_id: UUID) -> UUID:
+    with e.owner.connect() as conn:
+        return UUID(
+            str(
+                conn.execute(
+                    select(guardian_sessions.c.id).where(
+                        guardian_sessions.c.payment_id == payment_id
+                    )
+                ).scalar_one()
+            )
+        )
+
+
 def _row(e: Env) -> Any:
     with e.owner.connect() as conn:
         return conn.execute(select(typology_drafts)).one()
@@ -119,6 +133,10 @@ def test_a_backtest_reports_and_marks_the_draft_backtested(
     assert report["genuine_disturbed"] == 0
     view = fde.get(f"{DRAFTS}/{candidate}").json()
     assert view["status"] == "BACKTESTED" and view["backtest_report"]["attributed"] == 6
+    # #300 review: a second attempt of the same revision (a retried older job) does not replay.
+    again_run = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
+    assert again_run == {"skipped": "revision 2 is backtested already"}
+    assert _row(env).version == 3  # nothing written again
 
 
 def test_a_report_for_an_edited_revision_is_not_written(
@@ -183,9 +201,9 @@ def test_a_payment_case_replays_its_sessions_probes_under_the_guardian_profile(
             amount_at_stake_paise=100_000,
         )
     with env.sessions() as s:
-        items = bt.load_items(s, env.clock, days=30, max_items=50)
         version = active_version(s)
-    assert version is not None
+        assert version is not None
+        items = bt.load_items(s, env.clock, version.kb, days=30, max_items=50)
     [case] = [i for i in items if i.kind == "case"]
     assert case.opening_profile == bt.GUARDIAN_PROFILE and case.observations == []
     assert list(case.inherited) == [("DEVICE_POSTURE", "KNOWN_DEVICE")]
@@ -258,6 +276,32 @@ def test_a_failed_or_skipped_backtest_can_run_again(
         ).scalars()
         # Under the fixed clock the jobs share a millisecond, so their ids don't sort by time.
         assert {k.removeprefix(f"RUN_BACKTEST:{candidate}:") for k in keys} == {"2", "2:2", "2:3"}
+
+
+def test_a_concurrently_queued_attempt_reports_its_own_status(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#300 review: when another request queued this attempt between the lookup and the insert,
+    the answer carries that job's status, not QUEUED."""
+    from delphi.api.routers import scout as scout_router
+
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    url = f"{DRAFTS}/{candidate}/backtest"
+    first = _post(fde, url)
+    _set_job(env, first["job_id"], "RUNNING", None)
+    real = scout_router.job_by_key
+    calls = {"n": 0}
+
+    def missed_once(session: Any, key: str) -> Any:
+        calls["n"] += 1
+        return None if calls["n"] == 1 else real(session, key)  # the race: the lookup misses
+
+    monkeypatch.setattr(scout_router, "job_by_key", missed_once)
+    again = _post(fde, url)
+    assert again == {"job_id": first["job_id"], "created": False, "status": "RUNNING"}
 
 
 def test_a_busy_backtest_raises_so_the_job_is_retried(
@@ -334,7 +378,10 @@ def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(
             {"i": newest.id, "u": _investigator(env).user_id},
         )
     with env.sessions() as s:
-        items = bt.load_items(s, env.clock, days=30, max_items=2)
+        version = active_version(s)
+        assert version is not None
+        items = bt.load_items(s, env.clock, version.kb, days=30, max_items=2)
+        queued = {i.subject_id for i in bt_queue.queue_items(s, version.kb, limit=100)}
     kinds = [i.kind for i in items]
     assert kinds.count("session") == 2  # the cap, newest first
     assert kinds.count("case") == 1  # the case without a stored prior is filtered in SQL
@@ -344,6 +391,12 @@ def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(
     # A payment case opens with its session's probe runs, under the Guardian profile (#300).
     assert case.opening_profile == bt.GUARDIAN_PROFILE
     assert list(case.inherited) == list(first.observations)
+    # #300 review: in_queue follows the live queue's own rules. A payment case is never an item
+    # (its session is), and a session is one exactly when the queue lists it.
+    assert case.in_queue is False
+    for item in items:
+        if item.kind == "session" and item.label_subject is not None:
+            assert item.in_queue == (_session_of(env, item.label_subject[1]) in queued)
 
 
 def test_genuine_disturbed_counts_a_genuine_session_whose_decision_changes(
@@ -392,11 +445,14 @@ def test_the_loads_use_their_indexes(env: Env, candidate: UUID) -> None:  # noqa
         if statement.lstrip().upper().startswith("SELECT"):
             statements.append((statement, params))
 
+    with env.sessions() as s:
+        version = active_version(s)
+    assert version is not None
     engine = env.sessions.kw["bind"]
     event.listen(engine, "before_cursor_execute", capture)
     try:
         with env.sessions() as s:
-            items = bt.load_items(s, env.clock, days=30, max_items=50)
+            items = bt.load_items(s, env.clock, version.kb, days=30, max_items=50)
             bt._labels(s, [i.label_subject for i in items if i.label_subject])
     finally:
         event.remove(engine, "before_cursor_execute", capture)
