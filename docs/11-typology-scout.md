@@ -218,9 +218,14 @@ draft.
   chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
   CUSTOMER_COMPLAINT > REGISTRY_LISTING > NO_COMPLAINT_60D, the sensing config's
   `label_precedence`), not by which became known last: an investigator's GENUINE outranks a later
-  registry listing. "Fraud" is any label but GENUINE. `attributed` counts queue items: flagged
-  unexplained and not dismissed from the Scout's queue (§1). The report also gives the numbers of sessions, cases and skipped items, the
+  registry listing. "Fraud" is any label but GENUINE. `attributed` counts queue items: the items in
+  the Scout's queue as it stands, by its own rules (§1: flagged sessions and disposed account
+  reviews at the threshold, less dismissals and promoted clusters). A payment case is never a
+  queue item, since its session is (#300 review). The report also gives the numbers of
+  sessions, cases and skipped items, the
   revision and ACTIVE's version id, and the limitation above.
+- A job whose revision already has a report skips without replaying it again, so a second
+  attempt (a retried older one, say) does no duplicate work (#300 review).
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.

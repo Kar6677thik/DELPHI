@@ -453,7 +453,12 @@ def request_backtest(
             created_by=principal.user_id,
             max_attempts=platform.settings.scout_backtest_max_attempts,
         )
-        status = JobStatus.QUEUED.value if earlier is None else earlier.status
+        # A concurrent request may have queued this attempt first: read that job's status.
+        if job.created:
+            status = JobStatus.QUEUED.value
+        else:
+            existing = job_by_key(session, backtest_key(draft_id, row.revision, attempt))
+            status = existing.status if existing is not None else JobStatus.QUEUED.value
         return HTTPStatus.ACCEPTED, {
             "job_id": str(job.job_id),
             "created": job.created,
