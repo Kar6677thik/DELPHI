@@ -64,6 +64,17 @@ def test_the_expected_loss_order_refuses_a_huge_number(
     assert response.status_code == 422, response.text
 
 
+@pytest.mark.parametrize("suffix", ["!!!!", "!" * 1024])
+def test_jobs_rejects_a_valid_cursor_with_invalid_characters(
+    clients: dict[Role | None, TestClient],  # noqa: F811
+    suffix: str,
+) -> None:
+    cursor = base64.urlsafe_b64encode(uuid4().bytes).decode().rstrip("=")
+    response = clients[Role.ADMIN].get("/api/v1/jobs", params={"cursor": cursor + suffix})
+    assert response.status_code == 422, response.text
+    assert response.json()["code"] == "VALIDATION_FAILED"
+
+
 # Each edit with its smallest valid body: the If-Match is what fails.
 EDITS = [
     ("PATCH", "/api/v1/admin/users/{id}", {"display_name": "Someone"}),

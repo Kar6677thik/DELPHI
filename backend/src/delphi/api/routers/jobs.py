@@ -10,7 +10,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel
 
-from delphi.api.parsing import CURSOR_ERRORS, invalid_cursor
+from delphi.api.parsing import CURSOR_ERRORS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.platform.errors import (
@@ -68,7 +68,7 @@ def _encode_cursor(job_id: UUID) -> str:
 
 def _decode_cursor(cursor: str) -> UUID:
     try:
-        return UUID(bytes=base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        return UUID(bytes=decode_cursor(cursor))
     except CURSOR_ERRORS:
         raise invalid_cursor() from None
 

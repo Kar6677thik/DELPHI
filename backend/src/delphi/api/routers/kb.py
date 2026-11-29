@@ -14,7 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
 
-from delphi.api.parsing import CURSOR_ERRORS, DIGITS, MAX_CURSOR_CHARS, invalid_cursor
+from delphi.api.parsing import CURSOR_ERRORS, DIGITS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.diff import DiffOp, diff_content
@@ -98,11 +98,7 @@ def _encode_cursor(version_id: int) -> str:
 
 def _decode_cursor(cursor: str) -> int:
     try:
-        if len(cursor) > MAX_CURSOR_CHARS:
-            raise ValueError("the cursor is too long")
-        version = DIGITS.fullmatch(
-            base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode("ascii")
-        )
+        version = DIGITS.fullmatch(decode_cursor(cursor).decode("ascii"))
         if version is None:
             raise ValueError("the cursor is not a version id")
         return int(version.group())

@@ -27,6 +27,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 DIGITS = re.compile(r"[0-9]{1,18}")
 # A cursor the server makes is under 200 characters; anything far longer is not one of them.
 MAX_CURSOR_CHARS = 1024
+CURSOR_ALPHABET = re.compile(r"[A-Za-z0-9_-]+={0,2}")
 # Everything decoding a hand-made cursor can raise (#321).
 CURSOR_ERRORS: tuple[type[Exception], ...] = (
     binascii.Error,
@@ -70,11 +71,18 @@ def last_event_id(raw: str | None) -> int | None:
     return event_id
 
 
-def decode_keyset(cursor: str) -> dict[str, Any]:
-    """A keyset cursor's JSON object. Raises one of ``CURSOR_ERRORS`` for anything else."""
+def decode_cursor(cursor: str) -> bytes:
+    """Decode a bounded URL-safe Base64 cursor, accepting the server's unpadded format."""
     if len(cursor) > MAX_CURSOR_CHARS:
         raise ValueError("the cursor is too long")
-    raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+    if not CURSOR_ALPHABET.fullmatch(cursor):
+        raise ValueError("the cursor is not URL-safe Base64")
+    return base64.b64decode(cursor + "=" * (-len(cursor) % 4), altchars=b"-_", validate=True)
+
+
+def decode_keyset(cursor: str) -> dict[str, Any]:
+    """A keyset cursor's JSON object. Raises one of ``CURSOR_ERRORS`` for anything else."""
+    raw = json.loads(decode_cursor(cursor))
     if not isinstance(raw, dict):
         raise ValueError("the cursor is not an object")
     return raw
