@@ -5,7 +5,7 @@ import { humanise, keyText } from '../lib/format';
 /**
  * One planning step's candidates (docs/18 §3, docs/08 §6): source, eligible or why not, cost,
  * VoI, net value, settle %, and the selected badge (GREEDY/EXPLORE with its propensity). The
- * rows are the api's typed `CandidateView`s (`probe_runs.candidates`, docs/17, #198).
+ * rows are the api's typed `ProbeCandidateView`s (`probe_runs.candidates`, docs/17, #198).
  */
 function Money({ paise }: { paise: number | null | undefined }) {
   return paise === null || paise === undefined ? <span>—</span> : <MoneyText paise={paise} />;

@@ -3,9 +3,9 @@ import { describe, expect, it } from 'vitest';
 import { kbDisplay } from '../src/api/guardian';
 
 /**
- * The api types the KB content and the planning candidates as open objects (#198), so the
- * frontend reads them with field checks. Malformed input must degrade, never throw or leak
- * through as the wrong type.
+ * The api types a KB version's content as an open object (the whole KB, docs/07), so the frontend
+ * reads it with field checks; the planning candidates come typed since #198. Malformed input must
+ * degrade, never throw or leak through as the wrong type.
  */
 describe('kbDisplay (docs/07 §4)', () => {
   const UNEXPLAINED = { UNEXPLAINED: { name: 'Unexplained', color: '#94A3B8' } };
