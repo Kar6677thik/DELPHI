@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from pydantic import BaseModel, Field
 from sqlalchemy.exc import IntegrityError
 
+from delphi.api.parsing import if_match_version
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.platform.accounts import (
@@ -92,17 +93,9 @@ def _etag(version: int) -> str:
 
 
 def _if_match(raw: str | None) -> int:
-    if raw is None:
-        raise DelphiError(
-            "This change needs an If-Match header with the user's ETag.",
-            code=ProblemCode.VALIDATION_FAILED,
-        )
-    value = raw.strip().removeprefix("W/").strip('"')
-    if not value.isdigit():
-        raise DelphiError(
-            "If-Match must be the ETag the server returned.", code=ProblemCode.VALIDATION_FAILED
-        )
-    return int(value)
+    return if_match_version(
+        raw, missing="This change needs an If-Match header with the user's ETag."
+    )
 
 
 @router.get("/admin/users")

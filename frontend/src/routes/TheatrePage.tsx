@@ -162,7 +162,7 @@ export function TheatrePage() {
             </>
           )}
         </p>
-        <nav aria-label="Story steps" className="mt-5 flex items-center justify-center gap-2">
+        <nav aria-label="Story steps" className="mt-5 flex items-center justify-center">
           <button
             type="button"
             onClick={() => {
@@ -181,10 +181,16 @@ export function TheatrePage() {
               onClick={() => {
                 setIndex(i);
               }}
-              className={`h-1.5 rounded-full transition-all duration-300 ${
-                i === index ? 'w-8 bg-white' : i < index ? 'w-3 bg-white/50' : 'w-3 bg-white/15'
-              }`}
-            />
+              // The dot is small; the button around it is the 24 px target (WCAG 2.5.8, #324).
+              className="flex h-6 min-w-6 items-center justify-center"
+            >
+              <span
+                aria-hidden="true"
+                className={`h-1.5 rounded-full transition-all duration-300 ${
+                  i === index ? 'w-8 bg-white' : i < index ? 'w-3 bg-white/50' : 'w-3 bg-white/15'
+                }`}
+              />
+            </button>
           ))}
         </nav>
       </footer>
