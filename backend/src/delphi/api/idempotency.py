@@ -84,6 +84,13 @@ def document_required_idempotency_key(app: FastAPI) -> None:
 RawBody = Annotated[bytes, Depends(_body)]
 
 
+def job_key(job_type: str, user_id: UUID, key: UUID) -> str:
+    """The idempotency key of a job a request queues: scoped to the user, as request keys are
+    (#321). `jobs.idempotency_key` is global, so without the user two users who sent the same
+    key would share one job."""
+    return f"{job_type}:api:{user_id}:{key}"
+
+
 def run_idempotent(
     request: Request,
     body: bytes,

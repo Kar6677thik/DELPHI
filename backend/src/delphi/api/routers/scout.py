@@ -8,7 +8,6 @@ FDE engineer removing one, with a reason (audited).
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from datetime import datetime
 from http import HTTPStatus
@@ -22,6 +21,14 @@ from sqlalchemy import select, true, tuple_
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    if_match_version,
+    invalid_cursor,
+    keyset_id,
+    keyset_time,
+)
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
@@ -108,13 +115,10 @@ def _encode_cursor(item: QueueItem) -> str:
 
 def _decode_cursor(cursor: str) -> QueueCursor:
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        at = datetime.fromisoformat(raw["at"])
-        if at.tzinfo is None:
-            raise ValueError("the cursor's time has no zone")
-        return QueueCursor(at, UUID(raw["id"]))
-    except (binascii.Error, ValueError, KeyError, TypeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        raw = decode_keyset(cursor)
+        return QueueCursor(keyset_time(raw["at"]), keyset_id(raw))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/scout/queue")
@@ -331,17 +335,7 @@ def _with_etag(view: DraftView) -> JSONResponse:
 
 
 def _if_match(raw: str | None) -> int:
-    if raw is None:
-        raise DelphiError(
-            "An edit needs an If-Match header with the draft's ETag.",
-            code=ProblemCode.VALIDATION_FAILED,
-        )
-    value = raw.strip().removeprefix("W/").strip('"')
-    if not value.isdigit():
-        raise DelphiError(
-            "If-Match must be the ETag the server returned.", code=ProblemCode.VALIDATION_FAILED
-        )
-    return int(value)
+    return if_match_version(raw, missing="An edit needs an If-Match header with the draft's ETag.")
 
 
 @router.get("/typology-drafts")
