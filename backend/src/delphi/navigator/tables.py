@@ -1,6 +1,7 @@
 """SQLAlchemy Core descriptions of ``delphi.cases`` (migration 0012),
 ``delphi.evidence_records`` (0013), ``delphi.police_alert_drafts`` (0014),
-``delphi.trace_events`` (0015) and ``delphi.review_sweep_failures`` (0022, docs/17). The
+``delphi.trace_events`` (0015), the campaign tables (0022) and ``delphi.review_sweep_failures``
+(0023, docs/17). The
 migrations are the source of truth for constraints; a test compares these columns with the
 migrated schema."""
 
@@ -107,6 +108,36 @@ trace_events = Table(
     Column("type", Text, nullable=False),
     Column("payload", JSONB, nullable=False),
     _ts("at"),
+)
+
+campaigns = Table(
+    "campaigns",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True),
+    Column("leading_hypothesis", Text, nullable=False),
+    Column("case_count", Integer, nullable=False),
+    Column("f3_stage_max", Text),
+    Column("expected_loss_paise", BigInteger, nullable=False),
+    Column("vulnerable_victims", Integer, nullable=False),
+    Column("rank_score", Float, nullable=False),
+    Column("merged_into", UUID(as_uuid=True)),
+    _ts("created_at"),
+    _ts("updated_at"),
+)
+
+case_entities = Table(
+    "case_entities",
+    metadata,
+    Column("case_id", UUID(as_uuid=True), primary_key=True),
+    Column("entity", Text, primary_key=True),
+)
+
+campaign_watermark = Table(
+    "campaign_watermark",
+    metadata,
+    Column("id", SmallInteger, primary_key=True),
+    _ts("at"),
+    Column("case_id", UUID(as_uuid=True), nullable=False),
 )
 
 review_sweep_failures = Table(

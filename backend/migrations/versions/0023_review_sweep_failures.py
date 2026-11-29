@@ -1,7 +1,7 @@
 """The ACCOUNT_REVIEW sweep's failed candidates and their backoff.
 
-Revision ID: 0022
-Revises: 0021
+Revision ID: 0023
+Revises: 0022
 Create Date: 2026-11-26
 
 `ACCOUNT_REVIEW_SWEEP` (docs/09 §1) takes its candidates oldest first, so an account whose review
@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0022"
-down_revision = "0021"
+revision = "0023"
+down_revision = "0022"
 branch_labels = None
 depends_on = None
 
