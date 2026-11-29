@@ -207,8 +207,11 @@ draft.
   about 15 minutes in all (30 s doubling), longer than a bounded replay takes. If they run out
   the job ends FAILED, and asking again starts a new one. Each is replayed twice, under ACTIVE and under ACTIVE + the draft, with
   the live Guardian's own steps (`observe`, `final_decision`): comparing the two isolates the
-  draft's effect. A session's observations are its completed probe runs; a case's are its
-  session's probe runs (a payment case), then its current evidence records. An observation the
+  draft's effect. A session's observations are its completed probe runs. A payment case opens
+  the way the live case does (doc 09 §2): its session's prior and probe outcomes under the
+  Guardian profile, that posterior carried into the case profile, then its current evidence
+  records under the case profile (#300 review). An account review starts from its own prior and
+  evidence. An observation the
   profile has no source or outcome for is skipped, and an item whose stored prior fits neither
   profile is counted as `skipped`; any other error in a replay fails the job.
 - Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account),
