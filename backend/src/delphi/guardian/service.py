@@ -469,6 +469,7 @@ class GuardianService:
                 mode=ProbeMode.ACTIVE,
                 selected_by=SelectedBy(plan.selected_by.value) if plan.selected_by else None,
                 propensity=plan.propensity,
+                exploration_set=plan.exploration_set,
             )
             chosen = next(c for c in plan.candidates if c.source_key == plan.action)
             s.execute(

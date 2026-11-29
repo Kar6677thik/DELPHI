@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, func, select
+from sqlalchemy import Connection, func, null, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -216,9 +216,11 @@ def add_probe_run(
     status: ProbeRunStatus = ProbeRunStatus.PENDING,
     selected_by: SelectedBy | None = None,
     propensity: float | None = None,
+    exploration_set: tuple[str, ...] | None = None,
 ) -> ProbeRunRecord:
     """The session's next probe run (``seq`` = the last one's + 1), in the caller's transaction.
-    The session row is locked, so two runs never get the same number."""
+    The session row is locked, so two runs never get the same number. ``exploration_set`` is the
+    planner's E (docs/06 §10), stored with the propensity it goes with."""
     locked = session.execute(
         select(guardian_sessions.c.id).where(guardian_sessions.c.id == session_id).with_for_update()
     ).scalar_one_or_none()
@@ -238,6 +240,8 @@ def add_probe_run(
             status=status.value,
             selected_by=selected_by.value if selected_by is not None else None,
             propensity=propensity,
+            # SQL NULL, not JSON null: the column's CHECK tells the two apart.
+            exploration_set=list(exploration_set) if exploration_set is not None else null(),
             started_at=clock.now(),
         )
     )
