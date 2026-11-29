@@ -974,8 +974,9 @@ export interface paths {
         put?: never;
         /**
          * Start Evaluation
-         * @description Queue a `RUN_EVALUATION` job on the bank's dataset (202 with the job). 422 for another
-         *     dataset or one with no evaluation window (`demo`); 409 `JOB_ALREADY_RUNNING` while one runs.
+         * @description Queue a `RUN_EVALUATION` job on a profile (202 with the job). 422 for a profile this
+         *     deployment does not generate (`DELPHI_DATASET_PROFILES`); 409 `JOB_ALREADY_RUNNING` while one
+         *     runs.
          */
         post: operations["start_evaluation_api_v1_evaluations_post"];
         delete?: never;
@@ -1762,10 +1763,12 @@ export interface components {
         /** EvaluationRequest */
         EvaluationRequest: {
             /**
-             * Dataset Id
-             * Format: uuid
+             * Profile
+             * @description generated in memory; the bank is not touched
+             * @default test
+             * @enum {string}
              */
-            dataset_id: string;
+            profile: "test" | "eval";
             /**
              * Policies
              * @description default: all five
@@ -1789,11 +1792,10 @@ export interface components {
              * Format: uuid
              */
             job_id: string;
-            /**
-             * Dataset Id
-             * Format: uuid
-             */
-            dataset_id: string;
+            /** Profile */
+            profile: string;
+            /** Dataset Seed */
+            dataset_seed: number;
             /** Policies */
             policies: string[];
             /** Seed */
@@ -1816,11 +1818,10 @@ export interface components {
              * Format: uuid
              */
             job_id: string;
-            /**
-             * Dataset Id
-             * Format: uuid
-             */
-            dataset_id: string;
+            /** Profile */
+            profile: string;
+            /** Dataset Seed */
+            dataset_seed: number;
             /** Policies */
             policies: string[];
             /** Seed */

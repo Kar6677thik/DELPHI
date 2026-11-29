@@ -1,6 +1,6 @@
 """Evaluations (docs/16 "Learning, evaluation, metrics", docs/22 §1 step 8, #125): an admin
-starts one on the bank's dataset; anyone may read the runs, their metrics with CIs, and the
-markdown report (docs/22 §6)."""
+starts one on a profile; anyone may read the runs, their metrics with CIs, and the markdown
+report (docs/22 §6)."""
 
 from __future__ import annotations
 
@@ -44,7 +44,9 @@ Number = float | Literal["inf"] | None
 class EvaluationRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    dataset_id: UUID
+    profile: Literal["test", "eval"] = Field(
+        default="test", description="generated in memory; the bank is not touched"
+    )
     policies: list[PolicyName] = Field(
         default_factory=lambda: [cast(PolicyName, p) for p in POLICY_NAMES],
         min_length=1,
@@ -64,7 +66,8 @@ class EstimateView(BaseModel):
 class EvaluationSummary(BaseModel):
     id: UUID
     job_id: UUID
-    dataset_id: UUID
+    profile: str
+    dataset_seed: int
     policies: list[str]
     seed: int
     created_at: datetime
@@ -88,7 +91,8 @@ def _summary(e: StoredEvaluation) -> EvaluationSummary:
     return EvaluationSummary(
         id=e.id,
         job_id=e.job_id,
-        dataset_id=e.dataset_id,
+        profile=e.profile,
+        dataset_seed=e.dataset_seed,
         policies=e.policies,
         seed=e.seed,
         created_at=e.created_at,
@@ -111,19 +115,21 @@ def start_evaluation(
     key: IdempotencyKey,
     request: Request,
 ) -> JSONResponse:
-    """Queue a `RUN_EVALUATION` job on the bank's dataset (202 with the job). 422 for another
-    dataset or one with no evaluation window (`demo`); 409 `JOB_ALREADY_RUNNING` while one runs."""
+    """Queue a `RUN_EVALUATION` job on a profile (202 with the job). 422 for a profile this
+    deployment does not generate (`DELPHI_DATASET_PROFILES`); 409 `JOB_ALREADY_RUNNING` while one
+    runs."""
     platform = _platform(request)
 
     def start(session: Session) -> tuple[int, Any]:
         queued = request_evaluation(
             session,
             platform.clock,
-            dataset_id=body.dataset_id,
+            profile=body.profile,
             policies=body.policies,
             seed=body.seed,
             idempotency_key=f"RUN_EVALUATION:api:{key}",
             created_by=admin.user_id,
+            allowed_profiles=platform.settings.allowed_dataset_profiles,
         )
         record = get_job(session, queued.job_id)
         assert record is not None

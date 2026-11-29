@@ -1,11 +1,11 @@
 """Evaluations on a real database (docs/22 §1 step 8, docs/16, #125): an admin queues one on the
-bank's `test` dataset, the worker's `RUN_EVALUATION` regenerates it in memory and stores the
-run, and anyone reads the metrics with their CIs and the markdown report."""
+`test` profile, the worker's `RUN_EVALUATION` generates it in memory and stores the run, and
+anyone reads the metrics with their CIs and the markdown report. The bank is never touched."""
 
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from typing import Any
 from uuid import UUID, uuid4
@@ -22,12 +22,12 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import ensure_kb_v1
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
-from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
+from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs, users
 from delphi.platform.wiring import Platform
 from delphi.platform.worker import run_job
-from delphi.sim.catalog import READY, datasets
+from delphi.sim.catalog import datasets
 
 from ._db import MIGRATIONS_DIR, engine_as, upgrade
 
@@ -51,31 +51,6 @@ class Env:
 
     def post(self, body: dict[str, Any]) -> Any:
         return self.client.post(URL, json=body, headers={"Idempotency-Key": str(uuid4())})
-
-    def add_dataset(self, profile: str = "test") -> UUID:
-        """The bank's dataset row as GENERATE_DATASET leaves it, without the personas."""
-        dataset_id = uuid4()
-        with self.platform.sessions.begin() as s:
-            job = enqueue(
-                s,
-                self.platform.clock,
-                JobType.GENERATE_DATASET,
-                idempotency_key=f"seed-{profile}",
-                params={"profile": profile, "personas": False},
-            )
-            s.execute(
-                datasets.insert().values(
-                    id=dataset_id,
-                    job_id=job.job_id,
-                    profile=profile,
-                    seed=1,
-                    generator_version=1,
-                    status=READY,
-                    stats={},
-                    created_at=T0,
-                )
-            )
-        return dataset_id
 
     def run_next(self) -> UUID:
         job = self.queue.claim(WORKER, frozenset({JobType.RUN_EVALUATION}))
@@ -129,11 +104,10 @@ def env(create_database: Callable[[], str], kb: KnowledgeBase) -> Iterator[Env]:
 
 
 def test_an_admin_runs_an_evaluation_and_anyone_reads_it(env: Env) -> None:
-    dataset_id = env.add_dataset()
-    queued = env.post({"dataset_id": str(dataset_id), "policies": ["B1", "B2", "DELPHI"]})
+    queued = env.post({"profile": "test", "policies": ["B1", "B2", "DELPHI"]})
     assert queued.status_code == 202, queued.text
     assert queued.json()["type"] == "RUN_EVALUATION"
-    assert env.post({"dataset_id": str(dataset_id)}).status_code == 409  # one at a time
+    assert env.post({"profile": "test"}).status_code == 409  # one at a time
 
     job_id = env.run_next()
     with env.platform.sessions() as s:
@@ -146,6 +120,7 @@ def test_an_admin_runs_an_evaluation_and_anyone_reads_it(env: Env) -> None:
     assert [e["id"] for e in listed] == [evaluation_id]
     view = env.client.get(f"{URL}/{evaluation_id}").json()
     assert view["policies"] == ["B1", "B2", "DELPHI"] and view["seed"] == 7
+    assert (view["profile"], view["dataset_seed"]) == ("test", 1)
     assert set(view["metrics"]) == {"B1", "B2", "DELPHI"}  # three policies (E2E-S5)
     recall = view["metrics"]["DELPHI"]["fraud_recall_count"]
     assert set(recall) == {"value", "low", "high"}
@@ -165,16 +140,17 @@ def test_an_admin_runs_an_evaluation_and_anyone_reads_it(env: Env) -> None:
     assert report.headers["content-type"].startswith("text/markdown")
     assert "evaluation-2026-11-29.md" in report.headers["content-disposition"]
     assert report.text.startswith("# Evaluation report, 2026-11-29")
-    assert f"Dataset: `{dataset_id}`" in report.text and "Code: `abc1234`" in report.text
+    assert "test profile (seed 1)" in report.text and "Code: `abc1234`" in report.text
+    with env.platform.sessions() as s:  # the bank was never touched
+        assert s.execute(select(func.count()).select_from(datasets)).scalar_one() == 0
 
 
 def test_what_cannot_be_evaluated_is_refused_and_queues_nothing(env: Env) -> None:
-    assert env.post({"dataset_id": str(uuid4())}).status_code == 409  # no dataset yet
-    dataset_id = env.add_dataset("demo")
-    assert env.post({"dataset_id": str(dataset_id)}).status_code == 422  # no window
-    assert env.post({"dataset_id": str(uuid4())}).status_code == 422  # not the bank's
-    bad = env.post({"dataset_id": str(dataset_id), "policies": ["B3"]})
-    assert bad.status_code == 422
+    """`demo` has no evaluation window; a profile this deployment does not generate, an unknown
+    policy, and an empty list are refused (422)."""
+    assert env.post({"profile": "demo"}).status_code == 422
+    assert env.post({"profile": "test", "policies": ["B3"]}).status_code == 422
+    assert env.post({"profile": "test", "policies": []}).status_code == 422
     with env.platform.sessions() as s:
         queued = s.execute(
             select(func.count()).where(jobs.c.type == JobType.RUN_EVALUATION.value)
@@ -182,9 +158,16 @@ def test_what_cannot_be_evaluated_is_refused_and_queues_nothing(env: Env) -> Non
     assert queued == 0 and env.count() == 0
 
 
+def test_a_deployment_without_eval_refuses_it(env: Env) -> None:
+    """docs/23 §4: the home server's DELPHI_DATASET_PROFILES leaves `eval` out (its memory)."""
+    settings = env.platform.settings.model_copy(update={"dataset_profiles": "test,demo"})
+    env.client.app.state.platform = replace(env.platform, settings=settings)  # type: ignore[attr-defined]
+    refused = env.post({"profile": "eval"})
+    assert refused.status_code == 422 and "DELPHI_DATASET_PROFILES" in refused.json()["detail"]
+
+
 def test_only_an_admin_runs_one_and_an_unknown_run_is_404(env: Env) -> None:
-    dataset_id = env.add_dataset()
     env.as_user(VIEWER)
-    assert env.post({"dataset_id": str(dataset_id)}).status_code == 403
+    assert env.post({"profile": "test"}).status_code == 403
     assert env.client.get(f"{URL}/{uuid4()}").status_code == 404
     assert env.client.get(f"{URL}/{uuid4()}/report").status_code == 404

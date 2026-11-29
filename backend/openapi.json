@@ -2956,7 +2956,7 @@
           "evaluation"
         ],
         "summary": "Start Evaluation",
-        "description": "Queue a `RUN_EVALUATION` job on the bank's dataset (202 with the job). 422 for another\ndataset or one with no evaluation window (`demo`); 409 `JOB_ALREADY_RUNNING` while one runs.",
+        "description": "Queue a `RUN_EVALUATION` job on a profile (202 with the job). 422 for a profile this\ndeployment does not generate (`DELPHI_DATASET_PROFILES`); 409 `JOB_ALREADY_RUNNING` while one\nruns.",
         "operationId": "start_evaluation_api_v1_evaluations_post",
         "parameters": [
           {
@@ -5221,10 +5221,15 @@
       },
       "EvaluationRequest": {
         "properties": {
-          "dataset_id": {
+          "profile": {
             "type": "string",
-            "format": "uuid",
-            "title": "Dataset Id"
+            "enum": [
+              "test",
+              "eval"
+            ],
+            "title": "Profile",
+            "description": "generated in memory; the bank is not touched",
+            "default": "test"
           },
           "policies": {
             "items": {
@@ -5252,9 +5257,6 @@
         },
         "additionalProperties": false,
         "type": "object",
-        "required": [
-          "dataset_id"
-        ],
         "title": "EvaluationRequest"
       },
       "EvaluationSummary": {
@@ -5269,10 +5271,13 @@
             "format": "uuid",
             "title": "Job Id"
           },
-          "dataset_id": {
+          "profile": {
             "type": "string",
-            "format": "uuid",
-            "title": "Dataset Id"
+            "title": "Profile"
+          },
+          "dataset_seed": {
+            "type": "integer",
+            "title": "Dataset Seed"
           },
           "policies": {
             "items": {
@@ -5295,7 +5300,8 @@
         "required": [
           "id",
           "job_id",
-          "dataset_id",
+          "profile",
+          "dataset_seed",
           "policies",
           "seed",
           "created_at"
@@ -5314,10 +5320,13 @@
             "format": "uuid",
             "title": "Job Id"
           },
-          "dataset_id": {
+          "profile": {
             "type": "string",
-            "format": "uuid",
-            "title": "Dataset Id"
+            "title": "Profile"
+          },
+          "dataset_seed": {
+            "type": "integer",
+            "title": "Dataset Seed"
           },
           "policies": {
             "items": {
@@ -5350,7 +5359,8 @@
         "required": [
           "id",
           "job_id",
-          "dataset_id",
+          "profile",
+          "dataset_seed",
           "policies",
           "seed",
           "created_at",

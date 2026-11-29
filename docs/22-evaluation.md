@@ -68,13 +68,14 @@ Before batching, scoring the stream row by row took about 106 minutes.
 `--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
 least memory. `--profile test` runs in seconds, for checking the pipeline.
 
-**Step 8 (#125).** `POST /evaluations` queues `RUN_EVALUATION` on the bank's dataset
-(`delphi.evaluation.jobs`). The job regenerates the dataset in memory from its profile, seed and
-personas (generation is deterministic), runs the pipeline under KB v1 from the database, and
-stores one `evaluations` row: the policies, the seed, every policy's metrics with their CIs, and
-the markdown report. A run fails rather than retries: it is deterministic. Its memory is the
-in-memory run's, so a deployment that cannot hold `eval` keeps it out of
-`DELPHI_DATASET_PROFILES` and never has an `eval` dataset to evaluate (doc 23 §4).
+**Step 8 (#125).** `POST /evaluations` queues `RUN_EVALUATION` on a profile
+(`delphi.evaluation.jobs`). As in step 1, the job generates the profile's dataset in memory (it
+never touches the bank, so it runs on any deployment whatever dataset the bank holds), runs the
+pipeline under KB v1 from the database, and stores one `evaluations` row: the profile and its
+seed, the policies, the replay's seed, every policy's metrics with their CIs, and the markdown
+report. A run fails rather than retries: it is deterministic. `POST /evaluations` refuses a
+profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
+memory (doc 23 §4), runs only `test`.
 - **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
   payment's labels are those its case gives when it is disposed (§3). The simulator's later
   labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run

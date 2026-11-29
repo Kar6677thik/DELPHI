@@ -1,9 +1,11 @@
 """Evaluation runs in the database (docs/22 §1 step 8, docs/16 "Learning, evaluation", #125).
 
-``POST /evaluations`` queues ``RUN_EVALUATION`` on the dataset in the bank; the job
-(``delphi.evaluation.jobs``) replays it in memory and stores one ``evaluations`` row: every
-policy's metrics with their CIs and the markdown report. This module is what the api needs: the
-table, the request, and the reads. It imports none of the evaluation's heavy machinery.
+``POST /evaluations`` queues ``RUN_EVALUATION`` on a profile; the job (``delphi.evaluation.jobs``)
+generates its dataset in memory, replays it, and stores one ``evaluations`` row: every policy's
+metrics with their CIs and the markdown report. The bank is not touched.
+
+This module is what the api needs: the table, the request, and the reads. It imports none of
+the evaluation's heavy machinery.
 
 **Infinity.** A hold resolution time is +∞ when a hold is never resolved (docs/22 §4). JSON has
 no infinity, so a metric's value or bound is stored as the string ``"inf"`` there.
@@ -23,10 +25,9 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
-from delphi.platform.errors import DelphiError, InvalidStateTransitionError, ProblemCode
+from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import Enqueued, JobStatus, JobType, enqueue
 from delphi.platform.tables import jobs
-from delphi.sim.api import current_dataset
 
 metadata = MetaData(schema="delphi")
 
@@ -35,7 +36,8 @@ evaluations = Table(
     metadata,
     Column("id", Uuid, primary_key=True),
     Column("job_id", Uuid, nullable=False, unique=True),
-    Column("dataset_id", Uuid, nullable=False),
+    Column("profile", Text, nullable=False),
+    Column("dataset_seed", BigInteger, nullable=False),
     Column("policies", JSONB, nullable=False),
     Column("seed", BigInteger, nullable=False),
     Column("metrics", JSONB, nullable=False),
@@ -64,15 +66,18 @@ def request_evaluation(
     session: Session,
     clock: Clock,
     *,
-    dataset_id: UUID,
+    profile: str,
     policies: Collection[str],
     seed: int,
     idempotency_key: str,
     created_by: UUID | None,
+    allowed_profiles: Collection[str],
 ) -> Enqueued:
     """Queue ``RUN_EVALUATION`` in the caller's transaction. A key already used returns that
-    job. 422 for a dataset that is not the bank's, a profile with no evaluation window, or an
-    unknown policy; 409 ``JOB_ALREADY_RUNNING`` while an evaluation is queued or running."""
+    job. 422 for a profile with no evaluation window, one this deployment may not generate
+    (``DELPHI_DATASET_PROFILES``: `eval` needs more memory than the home server has, docs/23
+    §4), or an unknown policy; 409 ``JOB_ALREADY_RUNNING`` while an evaluation is queued or
+    running."""
     known = session.execute(
         select(jobs.c.id).where(jobs.c.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
@@ -85,18 +90,14 @@ def request_evaluation(
             + (f"; unknown: {', '.join(unknown)}." if unknown else "."),
             code=ProblemCode.VALIDATION_FAILED,
         )
-    dataset = current_dataset(session)
-    if dataset is None:
-        raise InvalidStateTransitionError("There is no dataset to evaluate; generate one first.")
-    if dataset.id != dataset_id:
+    if profile not in WINDOWED_PROFILES:
         raise DelphiError(
-            f"Dataset {dataset_id} is not the one in the bank ({dataset.id}).",
+            f"The {profile} profile has no evaluation window; evaluate test or eval (docs/22 §1).",
             code=ProblemCode.VALIDATION_FAILED,
         )
-    if dataset.profile not in WINDOWED_PROFILES:
+    if profile not in allowed_profiles:
         raise DelphiError(
-            f"The {dataset.profile} profile has no evaluation window; evaluate a test or eval"
-            " dataset (docs/22 §1).",
+            f"This deployment does not generate the {profile} profile (DELPHI_DATASET_PROFILES).",
             code=ProblemCode.VALIDATION_FAILED,
         )
     running = session.execute(
@@ -115,7 +116,7 @@ def request_evaluation(
         JobType.RUN_EVALUATION,
         idempotency_key=idempotency_key,
         params={
-            "dataset_id": str(dataset_id),
+            "profile": profile,
             "policies": [p for p in POLICY_NAMES if p in set(policies)],
             "seed": seed,
         },
@@ -128,7 +129,8 @@ def request_evaluation(
 class StoredEvaluation:
     id: UUID
     job_id: UUID
-    dataset_id: UUID
+    profile: str
+    dataset_seed: int
     policies: list[str]
     seed: int
     metrics: Mapping[str, Mapping[str, Mapping[str, Number]]]  # policy → metric → estimate
@@ -140,7 +142,8 @@ def _stored(row: Any) -> StoredEvaluation:
     return StoredEvaluation(
         row.id,
         row.job_id,
-        row.dataset_id,
+        row.profile,
+        int(row.dataset_seed),
         list(row.policies),
         int(row.seed),
         row.metrics,
