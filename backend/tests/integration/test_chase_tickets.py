@@ -5,6 +5,7 @@ hour has ended with no ticket pending."""
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from typing import Any
 from uuid import UUID
@@ -17,6 +18,7 @@ from delphi.chase.api import cfcfrms_tickets, chase_operations
 from delphi.chase.tickets import (
     ChaseRetraceJob,
     close_due_operations,
+    close_operation,
     process_tickets,
     simulated_ack_delay,
 )
@@ -189,6 +191,47 @@ def test_a_ticket_settled_after_a_manual_close_updates_the_metrics(
             select(chase_operations.c.status).where(chase_operations.c.id == UUID(view["id"]))
         ).scalar_one()
     assert status == "CLOSED"
+
+
+def test_a_close_racing_a_settlement_still_stores_the_placed_lien(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#258 CodeRabbit finding: a manual close that starts while a ticket settlement is still
+    open waits for it (the audit lock), then reads the lien it placed. Without that order the
+    close read the metrics first and the settlement, not seeing CLOSED yet, skipped them."""
+    client, principal = writer
+    view, _external, _ticket = _ticketed(client, env)
+    env.clock.advance(ACK_AFTER)  # the ticket is due, within the golden hour
+    settling = env.sessions.begin()
+    s = settling.__enter__()
+    assert process_tickets(s, env.clock, ack_delay=lambda _t: ACK_AFTER, limit=200) == {
+        "acknowledged": 1,
+        "expired": 0,
+    }
+    errors: list[BaseException] = []
+
+    def close() -> None:
+        try:
+            with env.sessions.begin() as other:
+                close_operation(other, env.clock, UUID(view["id"]), by=principal.user_id)
+        except BaseException as err:  # surfaced below
+            errors.append(err)
+
+    closing = threading.Thread(target=close)
+    closing.start()
+    try:
+        closing.join(timeout=2)
+        assert closing.is_alive()  # waiting for the settlement's audit lock
+    finally:
+        settling.__exit__(None, None, None)  # the settlement commits
+        closing.join(timeout=30)
+    assert not errors and not closing.is_alive()
+    metrics = _stored_metrics(env, view["id"])
+    lien = _lien(client, view["id"])
+    assert lien["status"] == "PLACED"
+    assert metrics["tracing_delay_s"] is not None
+    assert metrics["recovered_in_golden_hour_paise"] == lien["amount_paise"]
 
 
 def _stored_metrics(env: Env, op_id: str) -> dict[str, Any]:  # noqa: F811

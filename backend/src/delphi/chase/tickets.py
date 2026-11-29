@@ -205,12 +205,14 @@ def _refresh_closed(session: Session, operation_ids: set[UUID]) -> None:
 
 def _close(session: Session, clock: Clock, op: Any, *, by: UUID | None, reason: str) -> None:
     """A closed operation is never re-traced, so its metrics are computed here, from its liens
-    as they are now: a ticket acknowledged in the same transaction counts (#258 review)."""
-    session.execute(
-        update(chase_operations)
-        .where(chase_operations.c.id == op.id)
-        .values(status="CLOSED", metrics=current_metrics(session, op), version=op.version + 1)
-    )
+    as they are now: a ticket acknowledged in the same transaction counts (#258 review).
+
+    The audit record comes first, and the metrics after it. A ticket settlement takes the audit
+    lock (its own ``record``) and holds it until it commits, so a close that waits for it then
+    reads the lien that settlement placed; and a close that commits first is seen, CLOSED, by
+    that settlement's ``_refresh_closed``. Either way the stored metrics include the lien. The
+    lock order doesn't change: a settlement only touches this row once the close has committed
+    (#258 CodeRabbit finding)."""
     record(
         session,
         clock,
@@ -220,6 +222,11 @@ def _close(session: Session, clock: Clock, op: Any, *, by: UUID | None, reason: 
         entity_type="chase_operation",
         entity_id=str(op.id),
         payload={"reason": reason},
+    )
+    session.execute(
+        update(chase_operations)
+        .where(chase_operations.c.id == op.id)
+        .values(status="CLOSED", metrics=current_metrics(session, op), version=op.version + 1)
     )
     publish(session, EventType.CHASE_UPDATED, str(op.id), {"operation_id": str(op.id)})
 
