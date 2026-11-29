@@ -2,6 +2,7 @@
 # CodeRabbit reviews pull requests here. It posts its findings as inline review comments and
 # nothing else: no summaries for the description, no status or progress chatter, no replies
 # unless someone mentions it, and it never writes code or pushes to a branch.
+# Draft PRs are ignored entirely: no review and no comment, until the PR is marked ready.
 language: en-US
 tone_instructions: >-
   Be concise, factual and professional. Comment only on defects: correctness, security, data
@@ -27,7 +28,7 @@ reviews:
   related_prs: false
   suggested_labels: false
   suggested_reviewers: false
-  review_status: false  # no "Draft PR not reviewed" or "review skipped" comments
+  review_status: false  # no "Draft PR not reviewed" or "review skipped" comment on any PR
   review_info: false
   review_details: false
   in_progress_fortune: false
@@ -35,7 +36,7 @@ reviews:
   enable_prompt_for_ai_agents: false  # shorter inline comments
   auto_review:
     enabled: true
-    drafts: false  # a draft is reviewed once it is marked ready
+    drafts: false  # a draft is not reviewed; it is once marked ready (no comment before that)
   # Checks that post warnings about the title and description: the repo's own commit-policy
   # check and the reviewers cover those.
   pre_merge_checks:
