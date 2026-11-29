@@ -290,6 +290,69 @@ def test_a_failed_or_skipped_backtest_can_run_again(
         assert {k.removeprefix(f"RUN_BACKTEST:{candidate}:") for k in keys} == {"2", "2:2", "2:3"}
 
 
+def test_a_retry_after_the_report_committed_is_reused_not_requeued(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#300 review: the worker dies after the report commits and before the job is marked
+    done. The retry finds the report and ends SUCCEEDED without ``skipped``, so asking again
+    reuses that job instead of queuing attempt after attempt."""
+    _store_priors(env)
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    url = f"{DRAFTS}/{candidate}/backtest"
+    first = _post(fde, url)
+    params = {"draft_id": str(candidate), "revision": 2}
+    job = RunBacktestJob(env.sessions, env.clock, max_items=500)
+    assert job(_ctx(params))["written"] is True  # the report commits; the job stays RUNNING
+    _set_job(env, first["job_id"], "RUNNING", None)
+    retried = job(_ctx(params))  # the retry, after the lease
+    assert "skipped" not in retried and retried["already_backtested"] is True
+    _set_job(env, first["job_id"], "SUCCEEDED", retried)
+    assert _post(fde, url) == {"job_id": first["job_id"], "created": False, "status": "SUCCEEDED"}
+    with env.owner.connect() as conn:
+        count = conn.execute(
+            text("SELECT count(*) FROM delphi.jobs WHERE type = 'RUN_BACKTEST'")
+        ).scalar_one()
+    assert count == 1  # no further attempt was queued
+
+
+def test_a_cancelled_session_does_not_displace_a_decided_one(
+    env: Env,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#300 review: a cancelled session has decided_at too. With limit=1, a newer cancellation
+    must not take the older decided session's place in the replay sample."""
+    from delphi.guardian.api import decided_sessions_with_prior
+
+    _store_priors(env)
+    with env.owner.connect() as conn:
+        newest = conn.execute(
+            select(guardian_sessions.c.id, guardian_sessions.c.decided_at)
+            .where(guardian_sessions.c.status == "DECIDED")
+            .order_by(guardian_sessions.c.decided_at.desc(), guardian_sessions.c.id.desc())
+        ).first()
+    assert newest is not None
+    cancelled = env.new_session(env.payment())
+    with env.owner.begin() as conn:
+        conn.execute(
+            update(guardian_sessions)
+            .where(guardian_sessions.c.id == cancelled)
+            .values(
+                status="CANCELLED_BY_CUSTOMER",
+                terminal_reason="CUSTOMER_CANCELLED",
+                decided_at=newest.decided_at + timedelta(minutes=1),
+                p_model=P_MODEL,
+                anomaly_percentile=Q,
+                unexplained=True,
+            )
+        )
+    since = newest.decided_at - timedelta(days=1)
+    with env.sessions() as s:
+        [only] = decided_sessions_with_prior(s, since=since, limit=1)
+    assert only.id == newest.id
+
+
 def test_a_concurrently_queued_attempt_reports_its_own_status(
     env: Env,  # noqa: F811
     fde: TestClient,  # noqa: F811

@@ -3238,8 +3238,8 @@ export interface operations {
     create_dataset_api_v1_admin_datasets_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3273,8 +3273,8 @@ export interface operations {
     run_story_api_v1_admin_demo_scenarios__story__run_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 story: "S1" | "S2" | "S3" | "S4";
@@ -3310,8 +3310,8 @@ export interface operations {
     reset_demo_api_v1_admin_demo_reset_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3469,8 +3469,8 @@ export interface operations {
     train_sensing_api_v1_admin_sensing_train_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3568,9 +3568,9 @@ export interface operations {
     dispose_case_api_v1_cases__case_id__disposition_post: {
         parameters: {
             query?: never;
-            header?: {
+            header: {
                 "If-Match"?: string | null;
-                "Idempotency-Key"?: string | null;
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -3606,8 +3606,8 @@ export interface operations {
     request_case_evidence_api_v1_cases__case_id__evidence_requests_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -3807,8 +3807,8 @@ export interface operations {
     start_chase_api_v1_chase_operations_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3873,8 +3873,8 @@ export interface operations {
     approve_api_v1_chase_operations__operation_id__liens_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -3910,8 +3910,8 @@ export interface operations {
     release_api_v1_chase_operations__operation_id__liens__lien_id__release_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -3948,8 +3948,8 @@ export interface operations {
     close_api_v1_chase_operations__operation_id__close_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -4013,8 +4013,8 @@ export interface operations {
     dismiss_item_api_v1_scout_queue__item_id__dismiss_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 item_id: string;
@@ -4050,8 +4050,8 @@ export interface operations {
     request_run_api_v1_scout_runs_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -4214,8 +4214,8 @@ export interface operations {
     request_backtest_api_v1_typology_drafts__draft_id__backtest_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 draft_id: string;
@@ -4286,8 +4286,8 @@ export interface operations {
     start_session_api_v1_guardian_sessions_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -4386,8 +4386,8 @@ export interface operations {
     respond_to_probe_api_v1_guardian_sessions__session_id__probe_responses_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 session_id: string;

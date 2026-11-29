@@ -33,6 +33,7 @@ from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
+from delphi.guardian.store import SessionStatus
 from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.sim import api as bank
 
@@ -254,7 +255,9 @@ def decided_sessions_with_prior(
 ) -> list[DecidedSession]:
     """The newest ``limit`` sessions decided since ``since`` that stored ``p_model`` and the
     anomaly percentile. Two branches, the unexplained ones and the rest, so each is served by
-    one of 0020_scout's partial indexes on ``decided_at``; the newest ``limit`` of both win."""
+    one of 0020_scout's partial indexes on ``decided_at``; the newest ``limit`` of both win.
+    Only DECIDED sessions count: a cancelled one also has ``decided_at`` and must not take a
+    decided session's place in the sample (#300 review)."""
     g = guardian_sessions.c
     columns = (g.id, g.payment_id, g.p_model, g.anomaly_percentile, g.unexplained, g.decided_at)
 
@@ -263,6 +266,7 @@ def decided_sessions_with_prior(
             select(*columns)
             .where(
                 where,
+                g.status == SessionStatus.DECIDED.value,
                 g.decided_at >= since,
                 g.p_model.is_not(None),
                 g.anomaly_percentile.is_not(None),
