@@ -216,6 +216,9 @@ Rules:
   It depends on `payment_id`, not the session id. Simulator-generated payment ids are
   deterministic (doc 14 §1), so replays and evaluation reruns are exact.
 - If |E| = 1, then propensity = 1.0.
+- The plan returns E with the propensity (`PlanResult.exploration_set`), built from the float
+  nets. Guardian stores it on the probe run (doc 17 `probe_runs.exploration_set`, #319): the
+  stored candidates round their nets to the paise, so E can't be rebuilt from them exactly.
 
 ## 11. Prior construction (interface with sensing)
 
@@ -304,6 +307,7 @@ PlanResult:
                 # NO_POSITIVE_VALUE → terminal_reason STOP; the other two → BUDGET_EXHAUSTED
   selected_by: "GREEDY" | "EXPLORE" | None
   propensity: float | None
+  exploration_set: [SourceKey] | None   # E (§10), sorted; set exactly when propensity is
   bayes_risk_paise: float
   recommended_decision: DecisionKey
   risk_by_decision: {DecisionKey: float}
