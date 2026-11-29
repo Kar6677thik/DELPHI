@@ -1,5 +1,7 @@
 import { expect, type Locator, type Page, test } from '@playwright/test';
 
+import { approvedTexts, resetToSeed } from './demo';
+
 // E2E-S1, the Guardian half (docs/21 §4, #101): Kamala, on a call with an unknown number and
 // typing normally, pays a "safe account" at her script's 23:40 (#291); answering what is asked
 // as her persona script does (purpose, then the spell-breaker with an app switch), she ends on
@@ -16,8 +18,18 @@ const STEP_UP_AFTER_MS = 2_000;
 /** Staging the story is a worker job; each probe waits on the planner. */
 const STAGED_WITHIN_MS = 60_000;
 const DECIDED_WITHIN_MS = 90_000;
-/** No `te` variant of the spell-breaker is APPROVED in KB v1 (#4), so she reads English. */
-const SPELL_BREAKER_EN = /police|officer|arrest/i;
+/** Kamala reads Telugu: an APPROVED `te` variant if the KB has one, else English (#4). */
+const KAMALA_LANGUAGE = 'te';
+/** The yes/no questions (docs/08 §4) the Guardian may put to her; she answers "No". */
+const SPELL_BREAKER_DA = 'SPELL_BREAKER_DIGITAL_ARREST';
+const YES_NO_QUESTIONS = [SPELL_BREAKER_DA, 'SPELL_BREAKER_INVESTMENT'] as const;
+
+interface Run {
+  seq: number;
+  probe_key: string;
+  mode: string;
+  status: string;
+}
 
 /** One app switch (docs/08 §4 `visibility_hidden_count`): the page hides, then comes back. */
 async function switchAppAndBack(page: Page): Promise<void> {
@@ -29,13 +41,25 @@ async function switchAppAndBack(page: Page): Promise<void> {
   }
 }
 
-test('E2E-S1 (Guardian): Kamala answers as scripted and is protected', async ({ page }) => {
+test('E2E-S1 (Guardian): Kamala answers as scripted and is protected', async ({
+  page,
+  baseURL,
+}) => {
   test.setTimeout(4 * 60_000);
   await page.goto('/');
   await page.getByLabel('Username').fill(USERNAME);
   await page.getByLabel('Password').fill(PASSWORD);
   await page.getByRole('button', { name: 'Sign in' }).click();
   await expect(page.getByRole('heading', { name: 'Overview' })).toBeVisible();
+  // From the seed: earlier journeys' S-1 runs change her history (payee saved, 24 h counts),
+  // and with it the prior and the path (#291).
+  await resetToSeed(page, baseURL);
+  // The texts she may see for each yes/no question: the planner may also explore (the KB's
+  // exploration epsilon), e.g. ask the investment spell-breaker first, which she answers "No".
+  const questionTexts = new Map<string, string[]>();
+  for (const key of YES_NO_QUESTIONS) {
+    questionTexts.set(key, await approvedTexts(page.request, key, KAMALA_LANGUAGE));
+  }
 
   await page.goto('/phone?story=S1');
   await expect(page.getByText(/S-1 Kamala is staged/)).toBeVisible({ timeout: STAGED_WITHIN_MS });
@@ -73,46 +97,104 @@ test('E2E-S1 (Guardian): Kamala answers as scripted and is protected', async ({ 
     await act();
     await page.waitForFunction((el) => !el?.isConnected, shown, { timeout: left() });
   };
-  let spellBreakers = 0;
-  while (!(await decided.isVisible())) {
-    await expect(decided.or(purpose).or(no).or(sensor).or(otp).or(pause)).toBeVisible({
-      timeout: left(),
-    });
-    if (await purpose.isVisible()) {
-      await answer(purpose, PURPOSE_AFTER_MS, () => purpose.click());
-    } else if (await no.isVisible()) {
-      await expect(phone.getByRole('heading', { level: 2 })).toHaveText(SPELL_BREAKER_EN);
-      spellBreakers += 1;
-      await answer(no, SPELL_BREAKER_AFTER_MS, async () => {
-        await switchAppAndBack(page);
-        await no.click();
-      });
-    } else if (await pause.isVisible()) {
-      // A cooling-off runs ten real minutes (the server refuses faked timings): the live S-1
-      // was meant to protect her before that (R-01, #291).
-      throw new Error('S-1 reached the cooling-off instead of the protective screen (#291)');
-    } else if (await sensor.isVisible()) {
-      await answer(sensor, STEP_UP_AFTER_MS, () => sensor.click());
-    } else if (await otp.isVisible()) {
-      const sms = await phone.getByRole('status').filter({ hasText: 'one-time code' }).innerText();
-      const code = /\b(\d{6})\b/.exec(sms)?.[1] ?? '';
-      await answer(otp, STEP_UP_AFTER_MS, async () => {
-        await otp.fill(code);
-        await phone.getByRole('button', { name: 'Confirm' }).click();
-      });
-    }
-  }
-  await expect(protectedScreen).toBeVisible();
-  expect(spellBreakers, 'the spell-breaker was asked (ENG-S1)').toBeGreaterThanOrEqual(1);
-
-  const view = await page.request.get(`/api/v1/guardian/sessions/${id}`);
-  expect(view.ok()).toBe(true);
-  const session = (await view.json()) as {
-    decision: string | null;
-    probe_runs: { probe_key: string; mode: string }[];
+  /** What the session did, for a failure: its prior (and why), posterior and every run. */
+  const trail = async (): Promise<string> => {
+    const s = (await (await page.request.get(`/api/v1/guardian/sessions/${id}`)).json()) as {
+      status: string;
+      decision: string | null;
+      posterior: Record<string, number>;
+      prior: { probs: Record<string, number>; open_mass: number | null; top_features: unknown[] };
+      probe_runs: (Run & {
+        outcome: string | null;
+        posterior_after: Record<string, number> | null;
+      })[];
+    };
+    const round = (m: Record<string, number> | null) =>
+      JSON.stringify(
+        Object.fromEntries(Object.entries(m ?? {}).map(([k, v]) => [k, +v.toFixed(3)])),
+      );
+    return [
+      `session ${s.status} ${s.decision ?? '-'}`,
+      `prior ${round(s.prior.probs)} open_mass ${String(s.prior.open_mass)}`,
+      `prior top features ${JSON.stringify(s.prior.top_features)}`,
+      ...[...s.probe_runs]
+        .sort((a, b) => a.seq - b.seq)
+        .map(
+          (r) =>
+            `  ${r.probe_key} ${r.mode} ${r.status} ${r.outcome ?? '-'} → ${round(r.posterior_after)}`,
+        ),
+      `posterior ${round(s.posterior)}`,
+    ].join('\n');
   };
-  expect(session.decision).toBe('PROTECTIVE_HOLD');
-  // Every spell-breaker shown was the English one (counted above), and recorded.
-  const shown = session.probe_runs.filter((r) => r.probe_key === 'SPELL_BREAKER_DIGITAL_ARREST');
-  expect(shown).toHaveLength(spellBreakers);
+  /** The probe the phone is showing, from the server: the one awaiting the customer. */
+  const awaiting = async (): Promise<string> => {
+    const s = (await (await page.request.get(`/api/v1/guardian/sessions/${id}`)).json()) as {
+      probe_runs: Run[];
+    };
+    return s.probe_runs.find((r) => r.status === 'AWAITING_CUSTOMER')?.probe_key ?? '';
+  };
+  let spellBreakers = 0;
+  /** Plays the session to its decision as Kamala's script does, then checks ENG-S1's path. */
+  const play = async (): Promise<void> => {
+    while (!(await decided.isVisible())) {
+      await expect(decided.or(purpose).or(no).or(sensor).or(otp).or(pause)).toBeVisible({
+        timeout: left(),
+      });
+      if (await purpose.isVisible()) {
+        await answer(purpose, PURPOSE_AFTER_MS, () => purpose.click());
+      } else if (await no.isVisible()) {
+        const key = await awaiting();
+        const heading = (await phone.getByRole('heading', { level: 2 }).innerText())
+          .replace(/\s+/g, ' ')
+          .trim();
+        expect(questionTexts.get(key), `an APPROVED variant of ${key}`).toContain(heading);
+        if (key === SPELL_BREAKER_DA) spellBreakers += 1;
+        await answer(no, SPELL_BREAKER_AFTER_MS, async () => {
+          await switchAppAndBack(page);
+          await no.click();
+        });
+      } else if (await pause.isVisible()) {
+        // A cooling-off runs ten real minutes (the server refuses faked timings): ENG-S1
+        // protects her before that (#291).
+        throw new Error('S-1 reached the cooling-off instead of the protective screen (#291)');
+      } else if (await sensor.isVisible()) {
+        await answer(sensor, STEP_UP_AFTER_MS, () => sensor.click());
+      } else if (await otp.isVisible()) {
+        const sms = await phone
+          .getByRole('status')
+          .filter({ hasText: 'one-time code' })
+          .innerText();
+        const code = /\b(\d{6})\b/.exec(sms)?.[1] ?? '';
+        await answer(otp, STEP_UP_AFTER_MS, async () => {
+          await otp.fill(code);
+          await phone.getByRole('button', { name: 'Confirm' }).click();
+        });
+      }
+    }
+    await expect(protectedScreen).toBeVisible();
+    expect(spellBreakers, 'the DA spell-breaker was asked (ENG-S1)').toBe(1);
+
+    const view = await page.request.get(`/api/v1/guardian/sessions/${id}`);
+    expect(view.ok()).toBe(true);
+    const session = (await view.json()) as {
+      decision: string | null;
+      prior: { source: string };
+      probe_runs: Run[];
+    };
+    expect(session.decision).toBe('PROTECTIVE_HOLD');
+    // The story starts from its scripted prior and plays greedily (docs/06 §17, #291), so it
+    // takes ENG-S1's typed-normally path: the purpose question, then the spell-breaker.
+    expect(session.prior.source).toBe('STORY_SCRIPT');
+    const active = [...session.probe_runs]
+      .filter((r) => r.mode === 'ACTIVE')
+      .sort((a, b) => a.seq - b.seq)
+      .map((r) => r.probe_key);
+    expect(active).toEqual(['PURPOSE_QUESTION', SPELL_BREAKER_DA]);
+  };
+  try {
+    await play();
+  } catch (error) {
+    // Any failure says what the session did, from the server's view.
+    throw new Error(`${String(error)}\n${await trail()}`, { cause: error });
+  }
 });

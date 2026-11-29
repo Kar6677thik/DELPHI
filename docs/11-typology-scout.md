@@ -58,7 +58,10 @@ The output is `scout_clusters` rows plus one `typology_drafts` row per cluster, 
 `CANDIDATE` as `SUPERSEDED` (the owner's decision on #255), so only the latest run's candidates
 are open. A draft past `CANDIDATE` (edited, backtested, in shadow, promoted or rejected) is never
 touched. A `SUPERSEDED` draft is final: it cannot be edited, and the draft list shows
-`CANDIDATE` drafts unless asked for another status.
+`CANDIDATE` drafts unless asked for another status. The run audits the transition once, listing
+the drafts it superseded (`scout.drafts.superseded`, by the system, on the run). A run that finds
+no cluster supersedes the earlier candidates too: it read the newer queue, and a candidate it no
+longer finds is stale.
 
 **Implementation** (#117): the clustering core is `delphi.scout.clustering` (pure functions):
 `matrix`, `cluster_labels`, `distinguishing_features` (absolute standardised mean difference,
@@ -77,7 +80,47 @@ missing from an item sits at its training mean (z = 0).
 - **Leaving the queue:** an item leaves when an FDE engineer dismisses it
   (`scout_queue_dismissals`, one row per item, audited), or when it is a member of a cluster
   whose typology draft is PROMOTED. Members are stored as `{subject_type, subject_id}` refs.
-- **Still to come:** the `RUN_SCOUT` job, the auto-trigger and each cluster's size and time span.
+- **The run** (`delphi.scout.run`): `RUN_SCOUT` (`POST /scout/runs`, or `SCOUT_AUTO_TRIGGER`
+  once `auto_trigger_new_items` items have entered since the last run) loads the queue items of
+  the last `lookback_days`.
+  - It is bounded (after #263): at most `DELPHI_SCOUT_MAX_ITEMS` (500) queue items, the newest
+    of the lookback, and as many reference sessions (newest first, served by a partial index
+    on `guardian_sessions (decided_at DESC, id) WHERE NOT unexplained`). The sensing config is
+    parsed once per run. The run's transaction has `SET LOCAL statement_timeout` (30 s) and
+    `work_mem` (16 MB).
+  - Runs are serialised: a run takes `pg_try_advisory_xact_lock(55)` and, while another holds
+    it, skips and says so in its result (a manual and an automatic run, or two manual ones).
+  - It is idempotent: a retried job (a lost lease) finds its run by `scout_runs.job_id` (unique)
+    and returns it.
+  - The auto-trigger enqueues nothing while a `RUN_SCOUT` is QUEUED or RUNNING, nor for
+    `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` (60) after the latest one FAILED. It counts the items
+    that entered since the last run started (before any run: within the lookback) only up to
+    `auto_trigger_new_items`, so the count stays bounded.
+  - The reference set is that period's sessions attributed to a known typology: not flagged
+    unexplained, with an argmax (taken in SQL) that is neither GENUINE nor UNEXPLAINED.
+  - Each item's outcomes are a session's completed probe runs or a case's current evidence
+    records. Its features are the doc 13 §3 payment features (none for an account review).
+  - Each cluster is stored with its size, members and time span (`first_at`/`last_at`, next to
+    its features), plus a CANDIDATE `typology_drafts` row. The draft's spec holds the suggested
+    name, the draft likelihood rows and the outcome profile.
+- **F3 stage indicators** (the owner's mapping on #255, `delphi.scout.f3`): the customer's
+  events in the `scout.f3_window_h` (24 h, a KB model default) before the item's payment, from
+  the event types the simulator emits. Each stage is a 0/1 column of the matrix:
+  - `INITIAL_ACCESS`: a login from a device first seen in the window, a reported SIM swap
+    (`crm_events` `SIM_SWAP_REPORTED`), or remote access or screen sharing active in one of the
+    customer's payment sessions in the window (the item's own included). A reported lost device
+    is not mapped.
+  - `POSITIONING`: a payee added in the window. Limit and profile/contact changes would count
+    too, but the simulator emits none yet.
+  - `EXECUTION`: an outgoing payment; every item with a payment has its own.
+  - `MONETIZATION`: onward movement from the payee, which the bank sees only for its own
+    accounts: an executed payment out of a home-bank payee account within the window after the
+    item's payment. Otherwise 0.
+  - An item without a payment (an account review) has none set.
+  - Each check is a bounded existence query on an index; about four per item, so at most about
+    2,000 in a run of 500 items. Making them set-based is a later optimisation.
+- **Gap fill:** z-scores use the run's own items, because the sensing artifacts store no feature
+  means.
 
 ## 3. FDE drafting (`DRAFT`)
 
@@ -94,6 +137,32 @@ An FDE_ENGINEER opens a candidate and edits:
   *all* hypotheses (the editor pre-fills KB values for the known hypotheses).
 
 Every save increments `revision` (with an optimistic lock) and returns the draft to `DRAFT`.
+
+**Implementation (#118).** `delphi.scout.drafts` and `GET`/`PATCH /typology-drafts`:
+- **The spec.** A draft's `spec` holds:
+  - `name` (the display name), `key`, `description`, `color`, `f3_stages` and `contexts`;
+  - `likelihoods`: the new hypothesis's rows, starting from the cluster's;
+  - `open_mass_share` (0.5), and `loss` (null means `APP_INVESTMENT`'s block);
+  - `enabled_sources`: each source ACTIVE has disabled, with a row for every hypothesis;
+  - the cluster's `outcome_profile`.
+- **Validation.** Every save builds the candidate KB, ACTIVE plus the new hypothesis appended to
+  the order and its enabled sources switched on, and runs the KB's own rules (`kb.validate`).
+  - A draft that breaks one is a 422 listing the issues in `errors`, and nothing is saved.
+  - A draft that is valid but unsaved shows its issues in `GET` (a CANDIDATE lacks a key and a
+    colour).
+- **A save** needs `If-Match` with the draft's `version` (412 when stale). It is the next
+  `revision`, the status returns to DRAFT, and the editor is added to `editors`; it is audited.
+- **Not editable:** a draft that is IN_SHADOW, PROMOTED, REJECTED or SUPERSEDED (409).
+- **Rows.** An enabled source needs a row for every hypothesis, the new key included; a missing
+  or unknown hypothesis is an issue. When `likelihoods` (which starts with the cluster's
+  empirical rows, for every source it observed, disabled ones included) and `enabled_sources`
+  both give the new hypothesis's row for a source, the `enabled_sources` row wins: enabling a
+  source is where the engineer sets it deliberately. A draft with no `loss` copies `APP_INVESTMENT`'s; with no `APP_INVESTMENT` in ACTIVE,
+  that is an issue too.
+- **Keys.** A draft's key must not be a hypothesis in ACTIVE. Two open drafts may claim the same
+  key; promotion enforces uniqueness (§6), because the KB it builds is validated then.
+- **Stored specs are read leniently** (unknown fields kept, no length limit on the name), so a
+  later field or a long suggested name never breaks a read; an edit is validated strictly.
 
 ## 4. Backtest (`RUN_BACKTEST` job) → `BACKTESTED`
 
