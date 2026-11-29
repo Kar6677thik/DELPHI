@@ -94,9 +94,10 @@ that the tie-break may settle the other way. Each row is therefore checked again
 with the session's pinned ε: a GREEDY row's action must be the rebuilt a*, and the logged
 propensity must equal (1 − ε)·[a = a*] + ε / |E_i|. A row that disagrees is left out and counted
 as `rebuild_mismatch` in the report. Runs now store the planner's E (#319); reading it, and
-keeping the rebuild only for runs from before migration 0023, comes next. "Greedy under candidate KB"
-re-plans each context with a learning run's candidate KB, so it arrives with the learning runs
-(§2); the other targets need only the logged row (`delphi.learning.ope`).
+keeping the rebuild only for runs from before migration 0023, comes next.
+"Greedy under candidate KB" re-plans each context with a learning run's candidate KB, so it
+arrives with the learning runs (§2); the other targets need only the logged row
+(`delphi.learning.ope`).
 
 ## 4. Label coverage (selective-labels fix)
 
