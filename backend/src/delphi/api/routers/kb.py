@@ -7,7 +7,6 @@ arrive with the KB pages (#119).
 from __future__ import annotations
 
 import base64
-import binascii
 from datetime import datetime
 from typing import Annotated, Any
 from uuid import UUID
@@ -15,6 +14,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from pydantic import BaseModel
 
+from delphi.api.parsing import CURSOR_ERRORS, DIGITS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.diff import DiffOp, diff_content
@@ -98,9 +98,12 @@ def _encode_cursor(version_id: int) -> str:
 
 def _decode_cursor(cursor: str) -> int:
     try:
-        return int(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)).decode())
-    except (binascii.Error, ValueError, UnicodeDecodeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        version = DIGITS.fullmatch(decode_cursor(cursor).decode("ascii"))
+        if version is None:
+            raise ValueError("the cursor is not a version id")
+        return int(version.group())
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 def _get(request: Request, version_id: int) -> StoredVersion:

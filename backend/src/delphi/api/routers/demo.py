@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session
 from delphi.api.idempotency import (
     IdempotencyKey,
     RawBody,
+    job_key,
     run_idempotent,
     run_idempotent_async,
 )
@@ -100,7 +101,7 @@ def run_story(
             platform.clock,
             story=story,
             mode=body.mode,
-            idempotency_key=f"DEMO_STORY:api:{key}",
+            idempotency_key=job_key("DEMO_STORY", driver.user_id, key),
             created_by=driver.user_id,
         )
         record = get_job(session, queued.job_id)
@@ -135,7 +136,7 @@ async def reset_demo(
             queued = request_reset(
                 session,
                 platform.clock,
-                idempotency_key=f"DEMO_RESET:api:{key}",
+                idempotency_key=job_key("DEMO_RESET", admin.user_id, key),
                 created_by=admin.user_id,
             )
             record = get_job(session, queued.job_id)

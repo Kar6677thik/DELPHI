@@ -171,9 +171,9 @@ decision with its terminal reason (a customer cancel shows the reason alone), th
 yet." when there are none), the `RiskTable`, the baseline comparison (B2's `OTP_STEP_UP` reads
 "released if the OTP passes"), one `CandidatesTable` per planning step and the DD pack link.
 Hypothesis names and colours come from the session's pinned KB version (`GET /kb/versions/{id}`,
-fetched once per version); the KB content and the candidates are read with field checks, not
-casts, until the api types them (#198). `guardian.session.updated` and `guardian.session.decided` invalidate
-the `['guardian']` queries.
+fetched once per version). The candidates come typed as `ProbeCandidateView` (#198); only the
+KB content is still read with field checks, not casts, as the api types it as an open object.
+`guardian.session.updated` and `guardian.session.decided` invalidate the `['guardian']` queries.
 The session detail also shows the current belief as the Oracle (`BeliefView`, as on the phone's
 live panel) with the posterior bar beneath; where WebGL is missing, the bar alone. In-flight
 rows on `/guardian` carry a live mark; decisions are toned (release green, review amber, holds

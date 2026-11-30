@@ -11,7 +11,6 @@ derived (`CAMPAIGN_RECOMPUTE`), so there is nothing to write here.
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from datetime import datetime
 from typing import Annotated
@@ -20,6 +19,13 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from pydantic import BaseModel, Field
 
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    invalid_cursor,
+    keyset_id,
+    keyset_number,
+)
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.navigator.api import (
@@ -29,7 +35,7 @@ from delphi.navigator.api import (
     member_cases,
     shared_entities,
 )
-from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.errors import NotFoundError
 from delphi.platform.wiring import Platform
 
 router = APIRouter(prefix=API_PREFIX, tags=["campaigns"])
@@ -93,13 +99,10 @@ def _encode_cursor(view: CampaignView) -> str:
 
 def _decode_cursor(cursor: str) -> tuple[float, UUID]:
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        rank = raw["r"]
-        if isinstance(rank, bool) or not isinstance(rank, int | float):
-            raise ValueError("the cursor's rank is not a number")
-        return float(rank), UUID(raw["id"])
-    except (binascii.Error, ValueError, KeyError, TypeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        raw = decode_keyset(cursor)
+        return keyset_number(raw["r"]), keyset_id(raw)
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/campaigns")
