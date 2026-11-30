@@ -233,6 +233,9 @@ def test_question_variants_reject_any_link(text: str) -> None:
         "Call 98765-43210 now",
         "Call (022) 2345 6789 now",
         "Call 9876543210 now",
+        "Call +91-22-2345-6789 now",
+        "Call 91-22-2345 6789 now",
+        "Call 29-11-2026-6789 at 10:30",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],
 )
