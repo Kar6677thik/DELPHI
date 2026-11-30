@@ -68,21 +68,44 @@ _CALENDAR_DATE = re.compile(
 _CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
 
 
-# For the phone check, an ISO date (with an optional time) or a clock time standing alone, as
-# ``_CALENDAR_DATE`` is: not inside a longer run of digit groups, such as "2026-11-29-12" or
-# "98765-2026-11-29", whose digits may be a phone number (#307 review). ``_DATE_TIME`` stays as
-# it is for the number checks.
-_ISO_DATE_ALONE = re.compile(
-    r"(?<![+\d./-])\d{4}-\d{2}-\d{2}"
-    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?![\d:]|[./-]\d)"
+# For the phone check (#322, #307 review), the date and time tokens: an ISO date (with an
+# optional time), a clock time, a day/month/year date and a clock time with am/pm, each found
+# where a digit group starts and ends, never inside one. ``_DATE_TIME`` stays as it is for the
+# number checks.
+_ISO_DATE_TOKEN = re.compile(
+    r"(?<!\d)\d{4}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
 )
-_CLOCK_ALONE = re.compile(r"(?<![+\d./:-])\d{1,2}:\d{2}(?::\d{2})?(?![\d:]|[./-]\d)")
+_CLOCK_TOKEN = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])")
+_DATE_TOKENS = (_ISO_DATE_TOKEN, _CLOCK_TOKEN, _CALENDAR_DATE, _CLOCK_AM_PM)
+# What groups a phone number's digits (``_PHONE``): up to three spaces, dots, dashes or brackets.
+_GROUPING = re.compile(r"[\s.()-]{1,3}")
+_DIGIT_BEFORE = re.compile(r"(?:\+|\d[\s.()-]{0,3})\Z")
+_DIGIT_AFTER = re.compile(r"[\s.()-]{0,3}\d")
 
 
 def _without_dates(text: str) -> str:
-    for pattern in (_ISO_DATE_ALONE, _CLOCK_ALONE, _CALENDAR_DATE, _CLOCK_AM_PM):
-        text = pattern.sub(" ", text)
-    return text
+    """``text`` with its dates and times blanked out, for the phone check. Tokens joined only by
+    a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026 (5.30 pm)"), and a
+    unit is removed only when it stands alone: no digit within that grouping on either side. One
+    that is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
+    its digits count toward a phone number (#307 review)."""
+    spans = sorted(m.span() for pattern in _DATE_TOKENS for m in pattern.finditer(text))
+    units: list[list[int]] = []
+    for start, end in spans:
+        if units and (start <= units[-1][1] or _GROUPING.fullmatch(text, units[-1][1], start)):
+            units[-1][1] = max(units[-1][1], end)
+        else:
+            units.append([start, end])
+    parts: list[str] = []
+    last = 0
+    for start, end in units:
+        if _DIGIT_BEFORE.search(text, max(0, start - 4), start) or _DIGIT_AFTER.match(text, end):
+            continue  # part of a longer digit run: its digits stay
+        parts += [text[last:start], " "]
+        last = end
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 @dataclass(frozen=True, slots=True)

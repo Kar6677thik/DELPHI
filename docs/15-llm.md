@@ -115,8 +115,9 @@ Option keys MUST equal the source probe's keys exactly.
    length ≤ 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
    or more letters); a phone number is ten or more digits, in any script, grouped by spaces, dots,
    dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass, when a
-   date or time stands on its own: one inside a longer run of digit groups (`2026-11-29-12`,
-   `98765-2026-11-29`) is read as part of that run, so its digits count toward a phone number.
+   date or time stands on its own: a date and its time together (`29.11.2026 (5.30 pm)`) with no
+   digit within that grouping on either side. One next to other digits (`2026-11-29-12`,
+   `98765 2026-11-29`) is part of that digit run, so its digits count toward a phone number.
    Variants are *never* auto-approved.
 
 Validation results are stored in `llm_calls.validation`.
