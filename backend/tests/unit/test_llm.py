@@ -238,6 +238,10 @@ def test_question_variants_reject_any_link(text: str) -> None:
         "Call +91-22-2345-6789 now",
         "Call 91-22-2345 6789 now",
         "Call 29-11-2026-6789 at 10:30",
+        # An ISO date or a clock time inside a longer run of digit groups is not a date (#307).
+        "Call 2026-11-29-12 now",
+        "Call 98765-2026-11-29 now",
+        "Call 98765 4321-10:30 now",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],
 )
@@ -261,6 +265,7 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "Was the payment on 29-11-2026 at 5:30 PM?",
         "Was the payment on 2026-11-29 10:30 for your family?",
         "Was the payment on 29/11/2026 10:30:15 for your family?",
+        "Was the payment on 2026-11-29T10:30:00+05:30, or (2026-11-30)?",
         "ఈ ₹4,80,000 చెల్లింపు మీ కుటుంబం కోసమా? 5.30 pm",
         "क्या ₹1,250.50 का यह भुगतान 29.11.2026 को खरीदारी के लिए था?",
         "இந்த ₹4,80,000 பணம் குடும்பத்திற்காகவா? 10:30 மணிக்கு",
