@@ -305,6 +305,52 @@ describe('the question bank review', () => {
     ]);
   });
 
+  it('finds the ACTIVE KB past the first page of versions', async () => {
+    serve([]);
+    const lists: (string | null)[] = [];
+    server.use(
+      http.get('/api/v1/kb/versions', ({ request }) => {
+        const cursor = new URL(request.url).searchParams.get('cursor');
+        lists.push(cursor);
+        return HttpResponse.json(
+          cursor === 'older'
+            ? { items: [KB_VERSION], next_cursor: null }
+            : { items: [{ ...KB_VERSION, id: 2, status: 'CANDIDATE' }], next_cursor: 'older' },
+        );
+      }),
+    );
+    renderApp('/kb/questions');
+    expect(await screen.findByRole('option', { name: 'Collect intent check' })).toBeInTheDocument();
+    expect(lists).toEqual([null, 'older']);
+  });
+
+  it('sends the same Idempotency-Key when a Draft is retried, and a new one after it works', async () => {
+    serve([]);
+    const keys: (string | null)[] = [];
+    server.use(
+      http.post('/api/v1/question-bank/generate', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        // The first answer is lost on the way back; the server did queue the job.
+        if (keys.length === 1) return HttpResponse.error();
+        return HttpResponse.json({ job_id: 'j-1', created: keys.length === 1 }, { status: 202 });
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByRole('option', { name: 'Collect intent check' });
+    const draft = screen.getByRole('button', { name: 'Draft' });
+    await user.click(draft);
+    expect(await screen.findByText('Could not start the drafting')).toBeVisible();
+    await user.click(draft);
+    expect(await screen.findByText(/Drafting started/)).toBeVisible();
+    await user.click(draft);
+    await waitFor(() => {
+      expect(keys).toHaveLength(3);
+    });
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[2]).not.toBe(keys[0]);
+  });
+
   it('drafts only a probe the ACTIVE KB still asks, after the KB changes', async () => {
     const seen = serve([]);
     const { user, queryClient } = renderApp('/kb/questions');

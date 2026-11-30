@@ -1,6 +1,6 @@
 import { useState } from 'react';
 
-import { useKbContent, useKbVersions } from '../api/kb';
+import { useActiveKbVersionId, useKbContent } from '../api/kb';
 import {
   useApproveBatch,
   useGenerateVariants,
@@ -31,13 +31,12 @@ const MAX_CHARS = 300;
 
 /** The question probes of the ACTIVE KB version: the sources the customer answers (docs/07 §9). */
 function useQuestionProbes() {
-  const versions = useKbVersions();
-  const active = versions.data?.items.find((v) => v.status === 'ACTIVE')?.id;
-  const kb = useKbContent(active);
+  const active = useActiveKbVersionId();
+  const kb = useKbContent(active.data ?? undefined);
   const probes = (kb.data?.content.sources ?? [])
     .filter((src) => src.question !== null)
     .map((src) => src.key);
-  return { probes, error: versions.error ?? kb.error };
+  return { probes, error: active.error ?? kb.error };
 }
 
 export const LANGUAGES = [

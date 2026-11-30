@@ -55,7 +55,11 @@ the one chosen, the first one is chosen) and languages and starts
 (`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
 CANDIDATE, named in its result. Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
-and the button stays disabled (never a "0", nor a stale count).
+and the button stays disabled (never a "0", nor a stale count). "Draft" and "Approve batch" keep their
+`Idempotency-Key` until the request works: pressing again after a failure (a lost response)
+sends the same key, so the server replays the first result instead of starting a second job or
+candidate; a success or a different request takes a new key. The question probes come from the
+ACTIVE version, found by reading `GET /kb/versions` page by page until it turns up.
 Everyone with `view` reads the queue; the controls render only with `fde`.
 
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA

@@ -1,4 +1,5 @@
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useMemo, useRef } from 'react';
 
 import { apiFetch, getJson } from './client';
 import type {
@@ -35,21 +36,55 @@ export function useVariants(status: VariantStatus, included?: boolean) {
   });
 }
 
-async function post<T>(path: string, body: unknown, idempotent: boolean): Promise<T> {
+async function post<T>(path: string, body: unknown, key: string | null): Promise<T> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-  // docs/16 §1: a retried request with the same key does the work once.
-  if (idempotent) headers['Idempotency-Key'] = crypto.randomUUID();
+  if (key !== null) headers['Idempotency-Key'] = key;
   const response = await apiFetch(path, { method: 'POST', headers, body: JSON.stringify(body) });
   return (await response.json()) as T;
 }
 
-/** Refreshes the lists after the action, whether it worked or not. */
-function useBankMutation<I, O>(run: (input: I) => Promise<O>) {
+/**
+ * The `Idempotency-Key` of one intended action (docs/16 §1). Sending the same request again after
+ * a failure (a lost response, say) reuses its key, so the server replays what the first one did
+ * instead of doing it twice; a success, or a different body, starts a new key. A refused request
+ * isn't stored, so its retry runs again (#308 review).
+ */
+function useActionKey() {
+  const last = useRef<{ request: string; key: string } | null>(null);
+  return useMemo(
+    () => ({
+      keyFor(request: unknown): string {
+        const text = JSON.stringify(request);
+        if (last.current?.request !== text)
+          last.current = { request: text, key: crypto.randomUUID() };
+        return last.current.key;
+      },
+      done(): void {
+        last.current = null;
+      },
+    }),
+    [],
+  );
+}
+
+/** A keyed action that refreshes the lists after it, whether it worked or not. */
+function useBankAction<I, O>(path: string, body: (input: I) => unknown) {
   const client = useQueryClient();
+  const key = useActionKey();
   const refresh = () => {
     void client.invalidateQueries({ queryKey: QUESTION_BANK_KEY });
   };
-  return useMutation({ mutationFn: run, onSuccess: refresh, onError: refresh });
+  return useMutation({
+    mutationFn: (input: I) => {
+      const sent = body(input);
+      return post<O>(path, sent, key.keyFor([path, sent]));
+    },
+    onSuccess: () => {
+      key.done();
+      refresh();
+    },
+    onError: refresh,
+  });
 }
 
 /** Refreshes every question bank list, e.g. after a refused review. */
@@ -62,8 +97,9 @@ export function useRefreshQuestionBank() {
 
 /** `POST /question-bank/generate`: an `LLM_QUESTION_VARIANTS` job; drafts arrive as it ends. */
 export function useGenerateVariants() {
-  return useBankMutation((request: GenerateRequest) =>
-    post<GenerateQueued>('/question-bank/generate', request, true),
+  return useBankAction<GenerateRequest, GenerateQueued>(
+    '/question-bank/generate',
+    (request) => request,
   );
 }
 
@@ -79,7 +115,7 @@ export function useReviewVariant(
   const client = useQueryClient();
   return useMutation({
     mutationFn: ({ id, ...body }: ReviewRequest & { id: string }) =>
-      post<QuestionVariantView>(`/question-bank/variants/${id}/review`, body, false),
+      post<QuestionVariantView>(`/question-bank/variants/${id}/review`, body, null),
     onSuccess: () => {
       handlers.onReviewed?.();
       void client.invalidateQueries({ queryKey: QUESTION_BANK_KEY });
@@ -92,5 +128,5 @@ export function useReviewVariant(
 
 /** `POST /question-bank/approve-batch`: a CANDIDATE KB version with the approved variants. */
 export function useApproveBatch() {
-  return useBankMutation(() => post<BatchView>('/question-bank/approve-batch', {}, true));
+  return useBankAction<undefined, BatchView>('/question-bank/approve-batch', () => ({}));
 }
