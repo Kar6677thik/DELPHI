@@ -135,6 +135,9 @@ describe('the question bank review', () => {
     const card = await screen.findByRole('article', { name: /Purpose question · Telugu/ });
     expect(within(card).getByText(ORIGINAL.text)).toBeVisible();
     expect(within(card).getByText(TE.text)).toHaveAttribute('lang', 'te');
+    // Each option text carries its language too, the original's as English.
+    expect(within(card).getByText('కుటుంబం లేదా స్నేహితుడు')).toHaveAttribute('lang', 'te');
+    expect(within(card).getByText('Family or a friend')).toHaveAttribute('lang', 'en');
     expect(within(card).getByText('AI-drafted')).toBeVisible();
     expect(screen.getByRole('article', { name: /Purpose question · Hindi/ })).toBeVisible();
   });
@@ -300,6 +303,93 @@ describe('the question bank review', () => {
     expect(seen.generated).toEqual([
       { probe_key: 'COLLECT_INTENT_CHECK', languages: ['te', 'hi'] },
     ]);
+  });
+
+  it('drafts only a probe the ACTIVE KB still asks, after the KB changes', async () => {
+    const seen = serve([]);
+    const { user, queryClient } = renderApp('/kb/questions');
+    await screen.findByRole('option', { name: 'Collect intent check' });
+    await user.selectOptions(screen.getByLabelText('Question'), 'COLLECT_INTENT_CHECK');
+    // The ACTIVE KB changes, and no longer asks the collect intent question.
+    const sources = Object.fromEntries(
+      Object.entries(KB_CONTENT.sources).filter(([key]) => key !== 'COLLECT_INTENT_CHECK'),
+    );
+    server.use(
+      http.get('/api/v1/kb/versions/1', () =>
+        HttpResponse.json({ ...KB_VERSION, content: { ...KB_CONTENT, sources } }),
+      ),
+    );
+    await queryClient.invalidateQueries();
+    await waitFor(() => {
+      expect(screen.queryByRole('option', { name: 'Collect intent check' })).toBeNull();
+    });
+    expect(screen.getByLabelText('Question')).toHaveValue('PURPOSE_QUESTION');
+    await user.click(screen.getByRole('button', { name: 'Draft' }));
+    expect(await screen.findByText(/Drafting started/)).toBeVisible();
+    expect(seen.generated).toEqual([{ probe_key: 'PURPOSE_QUESTION', languages: ['te'] }]);
+  });
+
+  it('keeps a refusal that arrives after its card left the list', async () => {
+    serve([]);
+    let listed = [TE, HI];
+    let answerTe = () => {};
+    const teAnswered = new Promise<void>((resolve) => {
+      answerTe = resolve;
+    });
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        return HttpResponse.json({ items: status === 'APPROVED' ? [] : listed, next_cursor: null });
+      }),
+      http.post('/api/v1/question-bank/variants/:id/review', async ({ params, request }) => {
+        if (params.id === TE.id) {
+          await teAnswered;
+          return problem(
+            409,
+            'Conflict',
+            'INVALID_STATE_TRANSITION',
+            'The variant is already APPROVED.',
+            request.url,
+          );
+        }
+        // Someone else approved the Telugu draft meanwhile: neither is listed any more.
+        listed = [];
+        return HttpResponse.json({ ...HI, status: 'APPROVED' });
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    const te = await screen.findByRole('article', { name: /Telugu/ });
+    await user.click(within(te).getByRole('button', { name: 'Approve' }));
+    await user.click(
+      within(screen.getByRole('article', { name: /Hindi/ })).getByRole('button', {
+        name: 'Approve',
+      }),
+    );
+    // The refresh after the Hindi review takes the Telugu card away while its review waits.
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: /Telugu/ })).toBeNull();
+    });
+    answerTe();
+    const back = await screen.findByRole('article', { name: /Telugu/ });
+    expect(await within(back).findByRole('alert')).toHaveTextContent('already APPROVED');
+    expect(within(back).getByRole('button', { name: 'Refresh the queue' })).toBeVisible();
+  });
+
+  it('stops "Approve batch" when a re-read of the approved list fails', async () => {
+    serve([], [variant({ status: 'APPROVED' })]);
+    const { user, queryClient } = renderApp('/kb/questions');
+    expect(await screen.findByText(/1 approved variant is waiting/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeEnabled();
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) =>
+        problem(400, 'Bad Request', 'VALIDATION_FAILED', 'Bad list.', request.url),
+      ),
+    );
+    await queryClient.invalidateQueries();
+    expect(await screen.findByText(/could not be counted/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeDisabled();
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeDisabled();
   });
 
   it('bundles the approved variants into a candidate KB version', async () => {

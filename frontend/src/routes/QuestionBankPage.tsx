@@ -77,7 +77,9 @@ function Draft() {
   const generate = useGenerateVariants();
   const questions = useQuestionProbes();
   const [chosen, setProbe] = useState<string | null>(null);
-  const probe = chosen ?? questions.probes[0] ?? '';
+  // Only a probe the ACTIVE KB still asks: after a KB change the choice falls back to the first.
+  const probe =
+    chosen !== null && questions.probes.includes(chosen) ? chosen : (questions.probes[0] ?? '');
   const [languages, setLanguages] = useState<ReadonlySet<LanguageCode>>(new Set(['te']));
   return (
     <div className="mt-6 rounded-md bg-surface p-6">
@@ -157,14 +159,16 @@ function Queue() {
   // Cards whose review was refused (e.g. a 409: someone else reviewed it), kept with their
   // message until the reviewer asks for a refresh. Any other refresh (another card's review, a
   // `job.updated`) would otherwise drop them from the list, message and all (#308 review).
-  const [refused, setRefused] = useState<ReadonlyMap<string, QuestionVariantView>>(new Map());
+  // Kept here by id, not on the card: the card may have left the list before its answer came.
+  const [refused, setRefused] = useState<ReadonlyMap<string, Refusal>>(new Map());
   const listed = pending.data?.pages.flatMap((p) => p.items) ?? [];
   const ids = new Set(listed.map((v) => v.id));
-  const items = [...listed, ...[...refused.values()].filter((v) => !ids.has(v.id))].sort(
+  const kept = [...refused.values()].map((r) => r.variant).filter((v) => !ids.has(v.id));
+  const items = [...listed, ...kept].sort(
     (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
   );
-  const keep = (variant: QuestionVariantView) => {
-    setRefused((m) => new Map(m).set(variant.id, variant));
+  const keep = (variant: QuestionVariantView, error: Error) => {
+    setRefused((m) => new Map(m).set(variant.id, { variant, error }));
   };
   const release = (id: string) => {
     setRefused((m) => {
@@ -192,7 +196,13 @@ function Queue() {
       <ul className="mt-3 space-y-4">
         {items.map((v) => (
           <li key={v.id}>
-            <VariantCard variant={v} onRefused={keep} onReviewed={release} onRefresh={refreshAll} />
+            <VariantCard
+              variant={v}
+              refusal={refused.get(v.id)?.error}
+              onRefused={keep}
+              onReviewed={release}
+              onRefresh={refreshAll}
+            />
           </li>
         ))}
       </ul>
@@ -212,44 +222,51 @@ function Queue() {
   );
 }
 
-function OptionList({ options }: { options: QuestionVariantView['options'] }) {
+/** The options, each text marked with its language (the key's label is the page's English). */
+function OptionList({ options, lang }: { options: QuestionVariantView['options']; lang: string }) {
   return (
     <ul className="mt-2 space-y-0.5 text-[12px] text-soft">
       {options.map((o) => (
         <li key={o.key}>
-          <span className="text-muted">{keyText(o.key)}:</span> {o.text}
+          <span className="text-muted">{keyText(o.key)}:</span> <span lang={lang}>{o.text}</span>
         </li>
       ))}
     </ul>
   );
 }
 
+/** A refused review: the variant as the card showed it, and why. */
+interface Refusal {
+  variant: QuestionVariantView;
+  error: Error;
+}
+
 function VariantCard({
   variant,
+  refusal,
   onRefused,
   onReviewed,
   onRefresh,
 }: {
   variant: QuestionVariantView;
+  /** Why this card's last review was refused, kept by the queue until a refresh. */
+  refusal: Error | undefined;
   /** The review was refused: the queue keeps this card, and its message, until a refresh. */
-  onRefused: (variant: QuestionVariantView) => void;
+  onRefused: (variant: QuestionVariantView, error: Error) => void;
   onReviewed: (id: string) => void;
   /** "Refresh the queue": lets the kept cards go and reloads the lists. */
   onRefresh: () => void;
 }) {
-  const review = useReviewVariant();
+  const review = useReviewVariant({
+    onRefused: (error) => {
+      onRefused(variant, error);
+    },
+    onReviewed: () => {
+      onReviewed(variant.id);
+    },
+  });
   const decide = (body: Omit<ReviewRequest, 'id'>) => {
-    review.mutate(
-      { id: variant.id, ...body },
-      {
-        onError: () => {
-          onRefused(variant);
-        },
-        onSuccess: () => {
-          onReviewed(variant.id);
-        },
-      },
-    );
+    review.mutate({ id: variant.id, ...body });
   };
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(variant.text);
@@ -274,7 +291,7 @@ function VariantCard({
               <p lang="en" className="mt-1 text-[14px]">
                 {variant.original.text}
               </p>
-              <OptionList options={variant.original.options} />
+              <OptionList options={variant.original.options} lang="en" />
             </>
           ) : (
             <p className="mt-1 text-[13px] text-muted">The ACTIVE KB has no English original.</p>
@@ -305,7 +322,7 @@ function VariantCard({
               {variant.text}
             </p>
           )}
-          <OptionList options={variant.options} />
+          <OptionList options={variant.options} lang={variant.language} />
         </div>
       </div>
       <RoleGate permission="fde">
@@ -347,10 +364,10 @@ function VariantCard({
           </button>
         </div>
       </RoleGate>
-      {review.isError && (
+      {refusal !== undefined && !review.isPending && (
         <div className="mt-3">
           {/* The queue keeps a refused card, so this stays until the reviewer refreshes. */}
-          <ProblemAlert error={review.error} title="Could not record the review" />
+          <ProblemAlert error={refusal} title="Could not record the review" />
           <button type="button" className={`mt-2 ${SECONDARY}`} onClick={onRefresh}>
             Refresh the queue
           </button>
@@ -364,8 +381,9 @@ function Batch() {
   // What the batch would take, counted by the server (`included=false`), not page 1 filtered here.
   const approved = useVariants('APPROVED', false);
   const batch = useApproveBatch();
-  // A count only from a list the server gave: not "0" while loading or after a failed read.
-  const waiting = approved.data?.pages.flatMap((p) => p.items);
+  // A count only from the server's current answer: not "0" while loading, nor a cached count
+  // after a failed re-read (TanStack Query keeps the old data then).
+  const waiting = approved.isError ? undefined : approved.data?.pages.flatMap((p) => p.items);
   const more = approved.hasNextPage;
   return (
     <div className="mt-8 rounded-md bg-surface p-6">

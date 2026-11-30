@@ -43,16 +43,19 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 **Question bank review (#110):** `/kb/questions` lists `GET /question-bank/variants?status=PENDING_REVIEW`
 oldest first, 100 at a time with "Load more" (`next_cursor`), one card per draft: the probe and language, an "AI-drafted" badge for the
 model's drafts, and the ACTIVE KB's English original (text and options) beside the draft, each
-text marked with its `lang`. An FDE approves, edits the question then approves, or rejects each
+text and option marked with its `lang`. An FDE approves, edits the question then approves, or rejects each
 one (`POST …/review`); Edit is disabled while a review is pending. A refused review (409, 422)
 shows the problem on its card, and the page keeps that card, message and all, through any other
-refresh (another card's review, a `job.updated`) until the reviewer presses "Refresh the queue". "Draft new variants" picks one of the
-ACTIVE KB's question probes (its sources with `question: true`) and languages and starts
+refresh (another card's review, a `job.updated`) until the reviewer presses "Refresh the queue";
+also when the refusal arrives after such a refresh has already taken the card away. "Draft new variants" picks one of the
+ACTIVE KB's question probes (its sources with `question: true`; if the KB changes and drops
+the one chosen, the first one is chosen) and languages and starts
 `LLM_QUESTION_VARIANTS`; the drafts appear when the job ends (`job.updated` invalidates
 `['question-bank']`). "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
 CANDIDATE, named in its result. Until that list has loaded it says it is counting; if it can't
-be read, it shows the problem with "Try again", and the button stays disabled (never a "0").
+be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
+and the button stays disabled (never a "0", nor a stale count).
 Everyone with `view` reads the queue; the controls render only with `fde`.
 
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
