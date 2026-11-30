@@ -19,6 +19,9 @@ reviews:
   profile: chill
   # The one remaining summary comment, kept short and collapsed.
   high_level_summary: false  # never write into the PR description (commit-policy reads it)
+  # The default placeholder ("@coderabbitai summary") would still bring the summary back if a
+  # description carried it; this one no description uses.
+  high_level_summary_placeholder: "@coderabbitai summary-disabled-in-delphi"
   collapse_walkthrough: true
   changed_files_summary: false
   sequence_diagrams: false
@@ -62,6 +65,7 @@ reviews:
   auto_review:
     enabled: true
     drafts: false  # a draft is not reviewed; it is once marked ready (no comment before that)
+    auto_pause_after_reviewed_commits: 0  # review every push, never pause
   # Checks that post warnings about the title and description: the repo's own commit-policy
   # check and the reviewers cover those.
   pre_merge_checks:
