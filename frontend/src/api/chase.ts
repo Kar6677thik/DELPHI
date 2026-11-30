@@ -28,27 +28,33 @@ export function useChase(id: string) {
   });
 }
 
+/** One approval request: the candidates and its `Idempotency-Key`. A retry of the same
+ * approval sends the same key and payload, so a response that was lost is answered once. */
+export interface Approval {
+  candidateIds: readonly string[];
+  key: string;
+}
+
 /**
  * Approve liens on the selected candidates (docs/10 §5, FR-CHS-04): only a person does this.
- * The answer is the operation with the liens placed and the tickets sent.
+ * The operation is read again afterwards, rather than taken from the answer: an SSE-triggered
+ * read may already hold newer state, and a 409 means the screen is out of date.
  */
 export function useApproveLiens(id: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async (candidateIds: readonly string[]) => {
+    mutationFn: async ({ candidateIds, key }: Approval) => {
       const response = await apiFetch(`/chase/operations/${encodeURIComponent(id)}/liens`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           // docs/16 §1: a retried approval with the same key is answered once.
-          'Idempotency-Key': crypto.randomUUID(),
+          'Idempotency-Key': key,
         },
         body: JSON.stringify({ candidate_ids: candidateIds }),
       });
       return (await response.json()) as ChaseView;
     },
-    onSuccess: (data) => {
-      client.setQueryData(chaseQueryKey(id), data);
-    },
+    onSettled: () => client.invalidateQueries({ queryKey: chaseQueryKey(id) }),
   });
 }

@@ -1,10 +1,11 @@
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ChaseCandidate, ChaseLien, ChaseView } from '../src/api/chase';
 import {
   candidateStatus,
+  defaultSelection,
   goldenHourLabel,
   maskAccount,
   recoveredPaise,
@@ -86,6 +87,7 @@ function chase(overrides: Partial<ChaseView> = {}): ChaseView {
     candidates: [RECOMMENDED, NOT_RECOMMENDED],
     liens: [],
     tickets: [],
+    max_liens_per_round: 10,
     version: 1,
     ...overrides,
   };
@@ -116,12 +118,14 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
   it('lets an investigator approve the recommended candidates, selected by default', async () => {
     setMockSession('investigator');
     let sent: { ids: unknown; key: string | null } | null = null;
+    let current = chase();
     server.use(
-      http.get(URL, () => HttpResponse.json(chase())),
+      http.get(URL, () => HttpResponse.json(current)),
       http.post(`${URL}/liens`, async ({ request }) => {
         const body = (await request.json()) as { candidate_ids: unknown };
         sent = { ids: body.candidate_ids, key: request.headers.get('Idempotency-Key') };
-        return HttpResponse.json(chase({ liens: [lien()], version: 2 }));
+        current = chase({ liens: [lien()], version: 2 });
+        return HttpResponse.json(current);
       }),
     );
     const { user } = renderApp(`/chase/${OP}`);
@@ -156,6 +160,83 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
     await screen.findByRole('button', { name: 'Approve selected (1)' });
     expect(ids).toEqual([NOT_RECOMMENDED.id]);
+  });
+
+  it('selects no more recommended candidates by default than one approval may take', async () => {
+    setMockSession('investigator');
+    const many = Array.from({ length: 11 }, (_, i) =>
+      candidate({
+        id: `01930000-0000-7000-8000-0000000d${String(i).padStart(4, '0')}`,
+        account_id: `01930000-0000-7000-8000-00000000a${String(i).padStart(3, '0')}`,
+        rank: i + 1,
+      }),
+    );
+    server.use(http.get(URL, () => HttpResponse.json(chase({ candidates: many }))));
+    renderApp(`/chase/${OP}`);
+    expect(await screen.findByRole('button', { name: 'Approve selected (10)' })).toBeEnabled();
+    expect(screen.getByRole('checkbox', { name: 'Select account ••••a010' })).not.toBeChecked();
+  });
+
+  it('retries an unanswered approval with the same key and candidates', async () => {
+    setMockSession('investigator');
+    const sent: { ids: unknown; key: string | null }[] = [];
+    server.use(
+      http.get(URL, () => HttpResponse.json(chase())),
+      http.post(`${URL}/liens`, async ({ request }) => {
+        const body = (await request.json()) as { candidate_ids: unknown };
+        sent.push({ ids: body.candidate_ids, key: request.headers.get('Idempotency-Key') });
+        return HttpResponse.error(); // the answer is lost on the way
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve selected (1)' }));
+    await screen.findByRole('alert');
+    await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
+    await vi.waitFor(() => {
+      expect(sent).toHaveLength(2);
+    });
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
+  it('shows the operation as read after the approval, not the approval’s older answer', async () => {
+    setMockSession('investigator');
+    const acknowledged = chase({
+      liens: [lien({ bank_code: 'XBK1', status: 'TICKET_ACKNOWLEDGED', placed_at: null })],
+      version: 3,
+    });
+    let approved = false;
+    server.use(
+      http.get(URL, () => HttpResponse.json(approved ? acknowledged : chase())),
+      http.post(`${URL}/liens`, () => {
+        approved = true;
+        // The approval's own answer is older than what the next read returns.
+        return HttpResponse.json(
+          chase({
+            liens: [lien({ bank_code: 'XBK1', status: 'TICKET_SENT', placed_at: null })],
+            version: 2,
+          }),
+        );
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve selected (1)' }));
+    const liens = within(await screen.findByRole('table', { name: /Liens/ }));
+    expect(await liens.findByRole('row', { name: /Ticket acknowledged/ })).toBeVisible();
+  });
+
+  it('starts each operation with its own selection', async () => {
+    setMockSession('investigator');
+    const OTHER = '01930000-0000-7000-8000-00000000c002';
+    server.use(
+      http.get(URL, () => HttpResponse.json(chase())),
+      http.get(`/api/v1/chase/operations/${OTHER}`, () => HttpResponse.json(chase({ id: OTHER }))),
+    );
+    const { user, router } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('checkbox', { name: 'Select account ••••b222' }));
+    expect(screen.getByRole('button', { name: 'Approve selected (2)' })).toBeVisible();
+    await router.navigate(`/chase/${OTHER}`);
+    expect(await screen.findByRole('button', { name: 'Approve selected (1)' })).toBeVisible();
+    expect(screen.getByRole('checkbox', { name: 'Select account ••••b222' })).not.toBeChecked();
   });
 
   it('shows why an approval was refused', async () => {
@@ -236,14 +317,27 @@ describe('the Chase screen’s figures', () => {
     expect(goldenHourLabel(ends, Date.parse(ends))).toBe('Golden hour ended');
   });
 
-  it('counts only placed liens as recovered', () => {
+  it('counts the liens placed within the golden hour, released since or not', () => {
+    const ends = '2026-11-14T11:00:00Z';
     const liens = [
       lien({ amount_paise: 500 }),
-      lien({ amount_paise: 700, status: 'TICKET_SENT' }),
-      lien({ amount_paise: 900, status: 'RELEASED' }),
-      lien({ amount_paise: 0, status: 'FAILED_FUNDS_MOVED' }),
+      lien({ amount_paise: 700, status: 'TICKET_SENT', placed_at: null }),
+      lien({ amount_paise: 900, status: 'RELEASED', released_at: '2026-11-14T12:00:00Z' }),
+      lien({ amount_paise: 300, placed_at: ends }), // exactly at the deadline still counts
+      lien({ amount_paise: 1_000, placed_at: '2026-11-14T11:00:01Z' }), // after it: does not
+      lien({ amount_paise: 0, status: 'FAILED_FUNDS_MOVED', placed_at: null }),
     ];
-    expect(recoveredPaise(liens)).toBe(500);
+    expect(recoveredPaise(liens, ends)).toBe(1_700);
+  });
+
+  it('selects the recommended candidates by default, up to the per-approval limit', () => {
+    const many = Array.from({ length: 11 }, (_, i) =>
+      candidate({ id: `01930000-0000-7000-8000-0000000d${String(i).padStart(4, '0')}` }),
+    );
+    const picked = defaultSelection([...many, NOT_RECOMMENDED], 10);
+    expect(picked.size).toBe(10);
+    expect(picked.has(many[10]?.id ?? '')).toBe(false);
+    expect(picked.has(NOT_RECOMMENDED.id)).toBe(false);
   });
 
   it('shows a lien’s status over the recommendation, and an unscored candidate as such', () => {

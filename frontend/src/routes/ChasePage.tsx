@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { useParams } from 'react-router';
 
 import {
+  type Approval,
   useApproveLiens,
   useChase,
   type ChaseCandidate,
@@ -32,9 +33,27 @@ export function goldenHourLabel(endsAt: string, now: number): string {
   return `${String(minutes)} min ${rest} s left`;
 }
 
-/** Money a lien is holding now (docs/10 §6): the PLACED liens, not the released or failed ones. */
-export function recoveredPaise(liens: readonly ChaseLien[]): number {
-  return liens.filter((l) => l.status === 'PLACED').reduce((sum, l) => sum + l.amount_paise, 0);
+/** Money recovered within the golden hour (docs/10 §6 `golden_hour_recovery_ratio`): every lien
+ * placed by the deadline, including one released since; a lien placed later does not count. */
+export function recoveredPaise(liens: readonly ChaseLien[], goldenHourEndsAt: string): number {
+  const deadline = Date.parse(goldenHourEndsAt);
+  return liens
+    .filter((l) => l.placed_at !== null && Date.parse(l.placed_at) <= deadline)
+    .reduce((sum, l) => sum + l.amount_paise, 0);
+}
+
+/** What "Approve selected" starts with (docs/10 §5 step 1): the recommended candidates, best
+ * first, up to the most one approval may take. */
+export function defaultSelection(
+  free: readonly ChaseCandidate[],
+  maxPerRound: number,
+): ReadonlySet<string> {
+  return new Set(
+    free
+      .filter((c) => c.recommended === true)
+      .slice(0, maxPerRound)
+      .map((c) => c.id),
+  );
 }
 
 /** A candidate's state: its lien's status once it has one, else what the scoring says. */
@@ -86,7 +105,8 @@ export function ChasePage() {
           <ProblemAlert error={chase.error} title="Could not load the chase" />
         </div>
       )}
-      {chase.isSuccess && <ChaseDetail chase={chase.data} />}
+      {/* Keyed by operation: a selection or a message never carries over to another one. */}
+      {chase.isSuccess && <ChaseDetail key={chase.data.id} chase={chase.data} />}
     </section>
   );
 }
@@ -94,7 +114,7 @@ export function ChasePage() {
 function ChaseDetail({ chase }: { chase: ChaseView }) {
   const now = useNow(SECOND_MS);
   const open = chase.status === 'OPEN';
-  const recovered = recoveredPaise(chase.liens);
+  const recovered = recoveredPaise(chase.liens, chase.golden_hour_ends_at);
   return (
     <div className="mt-6 space-y-6">
       <div className="grid gap-4 md:grid-cols-3">
@@ -110,7 +130,7 @@ function ChaseDetail({ chase }: { chase: ChaseView }) {
         </div>
         <div className="rounded-md bg-surface px-6 py-4">
           <p id="recovered-label" className="text-[12px] text-muted">
-            Recovered of the reported loss
+            Recovered within the golden hour
           </p>
           <p className="figure mt-1 text-[18px] text-ink">
             <MoneyText paise={recovered} />{' '}
@@ -149,9 +169,13 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
   const approve = useApproveLiens(chase.id);
   const liens = new Map(chase.liens.map((l) => [l.candidate_id, l]));
   const free = chase.candidates.filter((c) => !liens.has(c.id));
-  // docs/10 §5 step 1: every recommended candidate is selected until the investigator changes it.
+  // docs/10 §5 step 1: the recommended candidates are selected until the investigator changes it.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
-  const selected = free.filter((c) => (picked ? picked.has(c.id) : c.recommended === true));
+  const chosen = picked ?? defaultSelection(free, chase.max_liens_per_round);
+  const selected = free.filter((c) => chosen.has(c.id));
+  // The approval last sent and not yet answered with success: sending the same candidates again
+  // reuses its key, so a response lost on the way is not taken for a second approval.
+  const [last, setLast] = useState<Approval | null>(null);
   const toggle = (id: string) => {
     const next = new Set(selected.map((c) => c.id));
     if (next.has(id)) next.delete(id);
@@ -178,14 +202,19 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
               disabled={selected.length === 0 || approve.isPending}
               className="ml-auto rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
               onClick={() => {
-                approve.mutate(
-                  selected.map((c) => c.id),
-                  {
-                    onSuccess: () => {
-                      setPicked(null);
-                    },
+                const ids = selected.map((c) => c.id);
+                const same =
+                  last !== null &&
+                  last.candidateIds.length === ids.length &&
+                  last.candidateIds.every((c, i) => c === ids[i]);
+                const approval = same ? last : { candidateIds: ids, key: crypto.randomUUID() };
+                setLast(approval);
+                approve.mutate(approval, {
+                  onSuccess: () => {
+                    setPicked(null);
+                    setLast(null);
                   },
-                );
+                });
               }}
             >
               {approve.isPending ? 'Approving…' : `Approve selected (${String(selected.length)})`}
