@@ -8,6 +8,7 @@ import {
   useScoutQueue,
 } from '../api/scout';
 import type { ClusterView } from '../api/types';
+import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { humanise } from '../lib/format';
@@ -20,7 +21,8 @@ import { humanise } from '../lib/format';
 
 const PRIMARY =
   'rounded-full bg-ink px-4 py-1.5 text-[13px] font-semibold text-ground transition-colors hover:bg-soft disabled:opacity-50';
-const DATE = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'UTC' });
+// Stored in UTC, shown in IST (docs/README), whatever the browser's zone.
+const DATE = new Intl.DateTimeFormat('en-IN', { dateStyle: 'medium', timeZone: 'Asia/Kolkata' });
 const TOP_FEATURES = 3;
 
 interface Feature {
@@ -115,6 +117,7 @@ export function ScoutPage() {
           <ProblemAlert error={run.error} title="Could not start the run" />
         </div>
       )}
+      <JobFollowAlert job={followed} />
 
       <h2 className="mt-8 text-[20px] text-muted">Clusters</h2>
       {clusters.isError && (

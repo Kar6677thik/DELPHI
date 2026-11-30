@@ -53,7 +53,8 @@ const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED']);
 export function useDraft(id: string) {
   return useQuery({
     queryKey: [...SCOUT_QUERY_KEY, 'draft', id],
-    queryFn: () => getJson<DraftView>(`/typology-drafts/${id}`),
+    // Encoded: the id comes from the URL, and must stay one path segment (#309 review).
+    queryFn: () => getJson<DraftView>(`/typology-drafts/${encodeURIComponent(id)}`),
     refetchInterval: (query) =>
       query.state.data && LIVE_DRAFT.has(query.state.data.status) ? DRAFT_POLL_MS : false,
   });
@@ -70,7 +71,8 @@ export function useFollowJob(jobId: string | null | undefined) {
     queryFn: () => getJson<JobView>(`/jobs/${encodeURIComponent(jobId ?? '')}`),
     enabled: Boolean(jobId),
     refetchInterval: (query) => {
-      // Stop on an error too (after the query's own retries), rather than polling for good.
+      // Stop on an error too (after the query's own retries), rather than polling for good; the
+      // page shows the error with "Check again" (JobFollowAlert), and a read that works resumes.
       if (query.state.status === 'error') return false;
       const data = query.state.data;
       return data && isFinished(data) ? false : JOB_POLL_MS;

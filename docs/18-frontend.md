@@ -45,21 +45,27 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
   of 50, then "50+"; there is no count endpoint), "Run the Scout now" (`POST /scout/runs`, `fde`),
   and the clusters (`GET /scout/clusters`, newest first, 50 at a time with "Load more", so an
   older draft stays reachable): suggested name, size, the top three distinguishing features
-  (cluster mean vs the rest), when it was found, and a link to its draft with the draft's status.
-  The run's own job is followed (`GET /jobs/{id}`) and the page says when it ends.
+  (cluster mean vs the rest), when it was found (the date in IST), and a link to its draft with
+  the draft's status. The run's own job is followed (`GET /jobs/{id}`) and the page says when it
+  ends. If the job can't be read (after the usual retries), following stops, and the page shows
+  why and offers "Check again", which picks the following back up.
 - `/scout/drafts/:id` is the draft editor (doc 11 §3–4):
-  - the display name, key, description, colour and open mass share. A colour or open mass share
-    nobody set is never sent (the picker shows a neutral grey, "None chosen yet"; the open mass
-    share field is empty, "Server default");
+  - the display name, key, description, colour and open mass share. A colour nobody chose is
+    never sent (the picker shows a neutral grey, "None chosen yet"). The open mass share is always
+    sent: an empty field ("Server default") sends `null`, which puts the API's default (0.5) back;
+    any value from 0 to 1 is accepted;
   - one row per likelihood source: the outcomes (named from the ACTIVE KB) take weights that are
     shown normalised as you type; the confidence picker sets the ESS from the ACTIVE KB's
     `elicitation.confidence_ess` (Low, Medium, High; a cluster's empirical ESS shows as its own
     option);
   - **Edits survive the server.** The editor is keyed on the draft, not its version, and keeps
-    unsaved edits with the version they started from. A version bump with nothing unsaved (a
-    backtest's report) just shows through; with edits, a banner says the draft changed on the
-    server and offers "Reload the draft (discards your edits)", and Save is disabled until then.
-  - "Save as revision N" sends the normalised rows with `If-Match` (the edits' starting version).
+    unsaved edits with the *revision* they started from. A backtest bumps only the version: the
+    new report shows, and the edits and Save stay as they are. A save (anyone's) bumps the
+    revision: with nothing unsaved it just shows through; with edits, a banner says the draft
+    changed on the server and offers "Reload the draft (discards your edits)", and Save is
+    disabled until then. A failed background re-read keeps the editor and its edits, and says so.
+  - "Save as revision N" sends the normalised rows with `If-Match` set to the draft's current
+    `version` as last read from the server (not the edits' starting one).
     A 412 says someone saved in between and offers the reload; a 409 (e.g. RUN_SCOUT superseded
     the CANDIDATE) makes the form read-only; a 422 shows the KB rules the save breaks (`errors`),
     and the draft's current issues show above the form. A SUPERSEDED draft says it is kept for
@@ -67,9 +73,10 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
   - the backtest: "Backtest revision N" (`fde`, only for a DRAFT or BACKTESTED draft without
     issues; it replays the KB's `scout.lookback_days`). The answer says whether a new run started
     or one of this revision is already queued, running or done (`created`, `status`), and the
-    run's job is followed until it ends. The report: items it now explains, labelled precision, genuine payments
-    disturbed, the unexplained rate before and after, the decision changes and the limitation. A
-    report for an older revision is marked stale.
+    run's job is followed until it ends (with the same "Check again" if it can't be read). The
+    report: items it now explains, labelled precision, genuine payments disturbed, the
+    unexplained rate before and after, the decision changes and the limitation. A report for an
+    older revision is marked stale.
   - Only CANDIDATE, DRAFT and BACKTESTED drafts can be edited. `scout.cluster.created` refreshes
     both pages; a job either page started refreshes them when it ends. Not every `job.updated`
     does (a `SIM_TICK` runs every few seconds).

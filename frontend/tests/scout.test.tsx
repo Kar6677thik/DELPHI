@@ -226,6 +226,51 @@ describe('the Typology Scout', () => {
     expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
   });
 
+  it('shows when a cluster was found in IST, whatever the browser zone', async () => {
+    serve();
+    server.use(
+      http.get('/api/v1/scout/clusters', () =>
+        HttpResponse.json({
+          items: [{ ...CLUSTER, created_at: '2026-11-25T20:00:00Z' }],
+          next_cursor: null,
+        }),
+      ),
+    );
+    renderApp('/scout');
+    const row = await screen.findByRole('row', { name: /New-payee collect scam/ });
+    // 20:00 UTC on the 25th is 01:30 IST on the 26th.
+    expect(within(row).getByText('26 Nov 2026')).toBeVisible();
+  });
+
+  it("says when the run's progress can't be read, and picks it up again on request", async () => {
+    serve();
+    let readable = false;
+    server.use(
+      http.get('/api/v1/jobs/:id', ({ params, request }) =>
+        readable
+          ? HttpResponse.json({
+              id: String(params.id),
+              type: 'RUN_SCOUT',
+              status: 'SUCCEEDED',
+              progress: 1,
+              result: null,
+              error: null,
+              attempts: 1,
+              created_at: '2026-11-25T10:00:00Z',
+              finished_at: '2026-11-25T10:01:00Z',
+            })
+          : problem(404, 'Not Found', 'NOT_FOUND', 'No such job.', request.url),
+      ),
+    );
+    const { user } = renderApp('/scout');
+    await user.click(await screen.findByRole('button', { name: 'Run the Scout now' }));
+    expect(await screen.findByText('No such job.')).toBeVisible();
+    readable = true;
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByText('The run ended. Its clusters are below.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Check again' })).toBeNull();
+  });
+
   it('lets a viewer read it without the run button', async () => {
     setMockSession('viewer');
     serve();
@@ -463,6 +508,51 @@ describe('the typology draft editor', () => {
       expect(seen.patches).toHaveLength(1);
     });
     expect(seen.patches[0]?.body).toHaveProperty('open_mass_share', null);
+  });
+
+  it('takes any open mass share from 0 to 1, and saves it', async () => {
+    const seen = serve();
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const share = await screen.findByLabelText('Open mass share');
+    await user.clear(share);
+    await user.type(share, '0.33');
+    expect(share).toBeValid();
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    await waitFor(() => {
+      expect(seen.patches).toHaveLength(1);
+    });
+    expect(seen.patches[0]?.body).toHaveProperty('open_mass_share', 0.33);
+  });
+
+  it('keeps the editor and its edits when a background re-read fails', async () => {
+    serve();
+    const { user, queryClient } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const name = await screen.findByLabelText('Display name');
+    await user.clear(name);
+    await user.type(name, 'My edit');
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', ({ request }) =>
+        problem(404, 'Not Found', 'NOT_FOUND', 'No typology draft.', request.url),
+      ),
+    );
+    await queryClient.refetchQueries();
+    expect(await screen.findByText(/Could not refresh the draft/)).toBeVisible();
+    expect(screen.getByLabelText('Display name')).toHaveValue('My edit');
+    expect(screen.getByRole('button', { name: 'Save as revision 3' })).toBeEnabled();
+  });
+
+  it("says when a backtest's progress can't be read, and offers to check again", async () => {
+    serve();
+    server.use(
+      http.get('/api/v1/jobs/:id', ({ request }) =>
+        problem(404, 'Not Found', 'NOT_FOUND', 'No such job.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Backtest' });
+    await user.click(within(section).getByRole('button', { name: 'Backtest revision 2' }));
+    expect(await within(section).findByText('No such job.')).toBeVisible();
+    expect(within(section).getByRole('button', { name: 'Check again' })).toBeEnabled();
   });
 
   it('shows a viewer the draft with its inputs disabled', async () => {

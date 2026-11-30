@@ -5,6 +5,7 @@ import { ApiError } from '../api/client';
 import { useKbContent, useKbVersions } from '../api/kb';
 import { useBacktest, useDraft, useFollowJob, useSaveDraft } from '../api/scout';
 import type { DraftIssue, DraftPatch, DraftView, LikelihoodRow } from '../api/types';
+import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { humanise, keyText } from '../lib/format';
@@ -149,7 +150,7 @@ export function TypologyDraftPage() {
         </Link>
       </p>
       {draft.isPending && <p className="mt-3 text-[13px] text-muted">Loading the draft…</p>}
-      {draft.isError && (
+      {draft.isError && draft.data === undefined && (
         <>
           <h1 id="draft-title" className="mt-2 text-[26px] font-semibold tracking-tight">
             Typology draft
@@ -160,8 +161,21 @@ export function TypologyDraftPage() {
         </>
       )}
       {/* Keyed on the draft alone: a server-side version bump (a backtest, someone's save)
-          must not remount the editor and wipe unsaved edits. */}
-      {draft.isSuccess && <Editor key={draft.data.id} draft={draft.data} />}
+          must not remount the editor and wipe unsaved edits. Nor may a failed re-read: the
+          query keeps its data in error, and the editor stays with it (#309 review). */}
+      {draft.data !== undefined && (
+        <>
+          {draft.isError && (
+            <div className="mt-3">
+              <ProblemAlert
+                error={draft.error}
+                title="Could not refresh the draft; this is the last version read"
+              />
+            </div>
+          )}
+          <Editor key={draft.data.id} draft={draft.data} />
+        </>
+      )}
     </section>
   );
 }
@@ -315,7 +329,9 @@ function Editor({ draft }: { draft: DraftView }) {
               type="number"
               min={0}
               max={1}
-              step={0.05}
+              // Any share from 0 to 1, as the API takes (a 0.05 step made 0.33 invalid and
+              // blocked Save); the spin buttons then step by 1, so it is typed in.
+              step="any"
               placeholder="Server default"
               className={`${INPUT} figure`}
               value={spec.open_mass_share ?? ''}
@@ -581,6 +597,7 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
           <ProblemAlert error={backtest.error} title="Could not start the backtest" />
         </div>
       )}
+      <JobFollowAlert job={followed} />
       {report === null ? (
         <p className="mt-4 text-[13px] text-muted">Not backtested yet.</p>
       ) : (

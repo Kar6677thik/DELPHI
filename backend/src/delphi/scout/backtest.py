@@ -39,7 +39,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -275,10 +275,16 @@ def load_items(
     return items
 
 
-def _labels(session: Session, subjects: Iterable[tuple[str, UUID]]) -> dict[tuple[str, UUID], str]:
+def _labels(
+    session: Session, subjects: Iterable[tuple[str, UUID]], *, as_of: datetime
+) -> dict[tuple[str, UUID], str]:
     """Each subject's label by docs/05 §8's precedence (an investigator's disposition over an
     outreach over a complaint over a listing over the 60-day no-complaint), whatever order they
-    became known in. Filtered by subject type too, so ``(subject_type, subject_id, …)`` serves."""
+    became known in. Only labels known by ``as_of`` (the replay's start) count, as in the
+    trainers: one written while the backtest runs can't change its report (#309 review). That
+    cut is made here, not in SQL: a subject has at most one label per source, and the lookup
+    stays on ``(subject_type, subject_id, …)`` (filtered by subject type too, so it serves)
+    rather than drifting to the ``(subject_type, known_at)`` index."""
     rank = {source: i for i, source in enumerate(label_precedence())}
     lb = labels.c
     by_type: dict[str, list[UUID]] = {}
@@ -288,11 +294,13 @@ def _labels(session: Session, subjects: Iterable[tuple[str, UUID]]) -> dict[tupl
     for subject_type, ids in by_type.items():
         for chunk in _chunks(ids):
             rows = session.execute(
-                select(lb.subject_id, lb.hypothesis_key, lb.label_source).where(
+                select(lb.subject_id, lb.hypothesis_key, lb.label_source, lb.known_at).where(
                     lb.subject_type == subject_type, lb.subject_id == _any(chunk)
                 )
             )
             for r in rows:
+                if r.known_at > as_of:
+                    continue
                 key = (subject_type, r.subject_id)
                 score = rank.get(r.label_source, len(rank))
                 if key not in best or score < best[key][0]:
@@ -387,10 +395,11 @@ def backtest(
 ) -> dict[str, Any]:
     """Load, replay and report, in the caller's transaction (bounded)."""
     _bound(session)
+    as_of = clock.now()  # the replay's cutoff for labels
     items = load_items(
         session, clock, active, days=active.config.scout.lookback_days, max_items=max_items
     )
-    item_labels = _labels(session, (i.label_subject for i in items if i.label_subject))
+    item_labels = _labels(session, (i.label_subject for i in items if i.label_subject), as_of=as_of)
     return report(active, candidate, new_key, items, item_labels)
 
 

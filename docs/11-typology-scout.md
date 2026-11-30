@@ -215,8 +215,9 @@ draft.
   evidence. An observation the
   profile has no source or outcome for is skipped, and an item whose stored prior fits neither
   profile is counted as `skipped`; any other error in a replay fails the job.
-- Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account),
-  chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
+- Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account)
+  known when the backtest starts (`known_at` up to then, as for the trainers, so a label written
+  during the run can't change its report), chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
   CUSTOMER_COMPLAINT > REGISTRY_LISTING > NO_COMPLAINT_60D, the sensing config's
   `label_precedence`), not by which became known last: an investigator's GENUINE outranks a later
   registry listing. "Fraud" is any label but GENUINE. `attributed` counts queue items: the items in

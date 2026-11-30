@@ -404,9 +404,23 @@ def test_labels_follow_the_precedence_not_the_latest(env: Env) -> None:  # noqa:
     other = env.payment()
     _label(env, other, "APP_DIGITAL_ARREST", "CUSTOMER_COMPLAINT", days=1)
     _label(env, other, "GENUINE", "NO_COMPLAINT_60D", days=60)
+    subjects = [("PAYMENT", payment), ("PAYMENT", other), ("ACCOUNT", payment)]
     with env.sessions() as s:
-        found = bt._labels(s, [("PAYMENT", payment), ("PAYMENT", other), ("ACCOUNT", payment)])
+        found = bt._labels(s, subjects, as_of=env.clock.now() + timedelta(days=60))
     assert found == {("PAYMENT", payment): "GENUINE", ("PAYMENT", other): "APP_DIGITAL_ARREST"}
+
+
+def test_labels_known_after_the_replay_started_do_not_count(env: Env) -> None:  # noqa: F811
+    """As in the trainers: a label written while a backtest runs (known after its start) can't
+    change the report (#309 review)."""
+    payment = env.payment()
+    _label(env, payment, "APP_DIGITAL_ARREST", "CUSTOMER_COMPLAINT", days=0)
+    _label(env, payment, "GENUINE", "INVESTIGATOR_DISPOSITION", days=1)
+    later = env.payment()
+    _label(env, later, "MULE", "REGISTRY_LISTING", days=1)
+    with env.sessions() as s:
+        found = bt._labels(s, [("PAYMENT", payment), ("PAYMENT", later)], as_of=env.clock.now())
+    assert found == {("PAYMENT", payment): "APP_DIGITAL_ARREST"}
 
 
 def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(
@@ -526,7 +540,9 @@ def test_the_loads_use_their_indexes(env: Env, candidate: UUID) -> None:  # noqa
     try:
         with env.sessions() as s:
             items = bt.load_items(s, env.clock, version.kb, days=30, max_items=50)
-            bt._labels(s, [i.label_subject for i in items if i.label_subject])
+            bt._labels(
+                s, [i.label_subject for i in items if i.label_subject], as_of=env.clock.now()
+            )
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 
