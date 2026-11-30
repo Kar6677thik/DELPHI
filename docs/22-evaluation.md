@@ -256,7 +256,10 @@ stream. Tuning is only allowed on a separate `eval` seed (8), and every change m
 1. Headline results table: rows = metrics, columns = B1, B2, DELPHI (value [95% CI]); the
    ablations in a secondary table.
 2. Charts: genuine-hold rate vs fraud recall (one point per policy), hold resolution time
-   distribution, information yield per probe (bar), label coverage.
+   distribution, information yield per probe (bar), label coverage. The resolution time is
+   shown by its median and p90 per policy (the stored §4 metrics); a policy whose quantile is
+   ∞ (holds never resolved) gets no bar and is named under the chart. Every chart sits next to
+   a table with the same figures (docs/18, accessibility).
 3. Caveats box: synthetic data; oversampled fraud; the response models are perturbations of KB
    v1 (so the KB is "roughly right" by construction, and a real deployment must elicit); naive
    Bayes assumption.
