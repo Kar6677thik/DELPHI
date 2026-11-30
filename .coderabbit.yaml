@@ -66,6 +66,7 @@ reviews:
     enabled: true
     drafts: false  # a draft is not reviewed; it is once marked ready (no comment before that)
     auto_pause_after_reviewed_commits: 0  # review every push, never pause
+    base_branches: [".*"]  # also PRs stacked on another branch, not only those into main
   # Checks that post warnings about the title and description: the repo's own commit-policy
   # check and the reviewers cover those.
   pre_merge_checks:
