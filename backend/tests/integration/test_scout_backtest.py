@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from delphi.api.routers import scout as scout_router
 from delphi.engine import compile_profile
@@ -19,6 +20,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version
 from delphi.navigator.api import open_case
 from delphi.platform.jobs import JobContext
+from delphi.platform.labels import LabelRow, replace_label
 from delphi.platform.locks import BACKTEST_LOCK_KEY
 from delphi.scout import backtest as bt
 from delphi.scout import queue as bt_queue
@@ -404,23 +406,34 @@ def test_labels_follow_the_precedence_not_the_latest(env: Env) -> None:  # noqa:
     other = env.payment()
     _label(env, other, "APP_DIGITAL_ARREST", "CUSTOMER_COMPLAINT", days=1)
     _label(env, other, "GENUINE", "NO_COMPLAINT_60D", days=60)
-    subjects = [("PAYMENT", payment), ("PAYMENT", other), ("ACCOUNT", payment)]
     with env.sessions() as s:
-        found = bt._labels(s, subjects, as_of=env.clock.now() + timedelta(days=60))
+        found = bt._labels(s, [("PAYMENT", payment), ("PAYMENT", other), ("ACCOUNT", payment)])
     assert found == {("PAYMENT", payment): "GENUINE", ("PAYMENT", other): "APP_DIGITAL_ARREST"}
 
 
-def test_labels_known_after_the_replay_started_do_not_count(env: Env) -> None:  # noqa: F811
-    """As in the trainers: a label written while a backtest runs (known after its start) can't
-    change the report (#309 review)."""
+def test_the_replay_reads_one_snapshot_through_a_label_refresh(env: Env) -> None:  # noqa: F811
+    """#309 review: an outreach label refreshed while a backtest runs (``replace_label`` deletes
+    the row and inserts the new one) is read as it was when the replay began, never as missing;
+    and the replay's snapshot is read-only."""
     payment = env.payment()
-    _label(env, payment, "APP_DIGITAL_ARREST", "CUSTOMER_COMPLAINT", days=0)
-    _label(env, payment, "GENUINE", "INVESTIGATOR_DISPOSITION", days=1)
-    later = env.payment()
-    _label(env, later, "MULE", "REGISTRY_LISTING", days=1)
+    _label(env, payment, "APP_DIGITAL_ARREST", "OUTREACH_CONFIRMED")
+    refreshed = LabelRow("PAYMENT", payment, "GENUINE", "OUTREACH_CONFIRMED", env.clock.now())
+    with bt.replay_snapshot(env.sessions) as s:
+        s.execute(select(1))  # the replay's first read fixes the snapshot
+        with env.owner.begin() as conn:
+            replace_label(
+                conn,
+                subject_type="PAYMENT",
+                subject_id=payment,
+                label_source="OUTREACH_CONFIRMED",
+                row=refreshed,
+                now=env.clock.now(),
+            )
+        assert bt._labels(s, [("PAYMENT", payment)]) == {("PAYMENT", payment): "APP_DIGITAL_ARREST"}
+        with pytest.raises(DBAPIError, match="read-only transaction"):
+            s.execute(text("DELETE FROM delphi.labels"))
     with env.sessions() as s:
-        found = bt._labels(s, [("PAYMENT", payment), ("PAYMENT", later)], as_of=env.clock.now())
-    assert found == {("PAYMENT", payment): "APP_DIGITAL_ARREST"}
+        assert bt._labels(s, [("PAYMENT", payment)]) == {("PAYMENT", payment): "GENUINE"}
 
 
 def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(
@@ -540,9 +553,7 @@ def test_the_loads_use_their_indexes(env: Env, candidate: UUID) -> None:  # noqa
     try:
         with env.sessions() as s:
             items = bt.load_items(s, env.clock, version.kb, days=30, max_items=50)
-            bt._labels(
-                s, [i.label_subject for i in items if i.label_subject], as_of=env.clock.now()
-            )
+            bt._labels(s, [i.label_subject for i in items if i.label_subject])
     finally:
         event.remove(engine, "before_cursor_execute", capture)
 

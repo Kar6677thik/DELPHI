@@ -198,9 +198,13 @@ draft.
   `decided_at` too, but no decision) in the last `scout.lookback_days` (30) and the cases
   opened in them that stored their prior components (`p_model`, the anomaly percentile), the
   newest `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` (5,000) of each, in one transaction with `SET LOCAL`
-  limits (after #263). Sessions are read in two branches, the unexplained ones and the rest, so
-  each is served by one of `0020_scout`'s partial indexes on `decided_at`; cases without a stored
-  prior are filtered out in SQL. Probe runs, evidence, payments, labels and queue dismissals are
+  limits (after #263). That transaction is read-only and REPEATABLE READ, so every read sees one
+  snapshot: a write that commits during the replay (an outreach label refreshed by
+  `replace_label`, which deletes and re-inserts it) is wholly outside it, never half-seen.
+  The job's own transaction keeps the lock, the checks and the report's write (#309 review).
+  Sessions are read in two branches, the unexplained ones and the rest, so each is served by one
+  of `0020_scout`'s partial indexes on `decided_at`; cases without a stored prior are filtered
+  out in SQL. Probe runs, evidence, payments, labels and queue dismissals are
   loaded through the Guardian and Navigator facades in chunks of 1,000 ids (`= ANY(:ids)`), never
   one query per item. One backtest replays at a time (advisory lock 57): while another holds it,
   the job raises and is retried with the platform's backoff, rather than skipping. It gets
@@ -215,9 +219,8 @@ draft.
   evidence. An observation the
   profile has no source or outcome for is skipped, and an item whose stored prior fits neither
   profile is counted as `skipped`; any other error in a replay fails the job.
-- Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account)
-  known when the backtest starts (`known_at` up to then, as for the trainers, so a label written
-  during the run can't change its report), chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
+- Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account),
+  chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
   CUSTOMER_COMPLAINT > REGISTRY_LISTING > NO_COMPLAINT_60D, the sensing config's
   `label_precedence`), not by which became known last: an investigator's GENUINE outranks a later
   registry listing. "Fraud" is any label but GENUINE. `attributed` counts queue items: the items in

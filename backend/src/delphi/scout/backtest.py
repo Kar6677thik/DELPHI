@@ -37,9 +37,10 @@ less dismissals and promoted clusters. A payment case is never a queue item: its
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Any
 from uuid import UUID
 
@@ -275,16 +276,10 @@ def load_items(
     return items
 
 
-def _labels(
-    session: Session, subjects: Iterable[tuple[str, UUID]], *, as_of: datetime
-) -> dict[tuple[str, UUID], str]:
+def _labels(session: Session, subjects: Iterable[tuple[str, UUID]]) -> dict[tuple[str, UUID], str]:
     """Each subject's label by docs/05 §8's precedence (an investigator's disposition over an
     outreach over a complaint over a listing over the 60-day no-complaint), whatever order they
-    became known in. Only labels known by ``as_of`` (the replay's start) count, as in the
-    trainers: one written while the backtest runs can't change its report (#309 review). That
-    cut is made here, not in SQL: a subject has at most one label per source, and the lookup
-    stays on ``(subject_type, subject_id, …)`` (filtered by subject type too, so it serves)
-    rather than drifting to the ``(subject_type, known_at)`` index."""
+    became known in. Filtered by subject type too, so ``(subject_type, subject_id, …)`` serves."""
     rank = {source: i for i, source in enumerate(label_precedence())}
     lb = labels.c
     by_type: dict[str, list[UUID]] = {}
@@ -294,13 +289,11 @@ def _labels(
     for subject_type, ids in by_type.items():
         for chunk in _chunks(ids):
             rows = session.execute(
-                select(lb.subject_id, lb.hypothesis_key, lb.label_source, lb.known_at).where(
+                select(lb.subject_id, lb.hypothesis_key, lb.label_source).where(
                     lb.subject_type == subject_type, lb.subject_id == _any(chunk)
                 )
             )
             for r in rows:
-                if r.known_at > as_of:
-                    continue
                 key = (subject_type, r.subject_id)
                 score = rank.get(r.label_source, len(rank))
                 if key not in best or score < best[key][0]:
@@ -393,14 +386,26 @@ def backtest(
     *,
     max_items: int,
 ) -> dict[str, Any]:
-    """Load, replay and report, in the caller's transaction (bounded)."""
+    """Load, replay and report, in the caller's transaction (bounded); the job's is a
+    ``replay_snapshot``."""
     _bound(session)
-    as_of = clock.now()  # the replay's cutoff for labels
     items = load_items(
         session, clock, active, days=active.config.scout.lookback_days, max_items=max_items
     )
-    item_labels = _labels(session, (i.label_subject for i in items if i.label_subject), as_of=as_of)
+    item_labels = _labels(session, (i.label_subject for i in items if i.label_subject))
     return report(active, candidate, new_key, items, item_labels)
+
+
+@contextmanager
+def replay_snapshot(sessions: sessionmaker[Session]) -> Iterator[Session]:
+    """A read-only REPEATABLE READ transaction for the replay's reads (#309 review). Every read
+    sees the database as of the first one, so a write that commits meanwhile is wholly outside
+    the replay: a refreshed outreach label (``replace_label`` deletes and re-inserts it) is read
+    as it was, never as missing. A ``known_at`` cut can't do that, since the earlier row is gone.
+    """
+    with sessions() as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        yield session
 
 
 @dataclass(frozen=True, slots=True)
@@ -449,9 +454,11 @@ class RunBacktestJob:
             spec = stored_spec(row)
             candidate, _issues = candidate_kb(version.kb, spec)
             assert candidate is not None and spec.key is not None  # backtest_target validated it
-            result = backtest(
-                session, self.clock, version.kb, candidate, spec.key, max_items=self.max_items
-            )
+            # The replay reads from one snapshot; this transaction keeps the lock and writes.
+            with replay_snapshot(self.sessions) as snapshot:
+                result = backtest(
+                    snapshot, self.clock, version.kb, candidate, spec.key, max_items=self.max_items
+                )
             result = {**result, "revision": revision, "kb_version_id": version.id}
             written = record_backtest(
                 session, self.clock, draft_id, revision=revision, report=result

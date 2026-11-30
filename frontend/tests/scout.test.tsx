@@ -555,6 +555,48 @@ describe('the typology draft editor', () => {
     expect(within(section).getByRole('button', { name: 'Check again' })).toBeEnabled();
   });
 
+  it('names unsaved edits on a draft a Scout run superseded, and offers the stored one', async () => {
+    let current = draft();
+    serve(current);
+    server.use(http.get('/api/v1/typology-drafts/:id', () => HttpResponse.json(current)));
+    const { user, queryClient } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const name = await screen.findByLabelText('Display name');
+    await user.clear(name);
+    await user.type(name, 'My edit');
+    // RUN_SCOUT supersedes the candidate: a new status, the same revision.
+    current = draft({ status: 'SUPERSEDED', version: 5 });
+    await queryClient.invalidateQueries();
+    expect(await screen.findByText(/were not saved/)).toBeVisible();
+    expect(screen.getByLabelText('Display name')).toHaveValue('My edit');
+    expect(screen.getByLabelText('Display name')).toBeDisabled();
+    await user.click(
+      screen.getByRole('button', { name: 'Discard your edits and show the draft as stored' }),
+    );
+    expect(screen.getByLabelText('Display name')).toHaveValue('New-payee collect scam');
+    expect(screen.queryByText(/were not saved/)).toBeNull();
+  });
+
+  it("drops an earlier revision's backtest status once a save makes a new revision", async () => {
+    let current = draft();
+    serve(current);
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () => HttpResponse.json(current)),
+      http.patch('/api/v1/typology-drafts/:id', () => {
+        current = draft({ revision: 3, version: 5 });
+        return HttpResponse.json(current);
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Backtest' });
+    await user.click(within(section).getByRole('button', { name: 'Backtest revision 2' }));
+    expect(await within(section).findByText(/Backtest started/)).toBeVisible();
+    await user.type(screen.getByLabelText('Display name'), '!');
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    const fresh = await screen.findByRole('button', { name: 'Backtest revision 3' });
+    expect(fresh).toBeEnabled();
+    expect(screen.queryByText(/Backtest started/)).toBeNull();
+  });
+
   it('shows a viewer the draft with its inputs disabled', async () => {
     setMockSession('viewer');
     serve();
@@ -606,5 +648,9 @@ describe('the editor helpers', () => {
     expect(backtestMessage(false, 'RUNNING')).toMatch(/being backtested already/);
     expect(backtestMessage(false, 'SUCCEEDED')).toMatch(/report is below/);
     expect(backtestMessage(true, 'FAILED')).toMatch(/Asking again/);
+    // A job that ended without replaying wrote no report, and says why.
+    expect(backtestMessage(true, 'SUCCEEDED', 'the draft is at revision 3 now')).toBe(
+      'The backtest did not run (the draft is at revision 3 now), so there is no new report.',
+    );
   });
 });

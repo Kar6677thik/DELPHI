@@ -193,6 +193,9 @@ function Editor({ draft }: { draft: DraftView }) {
   const conflict = save.error instanceof ApiError ? save.error.status : null;
   const editable = EDITABLE.has(draft.status) && conflict !== 409;
   const changedOnServer = local !== null && local.revision !== draft.revision;
+  // A Scout run can supersede an open candidate without a new revision: the form turns
+  // read-only, and edits still on it are named as unsaved, with a way back to the record.
+  const lockedWithEdits = local !== null && !EDITABLE.has(draft.status);
   const reload = () => {
     setLocal(null);
     save.reset();
@@ -238,7 +241,18 @@ function Editor({ draft }: { draft: DraftView }) {
           edited.
         </p>
       )}
-      {changedOnServer && conflict === null && (
+      {lockedWithEdits && (
+        <div className="mt-3 rounded-md border border-warning/40 px-4 py-3 text-[13px]">
+          <p className="text-ink">
+            This draft is {humanise(draft.status).toLowerCase()} now and can't be edited. The form
+            still shows your unsaved edits, which were not saved.
+          </p>
+          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={reload}>
+            Discard your edits and show the draft as stored
+          </button>
+        </div>
+      )}
+      {changedOnServer && conflict === null && !lockedWithEdits && (
         <div className="mt-3 rounded-md border border-warning/40 px-4 py-3 text-[13px]">
           <p className="text-ink">
             This draft changed on the server (now revision {draft.revision}) while you were editing.
@@ -418,7 +432,9 @@ function Editor({ draft }: { draft: DraftView }) {
         </div>
       )}
 
-      <Backtest draft={draft} lookbackDays={kb.lookbackDays} />
+      {/* Keyed on the revision: a save starts the section afresh, so an earlier revision's
+          backtest status never shows beside this revision's button (#309 review). */}
+      <Backtest key={draft.revision} draft={draft} lookbackDays={kb.lookbackDays} />
     </>
   );
 }
@@ -558,6 +574,8 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
   const backtest = useBacktest(draft.id);
   const followed = useFollowJob(backtest.data?.job_id);
   const status = followed.data?.status ?? backtest.data?.status;
+  // A job that ended without replaying (the draft moved on, or no ACTIVE KB) says why.
+  const skipped = followed.data?.result?.skipped;
   const report = draft.backtest_report as Report | null;
   const stale = report !== null && draft.backtested_revision !== draft.revision;
   const canRun =
@@ -589,7 +607,11 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
       </p>
       {backtest.isSuccess && (
         <p role="status" className="mt-3 text-[13px] text-soft">
-          {backtestMessage(backtest.data.created, status)}
+          {backtestMessage(
+            backtest.data.created,
+            status,
+            typeof skipped === 'string' ? skipped : null,
+          )}
         </p>
       )}
       {backtest.isError && (
@@ -663,8 +685,17 @@ function Stat({ label, value }: { label: string; value: string }) {
   );
 }
 
-/** What the backtest button's answer means: a new run, or one of this revision already. */
-export function backtestMessage(created: boolean, status: string | undefined): string {
+/**
+ * What the backtest button's answer means: a new run, or one of this revision already; and a
+ * job that ended without replaying (`skipped`), which wrote no report.
+ */
+export function backtestMessage(
+  created: boolean,
+  status: string | undefined,
+  skipped: string | null = null,
+): string {
+  if (status === 'SUCCEEDED' && skipped !== null)
+    return `The backtest did not run (${skipped}), so there is no new report.`;
   if (status === 'SUCCEEDED') return 'The backtest ended. Its report is below.';
   if (status === 'FAILED' || status === 'CANCELLED')
     return 'The backtest did not finish. Asking again starts a new one.';

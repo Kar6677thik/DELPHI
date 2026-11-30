@@ -64,6 +64,9 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
     revision: with nothing unsaved it just shows through; with edits, a banner says the draft
     changed on the server and offers "Reload the draft (discards your edits)", and Save is
     disabled until then. A failed background re-read keeps the editor and its edits, and says so.
+    A Scout run can supersede a CANDIDATE without a new revision: the form turns read-only, and
+    edits still on it are named as unsaved, with "Discard your edits and show the draft as
+    stored".
   - "Save as revision N" sends the normalised rows with `If-Match` set to the draft's current
     `version` as last read from the server (not the edits' starting one).
     A 412 says someone saved in between and offers the reload; a 409 (e.g. RUN_SCOUT superseded
@@ -73,7 +76,9 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
   - the backtest: "Backtest revision N" (`fde`, only for a DRAFT or BACKTESTED draft without
     issues; it replays the KB's `scout.lookback_days`). The answer says whether a new run started
     or one of this revision is already queued, running or done (`created`, `status`), and the
-    run's job is followed until it ends (with the same "Check again" if it can't be read). The
+    run's job is followed until it ends (with the same "Check again" if it can't be read). A job
+    that ended without replaying (`result.skipped`) says so, and that there is no new report. A
+    save starts the section afresh, so an earlier revision's run status never shows. The
     report: items it now explains, labelled precision, genuine payments disturbed, the
     unexplained rate before and after, the decision changes and the limitation. A report for an
     older revision is marked stale.
