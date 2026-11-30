@@ -358,12 +358,16 @@ def approve_liens(
         balances[row.account_id] = balances.get(row.account_id, 0) - amount
         refs = _path(traced.flows, account) or [str(p) for p in op.source_payment_ids]
         internal = banks[row.account_id] == bank.HOME_BANK
-        p_mule = f"{row.p_mule:.2f}" if row.p_mule is not None else "not scored"
+        p_mule = (
+            f"The mule score is {row.p_mule:.2f}."
+            if row.p_mule is not None
+            else "The account has no mule score yet (not scored)."
+        )
         reasons = (
             f"Traced ₹{taint_now / PAISE_PER_INR:,.2f} of reported fraud "
             f"{op.complaint_id or 'payments ' + ', '.join(map(str, op.source_payment_ids))} "
             f"reached this account via {row.hop} hop(s) ({' → '.join(reversed(refs))}). "
-            f"The mule score is {p_mule}. A lien is placed on the traced amount only, per "
+            f"{p_mule} A lien is placed on the traced amount only, per "
             f"DELPHI chase operation {operation_id}."
         )
         if internal:
