@@ -187,7 +187,10 @@ def create_operation(
     ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
     sources, moves = load_trace_inputs(
-        session.connection(), ids, until=visible_until(now, visibility_lag(session, kb))
+        session.connection(),
+        ids,
+        until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     if not sources:
         raise DelphiError(
@@ -318,6 +321,7 @@ def approve_liens(
         session.connection(),
         list(op.source_payment_ids),
         until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     traced = trace(
         sources,
