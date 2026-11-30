@@ -26,6 +26,7 @@ MULE_SWEEP_LOCK_KEY = 54  # rescoring accounts into account_scores (docs/13 §6)
 # separate namespace from the one-key locks above (their high half is 0).
 LIEN_ACCOUNT_LOCK_CLASS = 52
 SCOUT_RUN_LOCK_KEY = 55  # one RUN_SCOUT at a time (docs/11 §2)
+BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -41,4 +42,5 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "demo_reset": DEMO_RESET_LOCK_KEY,
     "mule_sweep": MULE_SWEEP_LOCK_KEY,
     "scout_run": SCOUT_RUN_LOCK_KEY,
+    "backtest": BACKTEST_LOCK_KEY,
 }

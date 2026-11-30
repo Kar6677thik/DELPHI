@@ -1,0 +1,127 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+# CodeRabbit reviews pull requests here. It posts its findings as inline review comments and
+# nothing else: no summaries for the description, no status or progress chatter, no replies
+# unless someone mentions it, and it never writes code or pushes to a branch.
+# Draft PRs are ignored entirely: no review and no comment, until the PR is marked ready.
+language: en-US
+tone_instructions: >-
+  Be concise, factual and professional. Comment only on defects: correctness, security, data
+  loss, concurrency, and breaks of AGENTS.md or the spec in docs/. Give the reason and the fix.
+  No praise, no style nits.
+
+chat:
+  # Answer only when someone writes @coderabbitai. Without this it answered every reply in its
+  # threads and added an "I received your request" comment for each one (#288).
+  auto_reply: false
+  art: false
+
+reviews:
+  profile: chill
+  # The one remaining summary comment, kept short and collapsed.
+  high_level_summary: false  # never write into the PR description (commit-policy reads it)
+  # The default placeholder ("@coderabbitai summary") would still bring the summary back if a
+  # description carried it; this one no description uses.
+  high_level_summary_placeholder: "@coderabbitai summary-disabled-in-delphi"
+  collapse_walkthrough: true
+  changed_files_summary: false
+  sequence_diagrams: false
+  estimate_code_review_effort: false
+  assess_linked_issues: false
+  related_issues: false
+  related_prs: false
+  suggested_labels: false
+  suggested_reviewers: false
+  review_status: false  # no "Draft PR not reviewed" or "review skipped" comment on any PR
+  review_info: false
+  review_details: false
+  in_progress_fortune: false
+  poem: false
+  enable_prompt_for_ai_agents: false  # shorter inline comments
+  # Generated files and lockfiles: CI's contract check covers them; a review would be noise.
+  path_filters:
+    - "!backend/openapi.json"
+    - "!frontend/src/api/schema.d.ts"
+    - "!backend/uv.lock"
+    - "!frontend/pnpm-lock.yaml"
+  # The hard rules from AGENTS.md §3 and §4, where they apply.
+  path_instructions:
+    - path: "backend/src/delphi/engine/**"
+      instructions: >-
+        The engine is pure: it imports only numpy and delphi.kb.model. Flag any I/O, clock,
+        randomness without a passed generator, or global state.
+    - path: "backend/src/delphi/**"
+      instructions: >-
+        Money is integer paise, time is timezone-aware UTC, probabilities are float64. Only
+        delphi.sim and delphi.evaluation may read ground truth (sim_truth). An LLM never decides
+        a hold, release, freeze or disposition. Tunable numbers belong in kb/, the sim config or
+        settings, not in code.
+    - path: "backend/tests/golden/**"
+      instructions: >-
+        Expected values pin the demo stories. Flag any change to an expected value: it needs
+        the owner's approval and must not be changed to make a test pass.
+    - path: "kb/**"
+      instructions: >-
+        KB numbers are spec changes (docs/07): flag a change that docs/07 does not match.
+  auto_review:
+    enabled: true
+    drafts: false  # a draft is not reviewed; it is once marked ready (no comment before that)
+    auto_pause_after_reviewed_commits: 0  # review every push, never pause
+    base_branches: [".*"]  # also PRs stacked on another branch, not only those into main
+  # Checks that post warnings about the title and description: the repo's own commit-policy
+  # check and the reviewers cover those.
+  pre_merge_checks:
+    title:
+      mode: "off"
+    description:
+      mode: "off"
+    issue_assessment:
+      mode: "off"
+  # It only reviews: commits here are the contributor's alone (AGENTS.md §2).
+  finishing_touches:
+    unit_tests:
+      enabled: false
+    simplify:
+      enabled: false
+    autofix:
+      enabled: false
+    fix_ci:
+      enabled: false
+    resolve_merge_conflict:
+      enabled: false
+  # Linters CI already runs with the repo's own configuration (ruff, ESLint), and prose linters,
+  # would only repeat CI or post style nits. The security scanners stay on.
+  tools:
+    ruff:
+      enabled: false
+    pylint:
+      enabled: false
+    flake8:
+      enabled: false
+    eslint:
+      enabled: false
+    biome:
+      enabled: false
+    oxc:
+      enabled: false
+    markdownlint:
+      enabled: false
+    languagetool:
+      enabled: false
+    vale:
+      enabled: false
+    yamllint:
+      enabled: false
+
+knowledge_base:
+  # Review against the repo's own rules.
+  code_guidelines:
+    enabled: true
+    filePatterns:
+      - AGENTS.md
+      - docs/24-engineering-conventions.md
+
+issue_enrichment:
+  auto_enrich:
+    enabled: false
+  planning:
+    enabled: false
