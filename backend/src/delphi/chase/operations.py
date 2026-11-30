@@ -516,15 +516,17 @@ def retrace_due(session: Session, clock: Clock, source: CandidateSource, *, limi
         version = get_version(session, op.kb_version_id)
         assert version is not None
         kb = version.kb
+        floor = round(kb.config.chase.min_trace_inr * PAISE_PER_INR)
         sources, moves = load_trace_inputs(
             session.connection(),
             list(op.source_payment_ids),
             until=visible_until(now, visibility_lag(session, kb)),
+            min_trace_paise=floor,  # the bounded loader (#266)
         )
         traced = trace(
             sources,
             moves,
-            min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
+            min_trace_paise=floor,
             cash_out_channel=CASH_OUT_CHANNEL,
         )
         for n, c in enumerate(source.candidates(session, kb, traced, now)):

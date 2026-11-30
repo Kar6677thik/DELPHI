@@ -331,6 +331,7 @@ def worker_registry(
         tickets_per_run=settings.chase_tickets_per_run,
         retrace_batch=settings.chase_retrace_batch,
         retrace_max_per_run=settings.chase_retrace_max_per_run,
+        candidates=chase_candidates_for(),
     )
     llm = LlmService(
         platform.sessions,
