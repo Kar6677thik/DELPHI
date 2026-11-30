@@ -229,7 +229,7 @@ def load_trace_inputs(
         first: dict[str, int] = {}
         for m in unfed.values():
             first[m.payment_id] = min(first.get(m.payment_id, m.at_us), m.at_us)
-        due = [m for m in unfed.values() if first[m.payment_id] < _us(end)]
+        due = [m for m in unfed.values() if first[m.payment_id] < to_us(end)]
         tracer.feed(due)
         for m in due:
             del unfed[m.entry_id]

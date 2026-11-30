@@ -6,10 +6,14 @@ scores and the ranking with the candidate.
 
 - **Headroom:** the balance now less the account's active liens (PLACED, TICKET_SENT), from any
   operation: the most a new lien could hold (FR-CHS-05).
-- **p_mule:** the mule scorer's score as of now (docs/13 §6), through ``MuleScorePort``.
+- **p_mule:** the mule scorer's stored score (docs/13 §6: ``MULE_SWEEP`` keeps one per
+  account), read for every candidate in one statement on the operation's own connection
+  (``StoredMuleScores``). An account the sweep has not scored yet takes the docs/13 §6
+  fallback, logged; nothing is scored on demand inside a Chase request.
 - **Dwell time:** from the account's ledger over the last 30 days, as far as Chase can see it
-  (docs/10 §2: up to ``now − visibility_lag``). The balance before the first entry in the
-  window is the opening balance, which leaves first.
+  (docs/10 §2: up to ``now − visibility_lag``), and at most its latest ``DWELL_MAX_ENTRIES``
+  entries, so a busy account costs a bounded read. The balance before the first entry read is
+  the opening balance, which leaves first.
 - **Latency:** an account at the home bank is liened internally; any other needs a ticket.
 
 Like the tracer's loader, it reads the `bank` tables `delphi.sim.api` re-exports, never
@@ -25,7 +29,10 @@ from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import select
+import structlog
+from sqlalchemy import cast, func, select, true
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from delphi.chase.ledger import to_us, visible_until
@@ -47,11 +54,46 @@ from delphi.chase.tracer import TraceResult
 from delphi.kb.model import KnowledgeBase
 from delphi.sim import api as bank
 
+log = structlog.get_logger(__name__)
+
+# The most ledger entries read per candidate for its dwell time: the latest ones in the window.
+# A busy account's dwell is then measured over its most recent entries, not all 30 days.
+DWELL_MAX_ENTRIES = 1_000
+
 
 class MuleScorePort(Protocol):
-    """The mule scorer (docs/13 §6); the sensing layer's ``MuleScores`` in production."""
+    """p_mule for every candidate, as of ``as_of`` (docs/13 §6), read on the caller's session:
+    a Chase request never takes a second connection for its scores."""
 
-    def p_mule(self, account_id: UUID, as_of: datetime) -> float: ...
+    def p_mules(
+        self, session: Session, accounts: Sequence[UUID], as_of: datetime
+    ) -> dict[UUID, float]: ...
+
+
+@dataclass(frozen=True, slots=True)
+class StoredMuleScores:
+    """The scores ``MULE_SWEEP`` stored in ``bank.account_scores``, in one statement. A score
+    computed at or after ``as_of`` is not used (it was not known yet), and an account with no
+    usable score takes ``fallback`` (docs/13 §6 ``mule_score_fallback``)."""
+
+    fallback: float
+
+    def p_mules(
+        self, session: Session, accounts: Sequence[UUID], as_of: datetime
+    ) -> dict[UUID, float]:
+        s = bank.account_scores.c
+        stored = {
+            r.account_id: float(r.p_mule)
+            for r in session.execute(
+                select(s.account_id, s.p_mule).where(
+                    s.account_id.in_(list(accounts)), s.computed_at < as_of
+                )
+            )
+        }
+        missing = [a for a in accounts if a not in stored]
+        if missing:
+            log.warning("chase.p_mule_fallback", accounts=len(missing), fallback=self.fallback)
+        return {a: stored.get(a, self.fallback) for a in accounts}
 
 
 @dataclass(frozen=True, slots=True)
@@ -63,13 +105,37 @@ class _Ledger:
 
 
 def _ledgers(
-    session: Session, accounts: Sequence[UUID], *, since: datetime, until: datetime
+    session: Session,
+    accounts: Sequence[UUID],
+    *,
+    since: datetime,
+    until: datetime,
+    limit: int = DWELL_MAX_ENTRIES,
 ) -> dict[UUID, _Ledger]:
-    e = bank.ledger_entries.c
+    """Each account's latest ``limit`` entries in ``[since, until)``, oldest first: one
+    statement, at most ``limit`` rows per account (index ``(account_id, at)``)."""
+    e = bank.ledger_entries
+    followed = (
+        func.unnest(cast(list(accounts), ARRAY(PG_UUID(as_uuid=True))))
+        .table_valued("id", name="candidate")
+        .render_derived()
+    )
+    latest = (
+        select(e.c.id, e.c.at, e.c.delta_paise, e.c.balance_after_paise)
+        .where(e.c.account_id == followed.c.id, e.c.at >= since, e.c.at < until)
+        .order_by(e.c.at.desc(), e.c.id.desc())
+        .limit(limit)
+        .lateral("latest")
+    )
     rows = session.execute(
-        select(e.account_id, e.at, e.delta_paise, e.balance_after_paise)
-        .where(e.account_id.in_(list(accounts)), e.at >= since, e.at < until)
-        .order_by(e.account_id, e.at, e.id)
+        select(
+            followed.c.id.label("account_id"),
+            latest.c.at,
+            latest.c.delta_paise,
+            latest.c.balance_after_paise,
+        )
+        .select_from(followed.join(latest, true()))
+        .order_by(followed.c.id, latest.c.at, latest.c.id)
     )
     opening: dict[UUID, int] = {}
     moves: dict[UUID, list[Move]] = defaultdict(list)
@@ -107,13 +173,14 @@ class Scored:
         since = until - timedelta(days=DWELL_WINDOW_DAYS)
         until_us, since_us = to_us(until), to_us(since)
         ledgers = _ledgers(session, accounts, since=since, until=until)
+        scores = self.mule.p_mules(session, accounts, now)
         scale = kb.config.time.demo_time_scale if self.demo_time else 1.0
         balances: dict[UUID, int] = {}
         inputs: list[Candidate] = []
         for account in accounts:
             row = known.get(account)
             balances[account] = int(row.balance_paise) if row is not None else 0
-            p_mule = self.mule.p_mule(account, now)
+            p_mule = scores[account]
             ledger = ledgers.get(account, _Ledger(0, []))
             times = times_to_out(
                 ledger.opening_paise, ledger.moves, since_us=since_us, now_us=until_us

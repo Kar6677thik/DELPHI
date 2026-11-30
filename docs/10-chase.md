@@ -117,7 +117,8 @@ with the KB.
 **Implementation** (`delphi.chase.scoring`, #112): pure functions the chase operation (#113)
 calls with the moves, taint and mule scores it loads. The time-to-80%-out is FIFO over the
 account's money, with the balance it held before the 30-day window leaving first. A credit still
-not 80% out counts with the time it has stayed so far (censored at now, a lower bound). Observed
+not 80% out counts with the time it has stayed so far (censored at now, a lower bound). The 80%
+boundary is compared in whole paise (remaining · 5 ≤ amount), so exactly 80% out counts as out. Observed
 times are time-scaled like the fallbacks, as "(all × time_scale)" says. Expected values are
 rounded to the paisa. Ties in `net` are broken by ERV, then by account id, so the ranking is
 stable. The 30 days, the 80% and the 3-credit minimum are the definition above, not tunables.
@@ -155,10 +156,16 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
   `chase_operations` and `chase_candidates` (migration 0018).
 - **Candidates** come through a `CandidateSource`. `delphi api` sets `Scored`
   (`delphi.chase.candidates`, #112), which fills the score columns and the rank of §4:
-  - `p_mule` from the sensing layer's mule scores as of now (doc 13 §6);
+  - `p_mule` from the mule scores `MULE_SWEEP` stored (doc 13 §6), computed before now, read
+    for every candidate in one statement on the operation's own connection. An account the
+    sweep has not scored yet takes the doc 13 §6 fallback (logged); nothing is scored on demand
+    inside a Chase request, so it never takes a second connection or reads a whole history;
   - the headroom from the balance now less the account's active liens;
   - the dwell time from the account's ledger over the last 30 days, as far as Chase can see it
-    (§2), the balance before the first entry in the window being the opening balance;
+    (§2): `until = now − visibility_lag`, so the window ends there and a credit not yet out is
+    censored there. At most the latest 1,000 entries per account are read
+    (`DWELL_MAX_ENTRIES`), so a busy account's window starts at its 1,000th-latest entry; the
+    balance before the first entry read is the opening balance;
   - an account at the home bank takes the internal latency, any other the external one.
 
   Without one (tests, contract generation) the candidates are the tracer's accounts above
