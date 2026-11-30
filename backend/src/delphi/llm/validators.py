@@ -46,8 +46,32 @@ _DATE_TIME = re.compile(
 )
 # A number as written: optional ₹, Indian or Western grouping, optional decimals, optional %.
 _NUMBER = re.compile(r"(₹\s?)?(?<![\w.])(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(\s?%)?")
-_URL = re.compile(r"https?://|www\.|\b[\w-]+\.(com|in|org|net|io)\b", re.IGNORECASE)
-_PHONE = re.compile(r"(?:\+?\d[\s-]?){10,}")
+# A link (#322): any ``scheme://``, ``www.``, or any ``host.tld`` (``bit.ly/x``, ``a.b.co.in``).
+# Host labels may be in any script: ``\w`` plus the Indic blocks (U+0900-U+0DFF), whose vowel
+# signs ``\w`` leaves out ("उदाहरण.com"). The top-level domain is two or more ASCII letters, so
+# "5.30 pm", "Rs.500", "e.g." and "a.m." are not links.
+_HOST_LABEL = r"[\wऀ-෿-]+"
+_URL = re.compile(
+    rf"\b[a-z][a-z0-9+.-]*://|\bwww\.|\b{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.[a-z]{{2,}}\b",
+    re.IGNORECASE,
+)
+# A phone number (#322): ten or more digits, in any script, in groups split by spaces, dots,
+# dashes or brackets (``+91 (98765) 43210``, ``98765.43210``). Commas never split one, so an
+# amount written with digit grouping (``4,80,000``) is not a phone number. Dates and clock times
+# are removed first (``_without_dates``), so "29.11.2026 (5.30 pm)" is not read as one number.
+_PHONE = re.compile(r"\+?\(?\d(?:[\s.()-]{0,3}\d){9,}")
+# A day/month/year date with a four-digit year, standing alone: not inside a longer run of
+# digit groups such as "+91-22-2345-6789"; and a clock time with am/pm ("5.30 pm").
+_CALENDAR_DATE = re.compile(
+    r"(?<![+\d./(-])(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d|[./-]\d)"
+)
+_CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
+
+
+def _without_dates(text: str) -> str:
+    for pattern in (_DATE_TIME, _CALENDAR_DATE, _CLOCK_AM_PM):
+        text = pattern.sub(" ", text)
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -155,7 +179,7 @@ def _check_variants(
         for text in [v.text, *(o.text for o in v.options)]:
             if _URL.search(text):
                 failures.append(f"{v.language}: contains a link")
-            if _PHONE.search(text):
+            if _PHONE.search(_without_dates(text)):
                 failures.append(f"{v.language}: contains a phone number")
 
 
