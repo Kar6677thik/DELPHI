@@ -10,7 +10,6 @@ and the timeline come with #102. Cases are a mutable aggregate, so a case carrie
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from collections.abc import Mapping, Sequence
 from datetime import datetime
@@ -24,6 +23,15 @@ from pydantic import AwareDatetime, BaseModel, Field
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    if_match_version,
+    invalid_cursor,
+    keyset_id,
+    keyset_number,
+    keyset_time,
+)
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.guardian import DdPackFormat
 from delphi.api.security import Permission, Principal, require
@@ -94,6 +102,7 @@ class CaseView(BaseModel):
     recommended_decision: str | None
     risk_by_decision: dict[str, Any] | None
     amount_at_stake_paise: int
+    campaign_id: UUID | None = None  # set by CAMPAIGN_RECOMPUTE (docs/05 §5, #107)
     opened_at: datetime
     sla_due_at: datetime
     sla_breached: bool
@@ -123,6 +132,7 @@ class CaseView(BaseModel):
             kb_version_id=record.kb_version_id,
             leading_hypothesis=record.leading_hypothesis,
             leading_hypothesis_name=names.get(record.leading_hypothesis, record.leading_hypothesis),
+            campaign_id=record.campaign_id,
             posterior={k: round(v, PROBABILITY_DECIMALS) for k, v in record.posterior.items()},
             prior_components=dict(record.prior_components),
             recommended_decision=record.recommended_decision,
@@ -176,20 +186,14 @@ def _encode_cursor(sort: CaseSort, record: CaseRecord) -> str:
 
 def _decode_cursor(cursor: str, sort: CaseSort) -> CaseCursor:
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
+        raw = decode_keyset(cursor)
         if raw["s"] != sort.value:
             raise ValueError("the cursor belongs to another sort order")
         if sort is CaseSort.EXPECTED_LOSS:  # a number (#208)
-            value = raw["at"]
-            if isinstance(value, bool) or not isinstance(value, int | float):
-                raise ValueError("the cursor's expected loss is not a number")
-            return CaseCursor(float(value), UUID(raw["id"]))
-        at = datetime.fromisoformat(raw["at"])
-        if at.tzinfo is None:
-            raise ValueError("the cursor's time has no zone")
-        return CaseCursor(at, UUID(raw["id"]))
-    except (binascii.Error, ValueError, KeyError, TypeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+            return CaseCursor(keyset_number(raw["at"]), keyset_id(raw))
+        return CaseCursor(keyset_time(raw["at"]), keyset_id(raw))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/cases")
@@ -200,6 +204,7 @@ def read_cases(
     status: Annotated[CaseStatus | None, Query()] = None,
     type: Annotated[CaseType | None, Query()] = None,
     protocol: Annotated[CaseProtocol | None, Query()] = None,
+    campaign_id: Annotated[UUID | None, Query()] = None,
     sort: Annotated[CaseSort, Query()] = CaseSort.SLA_DUE_AT,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query()] = None,
@@ -217,6 +222,7 @@ def read_cases(
             status=status,
             case_type=type,
             protocol=protocol,
+            campaign_id=campaign_id,
         )
         page, more = records[:limit], len(records) > limit
         names = _display_names(session, page)
@@ -428,17 +434,9 @@ class DispositionRequest(BaseModel):
 
 
 def _if_match(raw: str | None) -> int:
-    if raw is None:
-        raise DelphiError(
-            "A disposition needs an If-Match header with the case's ETag.",
-            code=ProblemCode.VALIDATION_FAILED,
-        )
-    value = raw.strip().removeprefix("W/").strip('"')
-    if not value.isdigit():
-        raise DelphiError(
-            "If-Match must be the ETag the server returned.", code=ProblemCode.VALIDATION_FAILED
-        )
-    return int(value)
+    return if_match_version(
+        raw, missing="A disposition needs an If-Match header with the case's ETag."
+    )
 
 
 @router.post("/cases/{case_id}/disposition", response_model=CaseDetail)

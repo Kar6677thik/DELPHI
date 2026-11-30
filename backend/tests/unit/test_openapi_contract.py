@@ -42,6 +42,19 @@ def test_every_operation_documents_problem_json_errors() -> None:
     }
 
 
+def test_every_idempotency_key_header_is_required() -> None:
+    """#300 review: generated clients must not be able to leave the key out (docs/16 §1)."""
+    document = json.loads(openapi_document())
+    headers = [
+        parameter
+        for path_item in document["paths"].values()
+        for operation in path_item.values()
+        for parameter in operation.get("parameters", [])
+        if parameter.get("in") == "header" and parameter.get("name") == "Idempotency-Key"
+    ]
+    assert headers and all(parameter["required"] is True for parameter in headers)
+
+
 def test_cli_writes_and_checks_the_contract(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:

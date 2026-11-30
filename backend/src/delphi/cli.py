@@ -46,6 +46,7 @@ from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eva
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
 from delphi.navigator.api import request_evidence
+from delphi.navigator.campaign_store import Limits as CampaignLimits
 from delphi.navigator.jobs import register_navigator_jobs
 from delphi.navigator.reviews import SweepLimits
 from delphi.platform.accounts import BootstrapError, ensure_bootstrap_admin
@@ -337,6 +338,7 @@ def worker_registry(
         llm=llm,
         trail=case_trail,
         clock=platform.clock,
+        campaign_limits=CampaignLimits.of(settings),
         p_mule_fallback=load_sensing_config().features.mule_score_fallback,
         review_limits=SweepLimits.of(settings),
     )
@@ -346,6 +348,7 @@ def worker_registry(
         clock=platform.clock,
         max_items=settings.scout_max_items,
         failure_backoff=timedelta(minutes=settings.scout_failure_backoff_min),
+        backtest_max_items=settings.scout_backtest_max_items,
     )
     if settings.simulation_enabled and settings.sim_database_url is None:
         # The api accepts simulated calls on this flag; a worker without the simulator's pool

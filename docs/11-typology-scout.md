@@ -103,10 +103,24 @@ missing from an item sits at its training mean (z = 0).
   - Each cluster is stored with its size, members and time span (`first_at`/`last_at`, next to
     its features), plus a CANDIDATE `typology_drafts` row. The draft's spec holds the suggested
     name, the draft likelihood rows and the outcome profile.
-- **Gap fills:**
-  - z-scores use the run's own items, because the sensing artifacts store no feature means.
-  - F3 stage indicators are empty until the event → stage mapping is specified (A-07 names only
-    the stages).
+- **F3 stage indicators** (the owner's mapping on #255, `delphi.scout.f3`): the customer's
+  events in the `scout.f3_window_h` (24 h, a KB model default) before the item's payment, from
+  the event types the simulator emits. Each stage is a 0/1 column of the matrix:
+  - `INITIAL_ACCESS`: a login from a device first seen in the window, a reported SIM swap
+    (`crm_events` `SIM_SWAP_REPORTED`), or remote access or screen sharing active in one of the
+    customer's payment sessions in the window (the item's own included). A reported lost device
+    is not mapped.
+  - `POSITIONING`: a payee added in the window. Limit and profile/contact changes would count
+    too, but the simulator emits none yet.
+  - `EXECUTION`: an outgoing payment; every item with a payment has its own.
+  - `MONETIZATION`: onward movement from the payee, which the bank sees only for its own
+    accounts: an executed payment out of a home-bank payee account within the window after the
+    item's payment. Otherwise 0.
+  - An item without a payment (an account review) has none set.
+  - Each check is a bounded existence query on an index; about four per item, so at most about
+    2,000 in a run of 500 items. Making them set-based is a later optimisation.
+- **Gap fill:** z-scores use the run's own items, because the sensing artifacts store no feature
+  means.
 
 ## 3. FDE drafting (`DRAFT`)
 
@@ -123,6 +137,32 @@ An FDE_ENGINEER opens a candidate and edits:
   *all* hypotheses (the editor pre-fills KB values for the known hypotheses).
 
 Every save increments `revision` (with an optimistic lock) and returns the draft to `DRAFT`.
+
+**Implementation (#118).** `delphi.scout.drafts` and `GET`/`PATCH /typology-drafts`:
+- **The spec.** A draft's `spec` holds:
+  - `name` (the display name), `key`, `description`, `color`, `f3_stages` and `contexts`;
+  - `likelihoods`: the new hypothesis's rows, starting from the cluster's;
+  - `open_mass_share` (0.5), and `loss` (null means `APP_INVESTMENT`'s block);
+  - `enabled_sources`: each source ACTIVE has disabled, with a row for every hypothesis;
+  - the cluster's `outcome_profile`.
+- **Validation.** Every save builds the candidate KB, ACTIVE plus the new hypothesis appended to
+  the order and its enabled sources switched on, and runs the KB's own rules (`kb.validate`).
+  - A draft that breaks one is a 422 listing the issues in `errors`, and nothing is saved.
+  - A draft that is valid but unsaved shows its issues in `GET` (a CANDIDATE lacks a key and a
+    colour).
+- **A save** needs `If-Match` with the draft's `version` (412 when stale). It is the next
+  `revision`, the status returns to DRAFT, and the editor is added to `editors`; it is audited.
+- **Not editable:** a draft that is IN_SHADOW, PROMOTED, REJECTED or SUPERSEDED (409).
+- **Rows.** An enabled source needs a row for every hypothesis, the new key included; a missing
+  or unknown hypothesis is an issue. When `likelihoods` (which starts with the cluster's
+  empirical rows, for every source it observed, disabled ones included) and `enabled_sources`
+  both give the new hypothesis's row for a source, the `enabled_sources` row wins: enabling a
+  source is where the engineer sets it deliberately. A draft with no `loss` copies `APP_INVESTMENT`'s; with no `APP_INVESTMENT` in ACTIVE,
+  that is an issue too.
+- **Keys.** A draft's key must not be a hypothesis in ACTIVE. Two open drafts may claim the same
+  key; promotion enforces uniqueness (§6), because the KB it builds is validated then.
+- **Stored specs are read leniently** (unknown fields kept, no length limit on the name), so a
+  later field or a long suggested name never breaks a read; an edit is validated strictly.
 
 ## 4. Backtest (`RUN_BACKTEST` job) → `BACKTESTED`
 
@@ -146,6 +186,51 @@ A replay cannot run probes that were never run. The report states this limitatio
 
 There is no automatic pass/fail. The FDE engineer judges, and the report is attached to the
 draft.
+
+**Implementation** (#118, `delphi.scout.backtest`):
+- `POST /typology-drafts/{id}/backtest` queues `RUN_BACKTEST` for the draft's current revision:
+  404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the issues while
+  ACTIVE + the draft breaks a KB rule. One live job per revision: asking again returns that job
+  (`created: false`, with its `status`) while it is queued, running or has written its report.
+  Once it FAILED, was cancelled or ended skipped (no report), asking again queues a new attempt
+  (job key `RUN_BACKTEST:{draft}:{revision}:{n}`), so a failed run never blocks its revision.
+- The replay covers the sessions decided (status DECIDED: a cancelled session has a
+  `decided_at` too, but no decision) in the last `scout.lookback_days` (30) and the cases
+  opened in them that stored their prior components (`p_model`, the anomaly percentile), the
+  newest `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` (5,000) of each, in one transaction with `SET LOCAL`
+  limits (after #263). Sessions are read in two branches, the unexplained ones and the rest, so
+  each is served by one of `0020_scout`'s partial indexes on `decided_at`; cases without a stored
+  prior are filtered out in SQL. Probe runs, evidence, payments, labels and queue dismissals are
+  loaded through the Guardian and Navigator facades in chunks of 1,000 ids (`= ANY(:ids)`), never
+  one query per item. One backtest replays at a time (advisory lock 57): while another holds it,
+  the job raises and is retried with the platform's backoff, rather than skipping. It gets
+  `DELPHI_SCOUT_BACKTEST_MAX_ATTEMPTS` (6) attempts, not the platform's 3, so the retries wait
+  about 15 minutes in all (30 s doubling), longer than a bounded replay takes. If they run out
+  the job ends FAILED, and asking again starts a new one. Each is replayed twice, under ACTIVE and under ACTIVE + the draft, with
+  the live Guardian's own steps (`observe`, `final_decision`): comparing the two isolates the
+  draft's effect. A session's observations are its completed probe runs. A payment case opens
+  the way the live case does (doc 09 §2): its session's prior and probe outcomes under the
+  Guardian profile, that posterior carried into the case profile, then its current evidence
+  records under the case profile (#300 review). An account review starts from its own prior and
+  evidence. An observation the
+  profile has no source or outcome for is skipped, and an item whose stored prior fits neither
+  profile is counted as `skipped`; any other error in a replay fails the job.
+- Labels are the bank's observed labels (`delphi.labels`) for the item's payment (or account),
+  chosen by doc 05 §8's precedence (INVESTIGATOR_DISPOSITION > OUTREACH_CONFIRMED >
+  CUSTOMER_COMPLAINT > REGISTRY_LISTING > NO_COMPLAINT_60D, the sensing config's
+  `label_precedence`), not by which became known last: an investigator's GENUINE outranks a later
+  registry listing. "Fraud" is any label but GENUINE. `attributed` counts queue items: the items in
+  the Scout's queue as it stands, by its own rules (§1: flagged sessions and disposed account
+  reviews at the threshold, less dismissals and promoted clusters). A payment case is never a
+  queue item, since its session is (#300 review). The report also gives the numbers of
+  sessions, cases and skipped items, the
+  revision and ACTIVE's version id, and the limitation above.
+- A job whose revision already has a report ends without replaying it again
+  (`already_backtested`, not `skipped`), so a second attempt (a retry after the report
+  committed, say) does no duplicate work, and asking again reuses that job (#300 review).
+- The job writes the report only if the draft is still at that revision (and DRAFT or
+  BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
+  (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
 
 ## 5. Shadow (`IN_SHADOW`)
 

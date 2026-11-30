@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.jobs import JobView
 from delphi.api.security import Permission, Principal, require
@@ -34,7 +34,7 @@ def train_sensing(
         queued = request_training(
             session,
             platform.clock,
-            idempotency_key=f"TRAIN_SENSING:api:{key}",
+            idempotency_key=job_key("TRAIN_SENSING", admin.user_id, key),
             created_by=admin.user_id,
         )
         record = get_job(session, queued.job_id)

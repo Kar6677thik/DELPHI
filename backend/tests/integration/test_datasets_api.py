@@ -29,6 +29,7 @@ from ._db import MIGRATIONS_DIR, engine_as, upgrade
 
 ADMIN = Principal(UUID(int=10), frozenset(Permission))
 VIEWER = Principal(UUID(int=11), frozenset({Permission.VIEW}))
+OTHER_ADMIN = Principal(UUID(int=12), frozenset(Permission))
 T0 = datetime(2026, 11, 8, 6, 0, tzinfo=UTC)
 BROWSER = {"X-Delphi-Csrf": "1", "Origin": "http://testserver"}
 URL = "/api/v1/admin/datasets"
@@ -81,7 +82,7 @@ def env(create_database: Callable[[], str]) -> Iterator[Env]:
         migration_head=migration_head(MIGRATIONS_DIR),
     )
     with platform.sessions.begin() as s:  # idempotency keys and jobs point at their user
-        for n, principal in enumerate((ADMIN, VIEWER)):
+        for n, principal in enumerate((ADMIN, VIEWER, OTHER_ADMIN)):
             s.execute(
                 users.insert().values(
                     id=principal.user_id,
@@ -115,6 +116,17 @@ def test_an_admin_queues_a_dataset_and_a_replay_returns_the_same_job(env: Env) -
     assert again.headers["Idempotent-Replayed"] == "true"
     [row] = env.jobs()
     assert row["params"] == {"profile": "demo"} and row["created_by"] == ADMIN.user_id
+
+
+def test_another_user_with_the_same_key_gets_their_own_request(env: Env) -> None:
+    """#321: job keys are per user, as request keys are. Another admin who sends the same key
+    is a new request, which finds the first generation running, not the first user's job."""
+    key = str(uuid4())
+    assert env.post({"profile": "demo"}, key).status_code == 202
+    env.client.app.dependency_overrides[current_principal] = lambda: OTHER_ADMIN  # type: ignore[attr-defined]
+    other = env.post({"profile": "demo"}, key)
+    assert other.status_code == 409 and other.json()["code"] == "JOB_ALREADY_RUNNING"
+    assert len(env.jobs()) == 1
 
 
 def test_a_seed_is_passed_on(env: Env) -> None:

@@ -681,7 +681,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -756,7 +756,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -816,7 +816,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1070,7 +1070,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1163,6 +1163,23 @@
                 }
               ],
               "title": "Protocol"
+            }
+          },
+          {
+            "name": "campaign_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Campaign Id"
             }
           },
           {
@@ -1308,7 +1325,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1378,7 +1395,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1584,6 +1601,110 @@
         }
       }
     },
+    "/api/v1/campaigns": {
+      "get": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Read Campaigns",
+        "operationId": "read_campaigns_api_v1_campaigns_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/campaigns/{campaign_id}": {
+      "get": {
+        "tags": [
+          "campaigns"
+        ],
+        "summary": "Read Campaign",
+        "operationId": "read_campaign_api_v1_campaigns__campaign_id__get",
+        "parameters": [
+          {
+            "name": "campaign_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Campaign Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CampaignDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chase/operations": {
       "post": {
         "tags": [
@@ -1596,7 +1717,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1709,7 +1830,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1789,7 +1910,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1859,7 +1980,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -1980,7 +2101,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -2040,7 +2161,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -2123,6 +2244,248 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ClusterPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts": {
+      "get": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Read Drafts",
+        "description": "The drafts of one status (CANDIDATE unless asked, the owner's decision on #255), most\nrecently edited first; keyset paging (docs/16 §1).",
+        "operationId": "read_drafts_api_v1_typology_drafts_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/DraftStatus",
+              "default": "CANDIDATE"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}": {
+      "get": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Read Draft",
+        "operationId": "read_draft_api_v1_typology_drafts__draft_id__get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Patch Draft",
+        "description": "docs/11 §3: a partial edit, validated as ACTIVE + the draft; the next revision, back to\nDRAFT. 412 on a stale If-Match; 422 with `errors` when it breaks KB rules (nothing saved);\n409 for a draft in shadow, promoted or rejected.",
+        "operationId": "patch_draft_api_v1_typology_drafts__draft_id__patch",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DraftPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/backtest": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Request Backtest",
+        "description": "docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16\n\"→ job\"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the\nissues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again\nreturns that job (``created: false``, with its ``status``) while it is queued, running or has\nwritten its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.",
+        "operationId": "request_backtest_api_v1_typology_drafts__draft_id__backtest_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BacktestRequested"
                 }
               }
             }
@@ -2312,7 +2675,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -2479,7 +2842,7 @@
           {
             "name": "Idempotency-Key",
             "in": "header",
-            "required": false,
+            "required": true,
             "schema": {
               "anyOf": [
                 {
@@ -2793,6 +3156,29 @@
         ],
         "title": "AuditVerifyView"
       },
+      "BacktestRequested": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          },
+          "status": {
+            "$ref": "#/components/schemas/JobStatus"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "created",
+          "status"
+        ],
+        "title": "BacktestRequested"
+      },
       "Baselines": {
         "properties": {
           "B1": {
@@ -2830,6 +3216,244 @@
           "biometric"
         ],
         "title": "BiometricAnswer"
+      },
+      "CampaignCaseView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type": {
+            "type": "string",
+            "title": "Type"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "leading_hypothesis": {
+            "type": "string",
+            "title": "Leading Hypothesis"
+          },
+          "opened_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Opened At"
+          },
+          "amount_at_stake_paise": {
+            "type": "integer",
+            "title": "Amount At Stake Paise"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type",
+          "status",
+          "leading_hypothesis",
+          "opened_at",
+          "amount_at_stake_paise"
+        ],
+        "title": "CampaignCaseView"
+      },
+      "CampaignDetail": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "leading_hypothesis": {
+            "type": "string",
+            "title": "Leading Hypothesis"
+          },
+          "case_count": {
+            "type": "integer",
+            "title": "Case Count"
+          },
+          "f3_stage_max": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "F3 Stage Max"
+          },
+          "expected_loss_paise": {
+            "type": "integer",
+            "title": "Expected Loss Paise"
+          },
+          "vulnerable_victims": {
+            "type": "integer",
+            "title": "Vulnerable Victims"
+          },
+          "rank_score": {
+            "type": "number",
+            "title": "Rank Score"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "cases": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignCaseView"
+            },
+            "type": "array",
+            "title": "Cases",
+            "description": "The oldest 200 cases at most, oldest first; GET /cases?campaign_id= pages all of them."
+          },
+          "shared_entities": {
+            "items": {
+              "$ref": "#/components/schemas/SharedEntity"
+            },
+            "type": "array",
+            "title": "Shared Entities",
+            "description": "Entities two or more of the cases share, most shared first (at most 20)."
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "leading_hypothesis",
+          "case_count",
+          "f3_stage_max",
+          "expected_loss_paise",
+          "vulnerable_victims",
+          "rank_score",
+          "merged_into",
+          "created_at",
+          "updated_at",
+          "cases",
+          "shared_entities"
+        ],
+        "title": "CampaignDetail"
+      },
+      "CampaignPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CampaignView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "CampaignPage"
+      },
+      "CampaignView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "leading_hypothesis": {
+            "type": "string",
+            "title": "Leading Hypothesis"
+          },
+          "case_count": {
+            "type": "integer",
+            "title": "Case Count"
+          },
+          "f3_stage_max": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "F3 Stage Max"
+          },
+          "expected_loss_paise": {
+            "type": "integer",
+            "title": "Expected Loss Paise"
+          },
+          "vulnerable_victims": {
+            "type": "integer",
+            "title": "Vulnerable Victims"
+          },
+          "rank_score": {
+            "type": "number",
+            "title": "Rank Score"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Merged Into"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "leading_hypothesis",
+          "case_count",
+          "f3_stage_max",
+          "expected_loss_paise",
+          "vulnerable_victims",
+          "rank_score",
+          "merged_into",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "CampaignView"
       },
       "CandidateView": {
         "properties": {
@@ -3040,6 +3664,18 @@
           "amount_at_stake_paise": {
             "type": "integer",
             "title": "Amount At Stake Paise"
+          },
+          "campaign_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Id"
           },
           "opened_at": {
             "type": "string",
@@ -3421,6 +4057,18 @@
           "amount_at_stake_paise": {
             "type": "integer",
             "title": "Amount At Stake Paise"
+          },
+          "campaign_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Campaign Id"
           },
           "opened_at": {
             "type": "string",
@@ -4048,6 +4696,350 @@
         ],
         "title": "DispositionRequest",
         "description": "docs/16: `{decision, typology?, confidence (1–5), note?, override_rationale?}`."
+      },
+      "DraftIssue": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "code": {
+            "type": "string",
+            "title": "Code"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "code",
+          "message"
+        ],
+        "title": "DraftIssue"
+      },
+      "DraftPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DraftView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "DraftPage"
+      },
+      "DraftPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "color": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^#[0-9A-Fa-f]{6}$"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Color"
+          },
+          "f3_stages": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "INITIAL_ACCESS",
+                    "POSITIONING",
+                    "EXECUTION",
+                    "MONETIZATION"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "F3 Stages"
+          },
+          "contexts": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "OUTBOUND_PAYMENT",
+                    "ACCOUNT_REVIEW"
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contexts"
+          },
+          "likelihoods": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$": {
+                    "$ref": "#/components/schemas/LikelihoodRow"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Likelihoods"
+          },
+          "open_mass_share": {
+            "anyOf": [
+              {
+                "type": "number",
+                "maximum": 1.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Open Mass Share"
+          },
+          "loss": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$": {
+                    "patternProperties": {
+                      "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$": {
+                        "$ref": "#/components/schemas/LossCell"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Loss"
+          },
+          "enabled_sources": {
+            "anyOf": [
+              {
+                "patternProperties": {
+                  "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$": {
+                    "patternProperties": {
+                      "^[A-Z][A-Z0-9]*(_[A-Z0-9]+)*$": {
+                        "$ref": "#/components/schemas/LikelihoodRow"
+                      }
+                    },
+                    "type": "object"
+                  }
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Enabled Sources"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "DraftPatch",
+        "description": "A partial update: the fields given replace the spec's (docs/16: partial update)."
+      },
+      "DraftStatus": {
+        "type": "string",
+        "enum": [
+          "CANDIDATE",
+          "DRAFT",
+          "BACKTESTED",
+          "IN_SHADOW",
+          "PROMOTED",
+          "REJECTED",
+          "SUPERSEDED"
+        ],
+        "title": "DraftStatus"
+      },
+      "DraftView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "cluster_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cluster Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "spec": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Spec"
+          },
+          "editors": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Editors"
+          },
+          "last_edited_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Edited By"
+          },
+          "backtest_report": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backtest Report"
+          },
+          "backtested_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Backtested Revision"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "issues": {
+            "items": {
+              "$ref": "#/components/schemas/DraftIssue"
+            },
+            "type": "array",
+            "title": "Issues"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "cluster_id",
+          "status",
+          "revision",
+          "spec",
+          "editors",
+          "last_edited_by",
+          "backtest_report",
+          "backtested_revision",
+          "created_at",
+          "updated_at",
+          "version",
+          "issues"
+        ],
+        "title": "DraftView"
       },
       "EvidenceRecordView": {
         "properties": {
@@ -4774,6 +5766,25 @@
         ],
         "title": "HealthView"
       },
+      "Ineligible": {
+        "type": "string",
+        "enum": [
+          "ALREADY_OBSERVED",
+          "DISABLED",
+          "WRONG_CONTEXT",
+          "WRONG_CHANNEL",
+          "ACTIVE_PROBE_IN_PASSIVE_PHASE",
+          "PASSIVE_PROBE_IN_ACTIVE_PHASE",
+          "NO_CONSENT",
+          "NO_LANGUAGE_VARIANT",
+          "FAIRNESS_CAP",
+          "EXCLUSIVE_GROUP",
+          "ACTIVE_BUDGET",
+          "MEDIUM_BUDGET"
+        ],
+        "title": "Ineligible",
+        "description": "Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables."
+      },
       "JobPage": {
         "properties": {
           "items": {
@@ -4836,6 +5847,7 @@
           "SESSION_TIMEOUT_SWEEP",
           "SCOUT_AUTO_TRIGGER",
           "LABEL_DELIVERY",
+          "CAMPAIGN_RECOMPUTE",
           "ACCOUNT_REVIEW_SWEEP",
           "PROBE_YIELD_DAILY",
           "RETENTION_SWEEP",
@@ -5312,6 +6324,29 @@
         ],
         "title": "LienView"
       },
+      "LikelihoodRow": {
+        "properties": {
+          "probs": {
+            "items": {
+              "type": "number"
+            },
+            "type": "array",
+            "title": "Probs"
+          },
+          "ess": {
+            "type": "number",
+            "title": "Ess"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "probs",
+          "ess"
+        ],
+        "title": "LikelihoodRow",
+        "description": "One Dirichlet row: P(outcome | hypothesis) as probabilities plus an ESS (docs/06 §2)."
+      },
       "LoginRequest": {
         "properties": {
           "username": {
@@ -5333,6 +6368,33 @@
           "password"
         ],
         "title": "LoginRequest"
+      },
+      "LossCell": {
+        "properties": {
+          "base_inr": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Base Inr"
+          },
+          "rate": {
+            "type": "number",
+            "minimum": 0.0,
+            "title": "Rate"
+          },
+          "vulnerability_scaled": {
+            "type": "boolean",
+            "title": "Vulnerability Scaled"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "base_inr",
+          "rate",
+          "vulnerability_scaled"
+        ],
+        "title": "LossCell",
+        "description": "Loss(d, h) = (base_inr * 100 + rate * A) * m  (docs/06 §4).\n\nYAML form: ``[base_inr, rate, vulnerability_scaled]``."
       },
       "MeView": {
         "properties": {
@@ -5952,6 +7014,84 @@
         ],
         "title": "PriorView"
       },
+      "ProbeCandidateView": {
+        "properties": {
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "eligible": {
+            "type": "boolean",
+            "title": "Eligible"
+          },
+          "ineligible_reason": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Ineligible"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "cost_paise": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost Paise"
+          },
+          "voi_myopic_paise": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Voi Myopic Paise"
+          },
+          "net_value_paise": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Net Value Paise"
+          },
+          "settle_pct": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Settle Pct"
+          },
+          "selected": {
+            "type": "boolean",
+            "title": "Selected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_key",
+          "eligible",
+          "selected"
+        ],
+        "title": "ProbeCandidateView",
+        "description": "One row of a planning step's candidates table (docs/08 §6), as the Guardian stores it in\n`probe_runs.candidates` (`guardian.service._candidates`). Money is integer paise."
+      },
       "ProbeResponseRequest": {
         "properties": {
           "probe_run_id": {
@@ -6296,8 +7436,7 @@
           },
           "candidates": {
             "items": {
-              "additionalProperties": true,
-              "type": "object"
+              "$ref": "#/components/schemas/ProbeCandidateView"
             },
             "type": "array",
             "title": "Candidates"
@@ -6620,6 +7759,29 @@
           "CANCELLED_BY_CUSTOMER"
         ],
         "title": "SessionStatus"
+      },
+      "SharedEntity": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "case_count": {
+            "type": "integer",
+            "title": "Case Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "value",
+          "case_count"
+        ],
+        "title": "SharedEntity"
       },
       "StartChase": {
         "properties": {
