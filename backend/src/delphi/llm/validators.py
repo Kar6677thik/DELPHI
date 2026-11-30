@@ -68,8 +68,19 @@ _CALENDAR_DATE = re.compile(
 _CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
 
 
+# For the phone check, an ISO date (with an optional time) or a clock time standing alone, as
+# ``_CALENDAR_DATE`` is: not inside a longer run of digit groups, such as "2026-11-29-12" or
+# "98765-2026-11-29", whose digits may be a phone number (#307 review). ``_DATE_TIME`` stays as
+# it is for the number checks.
+_ISO_DATE_ALONE = re.compile(
+    r"(?<![+\d./-])\d{4}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?![\d:]|[./-]\d)"
+)
+_CLOCK_ALONE = re.compile(r"(?<![+\d./:-])\d{1,2}:\d{2}(?::\d{2})?(?![\d:]|[./-]\d)")
+
+
 def _without_dates(text: str) -> str:
-    for pattern in (_DATE_TIME, _CALENDAR_DATE, _CLOCK_AM_PM):
+    for pattern in (_ISO_DATE_ALONE, _CLOCK_ALONE, _CALENDAR_DATE, _CLOCK_AM_PM):
         text = pattern.sub(" ", text)
     return text
 

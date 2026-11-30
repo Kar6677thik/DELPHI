@@ -114,7 +114,10 @@ Option keys MUST equal the source probe's keys exactly.
 6. **Question variants**: option keys match exactly; the text has no URLs and no phone numbers;
    length ≤ 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
    or more letters); a phone number is ten or more digits, in any script, grouped by spaces, dots,
-   dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass. Variants are *never* auto-approved.
+   dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass, when a
+   date or time stands on its own: one inside a longer run of digit groups (`2026-11-29-12`,
+   `98765-2026-11-29`) is read as part of that run, so its digits count toward a phone number.
+   Variants are *never* auto-approved.
 
 Validation results are stored in `llm_calls.validation`.
 
