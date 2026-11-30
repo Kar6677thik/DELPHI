@@ -7,11 +7,13 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import UUID
 
 import pytest
 from sqlalchemy import Connection, func, select
 
+from delphi.chase import ledger
 from delphi.chase.ledger import CASH_OUT_CHANNEL, STEP_ENTRIES, load_trace_inputs, visible_until
 from delphi.chase.tracer import LedgerMove, SourcePayment, TraceResult, conservation_gap, trace
 from delphi.kb.model import KnowledgeBase
@@ -269,6 +271,43 @@ def test_a_high_volume_account_is_read_only_while_it_holds_taint(
     # five payments after it. Without the pruning, all 207.
     assert len(read) == 69
     assert read[-1].at_us > read[cycles // 2].at_us  # read again once the taint came back
+    assert trace(
+        sources, moves, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL
+    ) == trace(sources, full, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL)
+
+
+def test_the_read_jumps_to_a_later_arrival(
+    env: Env,  # noqa: F811 - the imported fixture
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#266: while no account holds taint, the loader goes straight to the next arrival instead
+    of stepping through a busy account's history before the taint reaches it."""
+    victim = _account(env, "DLPH", 10_000, customer=True)
+    small, merchant = _account(env, "DLPH", 0), _account(env, "DLPH", 100_000)
+    shoppers, sink = _account(env, "DLPH", 1_000_000), _account(env, "XBK1", 0)
+    early = _pay(env, victim, small, 100, minutes=1_000)  # below the floor: pruned at once
+    history = 120
+    for i in range(history):  # the merchant's trade before the second fraud
+        _pay(env, shoppers, merchant, 1_000, minutes=990 - i)
+    later = _pay(env, victim, merchant, 2_000, minutes=500)
+    for i in range(3):
+        _pay(env, merchant, sink, 5_000, minutes=490 - i)
+    steps: list[datetime] = []
+    step_end = ledger._step_end
+
+    def counted(*args: Any) -> datetime:
+        steps.append(args[2])
+        return step_end(*args)
+
+    monkeypatch.setattr(ledger, "_step_end", counted)
+    min_trace = 500 * 100
+    with env.owner.connect() as conn:
+        sources, moves = load_trace_inputs(
+            conn, [early, later], until=T0, min_trace_paise=min_trace, step=10
+        )
+        full = _full_scan_moves(conn, sources, T0)
+    assert len(steps) <= 3  # not one per 10 entries of the merchant's history
+    assert len([m for m in moves if m.account_id == str(merchant)]) == 4
     assert trace(
         sources, moves, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL
     ) == trace(sources, full, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL)

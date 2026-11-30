@@ -217,6 +217,9 @@ def load_trace_inputs(
         _earliest(followed, pending)
         if not followed:
             break
+        # With nothing holding taint, jump to the next arrival rather than step through the
+        # pending accounts' history before it (a no-op while any account holds taint).
+        start = min(followed.values())
         end = _step_end(conn, set(followed), start, until, step)
         frontier = {a: at for a, at in followed.items() if at < end}
         pending = {(a, at) for a, at in pending if at >= end}

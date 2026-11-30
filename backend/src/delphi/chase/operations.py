@@ -86,8 +86,9 @@ class TracedOnly:
 
 
 # A backstop: the trace loader reads only while the taint lasts (#266), but an account that holds
-# taint for its whole history is still read in full. The request's transaction is limited the way
-# the recurring jobs are (#263), so a slow or huge trace fails the request, not the database.
+# taint for its whole history is still read in full. The request's statements are limited the way
+# the recurring jobs' are (#263): `statement_timeout` applies to each statement, not to the whole
+# trace, so one slow statement fails the request instead of loading the database.
 TRACE_STATEMENT_TIMEOUT = "30s"
 TRACE_WORK_MEM = "16MB"
 
