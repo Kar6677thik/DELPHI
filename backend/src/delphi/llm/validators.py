@@ -47,10 +47,12 @@ _DATE_TIME = re.compile(
 # A number as written: optional ₹, Indian or Western grouping, optional decimals, optional %.
 _NUMBER = re.compile(r"(₹\s?)?(?<![\w.])(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(\s?%)?")
 # A link (#322): any ``scheme://``, ``www.``, or any ``host.tld`` (``bit.ly/x``, ``a.b.co.in``).
-# The top-level domain is two or more ASCII letters, so "5.30 pm", "Rs.500", "e.g." and "a.m."
-# are not links.
+# Host labels may be in any script: ``\w`` plus the Indic blocks (U+0900-U+0DFF), whose vowel
+# signs ``\w`` leaves out ("उदाहरण.com"). The top-level domain is two or more ASCII letters, so
+# "5.30 pm", "Rs.500", "e.g." and "a.m." are not links.
+_HOST_LABEL = r"[\wऀ-෿-]+"
 _URL = re.compile(
-    r"\b[a-z][a-z0-9+.-]*://|\bwww\.|\b[a-z0-9-]+(?:\.[a-z0-9-]+)*\.[a-z]{2,}\b",
+    rf"\b[a-z][a-z0-9+.-]*://|\bwww\.|\b{_HOST_LABEL}(?:\.{_HOST_LABEL})*\.[a-z]{{2,}}\b",
     re.IGNORECASE,
 )
 # A phone number (#322): ten or more digits, in any script, in groups split by spaces, dots,

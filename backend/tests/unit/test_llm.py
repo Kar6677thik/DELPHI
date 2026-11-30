@@ -216,6 +216,8 @@ _SOURCE = {"record_id": "q1", "options": [{"key": "FAMILY"}, {"key": "SHOPPING"}
         "Visit www.example.org",
         "Write to help.desk.co.in today",
         "Mail support@bank.example",
+        "See उदाहरण.com now",
+        "ఉదాహరణ.com",
     ],
 )
 def test_question_variants_reject_any_link(text: str) -> None:
@@ -255,6 +257,7 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "Was the payment on 2026-11-29 at 10:30 for your family?",
         "Was the payment on 29.11.2026 10:30 for your family?",
         "Was the payment on 29.11.2026 (5.30 pm)?",
+        "क्या भुगतान 5.30 बजे हुआ था, e.g. Rs.500?",
         "Was the payment on 29-11-2026 at 5:30 PM?",
         "Was the payment on 2026-11-29 10:30 for your family?",
         "Was the payment on 29/11/2026 10:30:15 for your family?",
