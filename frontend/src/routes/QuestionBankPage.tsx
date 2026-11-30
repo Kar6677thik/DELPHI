@@ -8,7 +8,7 @@ import {
   useReviewVariant,
   useVariants,
 } from '../api/questionBank';
-import type { QuestionVariantView } from '../api/types';
+import type { QuestionVariantView, ReviewRequest } from '../api/types';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { keyText } from '../lib/format';
@@ -153,7 +153,30 @@ function Draft() {
 
 function Queue() {
   const pending = useVariants('PENDING_REVIEW');
-  const items = pending.data?.pages.flatMap((p) => p.items) ?? [];
+  const refresh = useRefreshQuestionBank();
+  // Cards whose review was refused (e.g. a 409: someone else reviewed it), kept with their
+  // message until the reviewer asks for a refresh. Any other refresh (another card's review, a
+  // `job.updated`) would otherwise drop them from the list, message and all (#308 review).
+  const [refused, setRefused] = useState<ReadonlyMap<string, QuestionVariantView>>(new Map());
+  const listed = pending.data?.pages.flatMap((p) => p.items) ?? [];
+  const ids = new Set(listed.map((v) => v.id));
+  const items = [...listed, ...[...refused.values()].filter((v) => !ids.has(v.id))].sort(
+    (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
+  );
+  const keep = (variant: QuestionVariantView) => {
+    setRefused((m) => new Map(m).set(variant.id, variant));
+  };
+  const release = (id: string) => {
+    setRefused((m) => {
+      const next = new Map(m);
+      next.delete(id);
+      return next;
+    });
+  };
+  const refreshAll = () => {
+    setRefused(new Map());
+    refresh();
+  };
   return (
     <div className="mt-6">
       <h2 className="text-[20px] text-muted">Waiting for review</h2>
@@ -169,7 +192,7 @@ function Queue() {
       <ul className="mt-3 space-y-4">
         {items.map((v) => (
           <li key={v.id}>
-            <VariantCard variant={v} />
+            <VariantCard variant={v} onRefused={keep} onReviewed={release} onRefresh={refreshAll} />
           </li>
         ))}
       </ul>
@@ -201,9 +224,33 @@ function OptionList({ options }: { options: QuestionVariantView['options'] }) {
   );
 }
 
-function VariantCard({ variant }: { variant: QuestionVariantView }) {
+function VariantCard({
+  variant,
+  onRefused,
+  onReviewed,
+  onRefresh,
+}: {
+  variant: QuestionVariantView;
+  /** The review was refused: the queue keeps this card, and its message, until a refresh. */
+  onRefused: (variant: QuestionVariantView) => void;
+  onReviewed: (id: string) => void;
+  /** "Refresh the queue": lets the kept cards go and reloads the lists. */
+  onRefresh: () => void;
+}) {
   const review = useReviewVariant();
-  const refresh = useRefreshQuestionBank();
+  const decide = (body: Omit<ReviewRequest, 'id'>) => {
+    review.mutate(
+      { id: variant.id, ...body },
+      {
+        onError: () => {
+          onRefused(variant);
+        },
+        onSuccess: () => {
+          onReviewed(variant.id);
+        },
+      },
+    );
+  };
   const [editing, setEditing] = useState(false);
   const [text, setText] = useState(variant.text);
   const titleId = `variant-${variant.id}`;
@@ -268,8 +315,7 @@ function VariantCard({ variant }: { variant: QuestionVariantView }) {
             className={PRIMARY}
             disabled={review.isPending || text.trim() === ''}
             onClick={() => {
-              review.mutate({
-                id: variant.id,
+              decide({
                 decision: 'APPROVE',
                 edited_text: editing && text !== variant.text ? text : null,
               });
@@ -294,7 +340,7 @@ function VariantCard({ variant }: { variant: QuestionVariantView }) {
             className={SECONDARY}
             disabled={review.isPending}
             onClick={() => {
-              review.mutate({ id: variant.id, decision: 'REJECT', edited_text: null });
+              decide({ decision: 'REJECT', edited_text: null });
             }}
           >
             Reject
@@ -303,9 +349,9 @@ function VariantCard({ variant }: { variant: QuestionVariantView }) {
       </RoleGate>
       {review.isError && (
         <div className="mt-3">
-          {/* The lists are not refreshed on a refusal, so this stays until the reviewer does. */}
+          {/* The queue keeps a refused card, so this stays until the reviewer refreshes. */}
           <ProblemAlert error={review.error} title="Could not record the review" />
-          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={refresh}>
+          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={onRefresh}>
             Refresh the queue
           </button>
         </div>
@@ -318,23 +364,43 @@ function Batch() {
   // What the batch would take, counted by the server (`included=false`), not page 1 filtered here.
   const approved = useVariants('APPROVED', false);
   const batch = useApproveBatch();
-  const waiting = approved.data?.pages.flatMap((p) => p.items) ?? [];
+  // A count only from a list the server gave: not "0" while loading or after a failed read.
+  const waiting = approved.data?.pages.flatMap((p) => p.items);
   const more = approved.hasNextPage;
   return (
     <div className="mt-8 rounded-md bg-surface p-6">
       <h2 className="text-[16px] text-ink">Approve batch</h2>
       <p className="mt-1 text-[12px] text-muted">
-        {more
-          ? `More than ${String(waiting.length)} approved variants are waiting for a KB version.`
-          : waiting.length === 1
-            ? '1 approved variant is waiting for a KB version.'
-            : `${String(waiting.length)} approved variants are waiting for a KB version.`}{' '}
+        {waiting === undefined
+          ? approved.isError
+            ? 'The approved variants could not be counted.'
+            : 'Counting the approved variants…'
+          : more
+            ? `More than ${String(waiting.length)} approved variants are waiting for a KB version.`
+            : waiting.length === 1
+              ? '1 approved variant is waiting for a KB version.'
+              : `${String(waiting.length)} approved variants are waiting for a KB version.`}{' '}
         The batch becomes a candidate version, to be promoted on the KB page.
       </p>
+      {approved.isError && (
+        <div className="mt-3">
+          <ProblemAlert error={approved.error} title="Could not load the approved variants" />
+          <button
+            type="button"
+            className={`mt-2 ${SECONDARY}`}
+            disabled={approved.isFetching}
+            onClick={() => {
+              void approved.refetch();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      )}
       <button
         type="button"
         className={`mt-3 ${PRIMARY}`}
-        disabled={batch.isPending || waiting.length === 0}
+        disabled={batch.isPending || waiting === undefined || waiting.length === 0}
         onClick={() => {
           batch.mutate(undefined);
         }}

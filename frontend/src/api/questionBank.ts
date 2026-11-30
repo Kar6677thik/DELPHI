@@ -43,8 +43,9 @@ async function post<T>(path: string, body: unknown, idempotent: boolean): Promis
   return (await response.json()) as T;
 }
 
-/** Refreshes the lists after the action. ``refreshOnError: false`` leaves them as they were, so
- * a refused review's message stays on its card until the reviewer refreshes. */
+/** Refreshes the lists after the action. ``refreshOnError: false`` leaves them as they were on a
+ * refusal; the page also keeps a refused card (and its message) through any other refresh, until
+ * the reviewer asks for one (#308 review). */
 function useBankMutation<I, O>(run: (input: I) => Promise<O>, refreshOnError = true) {
   const client = useQueryClient();
   const refresh = () => {

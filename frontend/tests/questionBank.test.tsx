@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 
@@ -178,6 +178,74 @@ describe('the question bank review', () => {
     // The refusal doesn't refresh the queue, so the card and its message stay until asked.
     expect(within(te).getByRole('button', { name: 'Refresh the queue' })).toBeVisible();
     expect(within(te).getByRole('button', { name: 'Edit' })).toBeEnabled();
+  });
+
+  it("keeps a refused card and its message through another card's review, until a refresh", async () => {
+    serve([]);
+    // Someone else approved the Telugu draft: the server lists only the Hindi one now, and none
+    // once that is reviewed here.
+    let listed = [TE, HI];
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        return HttpResponse.json({ items: status === 'APPROVED' ? [] : listed, next_cursor: null });
+      }),
+      http.post('/api/v1/question-bank/variants/:id/review', ({ params, request }) => {
+        if (params.id === TE.id) {
+          listed = [HI];
+          return problem(
+            409,
+            'Conflict',
+            'INVALID_STATE_TRANSITION',
+            'The variant is already APPROVED.',
+            request.url,
+          );
+        }
+        listed = [];
+        return HttpResponse.json({ ...HI, status: 'APPROVED' });
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    const te = await screen.findByRole('article', { name: /Telugu/ });
+    await user.click(within(te).getByRole('button', { name: 'Approve' }));
+    expect(await within(te).findByRole('alert')).toHaveTextContent('already APPROVED');
+    const hi = screen.getByRole('article', { name: /Hindi/ });
+    await user.click(within(hi).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: /Hindi/ })).toBeNull();
+    });
+    // The refresh after the Hindi review left the refused Telugu card, and its message, in place.
+    const kept = screen.getByRole('article', { name: /Telugu/ });
+    expect(within(kept).getByRole('alert')).toHaveTextContent('already APPROVED');
+    await user.click(within(kept).getByRole('button', { name: 'Refresh the queue' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('article', { name: /Telugu/ })).toBeNull();
+    });
+    expect(await screen.findByText('No draft is waiting for review.')).toBeVisible();
+  });
+
+  it('says when the approved variants cannot be counted, and offers to try again', async () => {
+    serve([]);
+    let fail = true;
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        if (status === 'APPROVED' && fail)
+          return problem(400, 'Bad Request', 'VALIDATION_FAILED', 'Bad list.', request.url);
+        return HttpResponse.json({
+          items: status === 'APPROVED' ? [variant({ status: 'APPROVED' })] : [],
+          next_cursor: null,
+        });
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    expect(await screen.findByText(/could not be counted/)).toBeVisible();
+    expect(screen.getByText('Bad list.')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeDisabled();
+    fail = false;
+    await user.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByText(/1 approved variant is waiting/)).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeEnabled();
   });
 
   it('pages the review queue with the cursor', async () => {
