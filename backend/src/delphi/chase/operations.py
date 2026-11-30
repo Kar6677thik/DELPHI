@@ -87,8 +87,10 @@ class TracedOnly:
         ]
 
 
-# Until the trace loader is bounded (#266), the request's transaction is limited the way the
-# recurring jobs are (#263): a slow or huge trace fails the request instead of the database.
+# A backstop: the trace loader reads only while the taint lasts (#266), but an account that holds
+# taint for its whole history is still read in full. The request's statements are limited the way
+# the recurring jobs' are (#263): `statement_timeout` applies to each statement, not to the whole
+# trace, so one slow statement fails the request instead of loading the database.
 TRACE_STATEMENT_TIMEOUT = "30s"
 TRACE_WORK_MEM = "16MB"
 
@@ -189,7 +191,10 @@ def create_operation(
     ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
     sources, moves = load_trace_inputs(
-        session.connection(), ids, until=visible_until(now, visibility_lag(session, kb))
+        session.connection(),
+        ids,
+        until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     if not sources:
         raise DelphiError(
@@ -320,6 +325,7 @@ def approve_liens(
         session.connection(),
         list(op.source_payment_ids),
         until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     traced = trace(
         sources,
@@ -354,12 +360,16 @@ def approve_liens(
         balances[row.account_id] = balances.get(row.account_id, 0) - amount
         refs = _path(traced.flows, account) or [str(p) for p in op.source_payment_ids]
         internal = banks[row.account_id] == bank.HOME_BANK
-        p_mule = f"{row.p_mule:.2f}" if row.p_mule is not None else "not scored"
+        p_mule = (
+            f"The mule score is {row.p_mule:.2f}."
+            if row.p_mule is not None
+            else "The account has no mule score yet (not scored)."
+        )
         reasons = (
             f"Traced ₹{taint_now / PAISE_PER_INR:,.2f} of reported fraud "
             f"{op.complaint_id or 'payments ' + ', '.join(map(str, op.source_payment_ids))} "
             f"reached this account via {row.hop} hop(s) ({' → '.join(reversed(refs))}). "
-            f"The mule score is {p_mule}. A lien is placed on the traced amount only, per "
+            f"{p_mule} A lien is placed on the traced amount only, per "
             f"DELPHI chase operation {operation_id}."
         )
         if internal:

@@ -27,6 +27,7 @@ from sqlalchemy import Engine, text
 from delphi.api.app import create_app
 from delphi.api.contract import OPENAPI_FILE, openapi_document
 from delphi.chase.api import placed_lien_totals
+from delphi.chase.candidates import Scored, StoredMuleScores
 from delphi.chase.jobs import register_chase_jobs
 from delphi.guardian.api import (
     LiveGuardian,
@@ -206,8 +207,10 @@ def _api(settings: Settings) -> int:
     metrics = metrics_server(settings.metrics_port)
     threading.Thread(target=metrics.serve_forever, name="metrics", daemon=True).start()
     try:
+        app = create_app(platform, event_hub=hub, guardian_runner=live)
+        app.state.chase_candidates = chase_candidates_for()
         uvicorn.run(
-            create_app(platform, event_hub=hub, guardian_runner=live),
+            app,
             host=settings.http_host,
             port=settings.http_port,
             log_config=None,  # logging is configured by configure_logging (docs/20 §1)
@@ -219,6 +222,15 @@ def _api(settings: Settings) -> int:
         free_pool()
         platform.close()
     return 0
+
+
+def chase_candidates_for() -> Scored:
+    """The api's chase candidates (docs/10 §4, #112): scored with the mule scores the sweep
+    stored, read on the operation's own connection. Time runs REAL, as for the Guardian
+    (`DELPHI_TIME_MODE` is not a setting yet)."""
+    return Scored(
+        StoredMuleScores(), p_mule_fallback=load_sensing_config().features.mule_score_fallback
+    )
 
 
 def _active_kb(platform: Platform) -> KnowledgeBase:
@@ -342,6 +354,7 @@ def worker_registry(
         clock=platform.clock,
         max_items=settings.scout_max_items,
         failure_backoff=timedelta(minutes=settings.scout_failure_backoff_min),
+        backtest_max_items=settings.scout_backtest_max_items,
     )
     if settings.simulation_enabled and settings.sim_database_url is None:
         # The api accepts simulated calls on this flag; a worker without the simulator's pool
