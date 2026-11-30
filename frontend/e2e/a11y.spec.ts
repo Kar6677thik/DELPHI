@@ -10,12 +10,14 @@ import { ADMIN, ADMIN_PASSWORD, signIn } from './session';
 const SOME_ID = '00000000-0000-7000-8000-000000000001';
 // WCAG 2.2 AA (NFR-14, docs/18 §5): axe's 2.0, 2.1 and 2.2 A and AA rules.
 const TAGS = ['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'];
-// Every screen, the Theatre (outside the shell) and the not-found page.
+// Every screen, the Theatre (outside the shell) and the not-found page. The Theatre opens on
+// a step, which skips its 3-second intro: the scan then always sees the stage and its
+// controls, not whichever of the two the timing gives (#324).
 const ROUTES = [
   '/login',
   '/',
   ...SCREENS.map((s) => s.path.replace(':id', SOME_ID)),
-  '/theatre',
+  '/theatre?step=1',
   '/no-such-page',
 ];
 
