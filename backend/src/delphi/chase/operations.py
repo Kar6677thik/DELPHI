@@ -85,8 +85,10 @@ class TracedOnly:
         ]
 
 
-# Until the trace loader is bounded (#266), the request's transaction is limited the way the
-# recurring jobs are (#263): a slow or huge trace fails the request instead of the database.
+# A backstop: the trace loader reads only while the taint lasts (#266), but an account that holds
+# taint for its whole history is still read in full. The request's statements are limited the way
+# the recurring jobs' are (#263): `statement_timeout` applies to each statement, not to the whole
+# trace, so one slow statement fails the request instead of loading the database.
 TRACE_STATEMENT_TIMEOUT = "30s"
 TRACE_WORK_MEM = "16MB"
 
@@ -187,7 +189,10 @@ def create_operation(
     ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
     sources, moves = load_trace_inputs(
-        session.connection(), ids, until=visible_until(now, visibility_lag(session, kb))
+        session.connection(),
+        ids,
+        until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     if not sources:
         raise DelphiError(
@@ -318,6 +323,7 @@ def approve_liens(
         session.connection(),
         list(op.source_payment_ids),
         until=visible_until(now, visibility_lag(session, kb)),
+        min_trace_paise=round(kb.config.chase.min_trace_inr * PAISE_PER_INR),
     )
     traced = trace(
         sources,
