@@ -57,6 +57,9 @@ _URL = re.compile(
 # dashes or brackets (``+91 (98765) 43210``, ``98765.43210``). Commas never split one, so an
 # amount written with digit grouping (``4,80,000``) is not a phone number.
 _PHONE = re.compile(r"\+?\(?\d(?:[\s.()-]{0,3}\d){9,}")
+# Dates as people write them (29.11.2026, 29/11/26): with clock times, removed before the phone
+# check, so "29.11.2026 10:30" is not read as one long number.
+_CALENDAR_DATE = re.compile(r"\b\d{1,2}[./-]\d{1,2}[./-]\d{2,4}\b")
 
 
 @dataclass(frozen=True, slots=True)
@@ -164,7 +167,7 @@ def _check_variants(
         for text in [v.text, *(o.text for o in v.options)]:
             if _URL.search(text):
                 failures.append(f"{v.language}: contains a link")
-            if _PHONE.search(text):
+            if _PHONE.search(_CALENDAR_DATE.sub(" ", _DATE_TIME.sub(" ", text))):
                 failures.append(f"{v.language}: contains a phone number")
 
 
