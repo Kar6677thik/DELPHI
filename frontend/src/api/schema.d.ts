@@ -551,6 +551,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/campaigns": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Campaigns */
+        get: operations["read_campaigns_api_v1_campaigns_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/campaigns/{campaign_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Campaign */
+        get: operations["read_campaign_api_v1_campaigns__campaign_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chase/operations": {
         parameters: {
             query?: never;
@@ -723,6 +757,74 @@ export interface paths {
         get: operations["read_clusters_api_v1_scout_clusters_get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Drafts
+         * @description The drafts of one status (CANDIDATE unless asked, the owner's decision on #255), most
+         *     recently edited first; keyset paging (docs/16 §1).
+         */
+        get: operations["read_drafts_api_v1_typology_drafts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Draft */
+        get: operations["read_draft_api_v1_typology_drafts__draft_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Patch Draft
+         * @description docs/11 §3: a partial edit, validated as ACTIVE + the draft; the next revision, back to
+         *     DRAFT. 412 on a stale If-Match; 422 with `errors` when it breaks KB rules (nothing saved);
+         *     409 for a draft in shadow, promoted or rejected.
+         */
+        patch: operations["patch_draft_api_v1_typology_drafts__draft_id__patch"];
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/backtest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Backtest
+         * @description docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16
+         *     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
+         *     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
+         *     returns that job (``created: false``, with its ``status``) while it is queued, running or has
+         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.
+         */
+        post: operations["request_backtest_api_v1_typology_drafts__draft_id__backtest_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -941,6 +1043,17 @@ export interface components {
             /** First Bad Id */
             first_bad_id?: number | null;
         };
+        /** BacktestRequested */
+        BacktestRequested: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Created */
+            created: boolean;
+            status: components["schemas"]["JobStatus"];
+        };
         /**
          * Baselines
          * @description What B1 and B2 (docs/22 §2) would have done with this payment (docs/08 §6). B2's
@@ -959,6 +1072,108 @@ export interface components {
              * @enum {string}
              */
             biometric: "MATCH" | "NO_MATCH" | "CANCEL";
+        };
+        /** CampaignCaseView */
+        CampaignCaseView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Type */
+            type: string;
+            /** Status */
+            status: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /**
+             * Opened At
+             * Format: date-time
+             */
+            opened_at: string;
+            /** Amount At Stake Paise */
+            amount_at_stake_paise: number;
+        };
+        /** CampaignDetail */
+        CampaignDetail: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /** Case Count */
+            case_count: number;
+            /** F3 Stage Max */
+            f3_stage_max: string | null;
+            /** Expected Loss Paise */
+            expected_loss_paise: number;
+            /** Vulnerable Victims */
+            vulnerable_victims: number;
+            /** Rank Score */
+            rank_score: number;
+            /** Merged Into */
+            merged_into: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /**
+             * Cases
+             * @description The oldest 200 cases at most, oldest first; GET /cases?campaign_id= pages all of them.
+             */
+            cases: components["schemas"]["CampaignCaseView"][];
+            /**
+             * Shared Entities
+             * @description Entities two or more of the cases share, most shared first (at most 20).
+             */
+            shared_entities: components["schemas"]["SharedEntity"][];
+        };
+        /** CampaignPage */
+        CampaignPage: {
+            /** Items */
+            items: components["schemas"]["CampaignView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** CampaignView */
+        CampaignView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Leading Hypothesis */
+            leading_hypothesis: string;
+            /** Case Count */
+            case_count: number;
+            /** F3 Stage Max */
+            f3_stage_max: string | null;
+            /** Expected Loss Paise */
+            expected_loss_paise: number;
+            /** Vulnerable Victims */
+            vulnerable_victims: number;
+            /** Rank Score */
+            rank_score: number;
+            /** Merged Into */
+            merged_into: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** CandidateView */
         CandidateView: {
@@ -1034,6 +1249,8 @@ export interface components {
             };
             /** Amount At Stake Paise */
             amount_at_stake_paise: number;
+            /** Campaign Id */
+            campaign_id?: string | null;
             /**
              * Opened At
              * Format: date-time
@@ -1160,6 +1377,8 @@ export interface components {
             } | null;
             /** Amount At Stake Paise */
             amount_at_stake_paise: number;
+            /** Campaign Id */
+            campaign_id?: string | null;
             /**
              * Opened At
              * Format: date-time
@@ -1393,6 +1612,105 @@ export interface components {
             note?: string | null;
             /** Override Rationale */
             override_rationale?: string | null;
+        };
+        /** DraftIssue */
+        DraftIssue: {
+            /** Path */
+            path: string;
+            /** Code */
+            code: string;
+            /** Message */
+            message: string;
+        };
+        /** DraftPage */
+        DraftPage: {
+            /** Items */
+            items: components["schemas"]["DraftView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * DraftPatch
+         * @description A partial update: the fields given replace the spec's (docs/16: partial update).
+         */
+        DraftPatch: {
+            /** Name */
+            name?: string | null;
+            /** Key */
+            key?: string | null;
+            /** Description */
+            description?: string | null;
+            /** Color */
+            color?: string | null;
+            /** F3 Stages */
+            f3_stages?: ("INITIAL_ACCESS" | "POSITIONING" | "EXECUTION" | "MONETIZATION")[] | null;
+            /** Contexts */
+            contexts?: ("OUTBOUND_PAYMENT" | "ACCOUNT_REVIEW")[] | null;
+            /** Likelihoods */
+            likelihoods?: {
+                [key: string]: components["schemas"]["LikelihoodRow"];
+            } | null;
+            /** Open Mass Share */
+            open_mass_share?: number | null;
+            /** Loss */
+            loss?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["LossCell"];
+                };
+            } | null;
+            /** Enabled Sources */
+            enabled_sources?: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["LikelihoodRow"];
+                };
+            } | null;
+        };
+        /**
+         * DraftStatus
+         * @enum {string}
+         */
+        DraftStatus: "CANDIDATE" | "DRAFT" | "BACKTESTED" | "IN_SHADOW" | "PROMOTED" | "REJECTED" | "SUPERSEDED";
+        /** DraftView */
+        DraftView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Cluster Id */
+            cluster_id: string | null;
+            /** Status */
+            status: string;
+            /** Revision */
+            revision: number;
+            /** Spec */
+            spec: {
+                [key: string]: unknown;
+            };
+            /** Editors */
+            editors: string[];
+            /** Last Edited By */
+            last_edited_by: string | null;
+            /** Backtest Report */
+            backtest_report: {
+                [key: string]: unknown;
+            } | null;
+            /** Backtested Revision */
+            backtested_revision: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Version */
+            version: number;
+            /** Issues */
+            issues: components["schemas"]["DraftIssue"][];
         };
         /**
          * EvidenceRecordView
@@ -1639,6 +1957,12 @@ export interface components {
              */
             started_at: string;
         };
+        /**
+         * Ineligible
+         * @description Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables.
+         * @enum {string}
+         */
+        Ineligible: "ALREADY_OBSERVED" | "DISABLED" | "WRONG_CONTEXT" | "WRONG_CHANNEL" | "ACTIVE_PROBE_IN_PASSIVE_PHASE" | "PASSIVE_PROBE_IN_ACTIVE_PHASE" | "NO_CONSENT" | "NO_LANGUAGE_VARIANT" | "FAIRNESS_CAP" | "EXCLUSIVE_GROUP" | "ACTIVE_BUDGET" | "MEDIUM_BUDGET";
         /** JobPage */
         JobPage: {
             /** Items */
@@ -1656,7 +1980,7 @@ export interface components {
          * @description Every job type in docs/04 §5.4. A type is only claimed once a handler is registered.
          * @enum {string}
          */
-        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "AUDIT_VERIFY";
+        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "CAMPAIGN_RECOMPUTE" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "AUDIT_VERIFY";
         /** JobView */
         JobView: {
             /**
@@ -1814,12 +2138,36 @@ export interface components {
             /** Release Reason */
             release_reason: string | null;
         };
+        /**
+         * LikelihoodRow
+         * @description One Dirichlet row: P(outcome | hypothesis) as probabilities plus an ESS (docs/06 §2).
+         */
+        LikelihoodRow: {
+            /** Probs */
+            probs: number[];
+            /** Ess */
+            ess: number;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Username */
             username: string;
             /** Password */
             password: string;
+        };
+        /**
+         * LossCell
+         * @description Loss(d, h) = (base_inr * 100 + rate * A) * m  (docs/06 §4).
+         *
+         *     YAML form: ``[base_inr, rate, vulnerability_scaled]``.
+         */
+        LossCell: {
+            /** Base Inr */
+            base_inr: number;
+            /** Rate */
+            rate: number;
+            /** Vulnerability Scaled */
+            vulnerability_scaled: boolean;
         };
         /** MeView */
         MeView: {
@@ -2059,6 +2407,28 @@ export interface components {
             source: "MODEL" | "STORY_SCRIPT";
         };
         /**
+         * ProbeCandidateView
+         * @description One row of a planning step's candidates table (docs/08 §6), as the Guardian stores it in
+         *     `probe_runs.candidates` (`guardian.service._candidates`). Money is integer paise.
+         */
+        ProbeCandidateView: {
+            /** Source Key */
+            source_key: string;
+            /** Eligible */
+            eligible: boolean;
+            ineligible_reason?: components["schemas"]["Ineligible"] | null;
+            /** Cost Paise */
+            cost_paise?: number | null;
+            /** Voi Myopic Paise */
+            voi_myopic_paise?: number | null;
+            /** Net Value Paise */
+            net_value_paise?: number | null;
+            /** Settle Pct */
+            settle_pct?: number | null;
+            /** Selected */
+            selected: boolean;
+        };
+        /**
          * ProbeResponseRequest
          * @description docs/08 §4: one answer to the probe on the phone's screen.
          */
@@ -2162,9 +2532,7 @@ export interface components {
             /** Cost Paise */
             cost_paise: number | null;
             /** Candidates */
-            candidates: {
-                [key: string]: unknown;
-            }[];
+            candidates: components["schemas"]["ProbeCandidateView"][];
             /**
              * Started At
              * Format: date-time
@@ -2278,6 +2646,15 @@ export interface components {
          * @enum {string}
          */
         SessionStatus: "CREATED" | "PASSIVE_PROBING" | "PLANNING" | "AWAITING_CUSTOMER" | "DECIDED" | "CANCELLED_BY_CUSTOMER";
+        /** SharedEntity */
+        SharedEntity: {
+            /** Kind */
+            kind: string;
+            /** Value */
+            value: string;
+            /** Case Count */
+            case_count: number;
+        };
         /** StartChase */
         StartChase: {
             /** Complaint Id */
@@ -2887,8 +3264,8 @@ export interface operations {
     create_dataset_api_v1_admin_datasets_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -2922,8 +3299,8 @@ export interface operations {
     run_story_api_v1_admin_demo_scenarios__story__run_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 story: "S1" | "S2" | "S3" | "S4";
@@ -2959,8 +3336,8 @@ export interface operations {
     reset_demo_api_v1_admin_demo_reset_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3118,8 +3495,8 @@ export interface operations {
     train_sensing_api_v1_admin_sensing_train_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3152,6 +3529,7 @@ export interface operations {
                 status?: components["schemas"]["CaseStatus"] | null;
                 type?: components["schemas"]["CaseType"] | null;
                 protocol?: components["schemas"]["CaseProtocol"] | null;
+                campaign_id?: string | null;
                 sort?: components["schemas"]["CaseSort"];
                 limit?: number;
                 cursor?: string | null;
@@ -3216,9 +3594,9 @@ export interface operations {
     dispose_case_api_v1_cases__case_id__disposition_post: {
         parameters: {
             query?: never;
-            header?: {
+            header: {
                 "If-Match"?: string | null;
-                "Idempotency-Key"?: string | null;
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -3254,8 +3632,8 @@ export interface operations {
     request_case_evidence_api_v1_cases__case_id__evidence_requests_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -3389,11 +3767,74 @@ export interface operations {
             };
         };
     };
+    read_campaigns_api_v1_campaigns_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_campaign_api_v1_campaigns__campaign_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                campaign_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CampaignDetail"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     start_chase_api_v1_chase_operations_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3458,8 +3899,8 @@ export interface operations {
     approve_api_v1_chase_operations__operation_id__liens_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -3495,8 +3936,8 @@ export interface operations {
     release_api_v1_chase_operations__operation_id__liens__lien_id__release_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -3533,8 +3974,8 @@ export interface operations {
     close_api_v1_chase_operations__operation_id__close_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -3598,8 +4039,8 @@ export interface operations {
     dismiss_item_api_v1_scout_queue__item_id__dismiss_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 item_id: string;
@@ -3635,8 +4076,8 @@ export interface operations {
     request_run_api_v1_scout_runs_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3695,6 +4136,140 @@ export interface operations {
             };
         };
     };
+    read_drafts_api_v1_typology_drafts_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["DraftStatus"];
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_draft_api_v1_typology_drafts__draft_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    patch_draft_api_v1_typology_drafts__draft_id__patch: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DraftPatch"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    request_backtest_api_v1_typology_drafts__draft_id__backtest_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BacktestRequested"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_sessions_api_v1_guardian_sessions_get: {
         parameters: {
             query?: {
@@ -3737,8 +4312,8 @@ export interface operations {
     start_session_api_v1_guardian_sessions_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3837,8 +4412,8 @@ export interface operations {
     respond_to_probe_api_v1_guardian_sessions__session_id__probe_responses_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 session_id: string;

@@ -51,8 +51,22 @@ through the `bank` tables `delphi.sim.api` re-exports, up to `now − visibility
   (index `payment_id`). Each payee becomes reached at its credit's time, and the next round
   reads it. The rounds stop when nothing new is reached. A cash-out payment's payee is not
   followed. This gives exactly the result of scanning every entry since t0 (an integration test
-  compares both). On `demo`, tracing all 2,140 executed frauds at once reads 3,466 entries and
-  takes about 0.2 s (NFR-04: 5 s).
+  compares both).
+- **The read stops where the taint does** (#266). The rounds move forward in steps of about
+  2,000 entries of the accounts being followed, and the tracer is fed each step. An account the
+  tracer pruned (T below `min_trace_paise`) is not read again until new taint reaches it, so a
+  busy account the taint passes through is read while it holds taint, not for its whole
+  history. The step size changes how much is read, never the result, so it is a code constant,
+  not a KB number. A step's end takes at most that many entries per account (a lateral read
+  on the `(account_id, at)` index), and entries sharing one timestamp are never split across
+  steps. On `demo`, tracing all 2,663 executed frauds at once reads 4,294 entries and takes
+  about 0.6 s (NFR-04: 5 s).
+- **Bounded by the taint, not capped.** There is no limit on how many entries one trace may
+  load: an account that holds taint above the floor for its whole history is still read in
+  full. The request's statement timeout (#263) is the backstop.
+- **The entries are the trace's, not a history.** An account the taint left and later reached
+  again has a gap in the entries the loader returns. Anything that needs an account's full
+  history (such as #112's 30-day credits) reads it on its own.
 
 - **Balances come from the ledger:** B before a debit is `balance_after_paise + x`, so an account
   first reached mid-way is traced with its real balance; nothing is replayed from t0.

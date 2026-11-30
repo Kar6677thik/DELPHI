@@ -18,7 +18,6 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import binascii
 import json
 from dataclasses import replace
 from datetime import datetime
@@ -32,8 +31,10 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent_async
+from delphi.api.parsing import CURSOR_ERRORS, decode_keyset, invalid_cursor, keyset_id, keyset_time
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
+from delphi.engine import Ineligible
 from delphi.guardian.api import (
     ClientSignals,
     LiveGuardian,
@@ -104,6 +105,20 @@ class Baselines(BaseModel):
     B2: str
 
 
+class ProbeCandidateView(BaseModel):
+    """One row of a planning step's candidates table (docs/08 §6), as the Guardian stores it in
+    `probe_runs.candidates` (`guardian.service._candidates`). Money is integer paise."""
+
+    source_key: str
+    eligible: bool
+    ineligible_reason: Ineligible | None = None
+    cost_paise: int | None = None
+    voi_myopic_paise: int | None = None
+    net_value_paise: int | None = None
+    settle_pct: float | None = None  # "expected to settle X% of the remaining uncertainty"
+    selected: bool
+
+
 class ProbeRunView(BaseModel):
     id: UUID
     seq: int
@@ -119,7 +134,7 @@ class ProbeRunView(BaseModel):
     voi_myopic_paise: int | None
     net_value_paise: int | None
     cost_paise: int | None
-    candidates: list[dict[str, Any]]
+    candidates: list[ProbeCandidateView]
     started_at: datetime
     completed_at: datetime | None
 
@@ -212,7 +227,7 @@ def _probe_run(r: Any) -> ProbeRunView:
         voi_myopic_paise=r.voi_myopic_paise,
         net_value_paise=r.net_value_paise,
         cost_paise=r.cost_paise,
-        candidates=list(r.candidates or []),
+        candidates=[ProbeCandidateView.model_validate(c) for c in r.candidates or []],
         started_at=r.started_at,
         completed_at=r.completed_at,
     )
@@ -230,17 +245,10 @@ def _encode_cursor(row: SessionRow) -> str:
 
 def _decode_cursor(cursor: str) -> SessionCursor:
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        if not (isinstance(raw, dict) and isinstance(raw.get("at"), str)):
-            raise ValueError("the cursor is not an object with a time")
-        if not isinstance(raw.get("id"), str):
-            raise ValueError("the cursor has no id")
-        at = datetime.fromisoformat(raw["at"])
-        if at.tzinfo is None:
-            raise ValueError("the cursor's time has no zone")
-        return SessionCursor(at, UUID(raw["id"]))
-    except (binascii.Error, ValueError, KeyError, TypeError, AttributeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        raw = decode_keyset(cursor)
+        return SessionCursor(keyset_time(raw["at"]), keyset_id(raw))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 def _check_decision(session: Any, decision: str | None) -> None:
