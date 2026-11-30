@@ -12,6 +12,7 @@ typology). Cluster members are stored as ``{"subject_type", "subject_id"}`` refs
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -31,6 +32,7 @@ from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.scout.tables import scout_clusters, scout_queue_dismissals, typology_drafts
 
 PROMOTED = "PROMOTED"
+QUEUED_CHUNK = 1_000  # ids per membership query
 
 
 class SubjectType(StrEnum):
@@ -118,6 +120,27 @@ def count_queue_items(session: Session, kb: KnowledgeBase, *, since: datetime, c
     caller only needs to know whether a threshold is reached), so the count stays bounded."""
     query = _queue(kb, since=since).limit(cap).subquery("q")
     return int(session.execute(select(func.count()).select_from(query)).scalar_one())
+
+
+def queued_subjects(
+    session: Session, kb: KnowledgeBase, subject_type: SubjectType, ids: Sequence[UUID]
+) -> set[UUID]:
+    """Which of ``ids`` (of ``subject_type``) are in the queue now, by the queue's own rules:
+    the entry threshold, dismissals and promoted clusters (a backtest's ``in_queue``, #300).
+    In chunks of ``QUEUED_CHUNK`` ids."""
+    query = _queue(kb, since=None).subquery("q")
+    found: set[UUID] = set()
+    unique = list(dict.fromkeys(ids))
+    for start in range(0, len(unique), QUEUED_CHUNK):
+        chunk = unique[start : start + QUEUED_CHUNK]
+        found.update(
+            session.execute(
+                select(query.c.subject_id).where(
+                    query.c.subject_type == subject_type.value, query.c.subject_id.in_(chunk)
+                )
+            ).scalars()
+        )
+    return found
 
 
 def queue_item(
