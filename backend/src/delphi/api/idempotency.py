@@ -25,7 +25,7 @@ from contextlib import asynccontextmanager
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import Depends, Header, Request
+from fastapi import Depends, FastAPI, Header, Request
 from fastapi.encoders import jsonable_encoder
 from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
@@ -56,6 +56,30 @@ async def _body(request: Request) -> bytes:
 
 
 IdempotencyKey = Annotated[UUID, Depends(_key)]
+IDEMPOTENCY_HEADER = "Idempotency-Key"
+
+
+def document_required_idempotency_key(app: FastAPI) -> None:
+    """The contract marks ``Idempotency-Key`` required wherever a route takes it (docs/16 §1),
+    so generated clients can't leave it out. The dependency stays optional in code, so a
+    missing key still gets its own 422 problem ("needs an Idempotency-Key header") rather than
+    the framework's generic validation error (#300 review)."""
+    generate = app.openapi
+
+    def openapi() -> dict[str, Any]:
+        schema = generate()
+        for path_item in schema.get("paths", {}).values():
+            for operation in path_item.values():
+                for parameter in operation.get("parameters", []):
+                    if parameter.get("in") == "header" and parameter.get("name") == (
+                        IDEMPOTENCY_HEADER
+                    ):
+                        parameter["required"] = True
+        return schema
+
+    app.openapi = openapi  # type: ignore[method-assign]
+
+
 # The raw request body, for the fingerprint (sync routes cannot await it themselves).
 RawBody = Annotated[bytes, Depends(_body)]
 

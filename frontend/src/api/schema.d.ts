@@ -911,6 +911,30 @@ export interface paths {
         patch: operations["patch_draft_api_v1_typology_drafts__draft_id__patch"];
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/backtest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Request Backtest
+         * @description docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16
+         *     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
+         *     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
+         *     returns that job (``created: false``, with its ``status``) while it is queued, running or has
+         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.
+         */
+        post: operations["request_backtest_api_v1_typology_drafts__draft_id__backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guardian/sessions": {
         parameters: {
             query?: never;
@@ -1122,6 +1146,17 @@ export interface components {
             checked: number;
             /** First Bad Id */
             first_bad_id?: number | null;
+        };
+        /** BacktestRequested */
+        BacktestRequested: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Created */
+            created: boolean;
+            status: components["schemas"]["JobStatus"];
         };
         /**
          * Baselines
@@ -2055,6 +2090,12 @@ export interface components {
              */
             started_at: string;
         };
+        /**
+         * Ineligible
+         * @description Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables.
+         * @enum {string}
+         */
+        Ineligible: "ALREADY_OBSERVED" | "DISABLED" | "WRONG_CONTEXT" | "WRONG_CHANNEL" | "ACTIVE_PROBE_IN_PASSIVE_PHASE" | "PASSIVE_PROBE_IN_ACTIVE_PHASE" | "NO_CONSENT" | "NO_LANGUAGE_VARIANT" | "FAIRNESS_CAP" | "EXCLUSIVE_GROUP" | "ACTIVE_BUDGET" | "MEDIUM_BUDGET";
         /** JobPage */
         JobPage: {
             /** Items */
@@ -2518,6 +2559,28 @@ export interface components {
             source: "MODEL" | "STORY_SCRIPT";
         };
         /**
+         * ProbeCandidateView
+         * @description One row of a planning step's candidates table (docs/08 §6), as the Guardian stores it in
+         *     `probe_runs.candidates` (`guardian.service._candidates`). Money is integer paise.
+         */
+        ProbeCandidateView: {
+            /** Source Key */
+            source_key: string;
+            /** Eligible */
+            eligible: boolean;
+            ineligible_reason?: components["schemas"]["Ineligible"] | null;
+            /** Cost Paise */
+            cost_paise?: number | null;
+            /** Voi Myopic Paise */
+            voi_myopic_paise?: number | null;
+            /** Net Value Paise */
+            net_value_paise?: number | null;
+            /** Settle Pct */
+            settle_pct?: number | null;
+            /** Selected */
+            selected: boolean;
+        };
+        /**
          * ProbeResponseRequest
          * @description docs/08 §4: one answer to the probe on the phone's screen.
          */
@@ -2621,9 +2684,7 @@ export interface components {
             /** Cost Paise */
             cost_paise: number | null;
             /** Candidates */
-            candidates: {
-                [key: string]: unknown;
-            }[];
+            candidates: components["schemas"]["ProbeCandidateView"][];
             /**
              * Started At
              * Format: date-time
@@ -3413,8 +3474,8 @@ export interface operations {
     create_dataset_api_v1_admin_datasets_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3448,8 +3509,8 @@ export interface operations {
     run_story_api_v1_admin_demo_scenarios__story__run_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 story: "S1" | "S2" | "S3" | "S4";
@@ -3485,8 +3546,8 @@ export interface operations {
     reset_demo_api_v1_admin_demo_reset_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3811,8 +3872,8 @@ export interface operations {
     train_sensing_api_v1_admin_sensing_train_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3910,9 +3971,9 @@ export interface operations {
     dispose_case_api_v1_cases__case_id__disposition_post: {
         parameters: {
             query?: never;
-            header?: {
+            header: {
                 "If-Match"?: string | null;
-                "Idempotency-Key"?: string | null;
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -3948,8 +4009,8 @@ export interface operations {
     request_case_evidence_api_v1_cases__case_id__evidence_requests_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 case_id: string;
@@ -4149,8 +4210,8 @@ export interface operations {
     start_chase_api_v1_chase_operations_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -4215,8 +4276,8 @@ export interface operations {
     approve_api_v1_chase_operations__operation_id__liens_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -4252,8 +4313,8 @@ export interface operations {
     release_api_v1_chase_operations__operation_id__liens__lien_id__release_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -4290,8 +4351,8 @@ export interface operations {
     close_api_v1_chase_operations__operation_id__close_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 operation_id: string;
@@ -4355,8 +4416,8 @@ export interface operations {
     dismiss_item_api_v1_scout_queue__item_id__dismiss_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 item_id: string;
@@ -4392,8 +4453,8 @@ export interface operations {
     request_run_api_v1_scout_runs_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -4553,6 +4614,39 @@ export interface operations {
             };
         };
     };
+    request_backtest_api_v1_typology_drafts__draft_id__backtest_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BacktestRequested"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_sessions_api_v1_guardian_sessions_get: {
         parameters: {
             query?: {
@@ -4595,8 +4689,8 @@ export interface operations {
     start_session_api_v1_guardian_sessions_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -4695,8 +4789,8 @@ export interface operations {
     respond_to_probe_api_v1_guardian_sessions__session_id__probe_responses_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path: {
                 session_id: string;
