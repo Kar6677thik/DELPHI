@@ -12,7 +12,7 @@ from uuid import UUID
 import pytest
 from sqlalchemy import Connection, func, select
 
-from delphi.chase.ledger import CASH_OUT_CHANNEL, load_trace_inputs, visible_until
+from delphi.chase.ledger import CASH_OUT_CHANNEL, STEP_ENTRIES, load_trace_inputs, visible_until
 from delphi.chase.tracer import LedgerMove, SourcePayment, TraceResult, conservation_gap, trace
 from delphi.kb.model import KnowledgeBase
 from delphi.sim import api as bank
@@ -81,6 +81,7 @@ def _trace_a_layered_fraud(
     profile: str,
     *,
     every_fraud: bool = False,
+    step: int = STEP_ENTRIES,
 ) -> Traced:
     url = create_database()
     upgrade(url)
@@ -136,7 +137,7 @@ def _trace_a_layered_fraud(
             until = visible_until(end + timedelta(seconds=1), 0)
             started = time.perf_counter()
             sources, moves = load_trace_inputs(
-                conn, [source], until=until, min_trace_paise=min_trace
+                conn, [source], until=until, min_trace_paise=min_trace, step=step
             )
             result = trace(
                 sources, moves, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL
@@ -152,7 +153,7 @@ def _trace_a_layered_fraud(
             if frauds:  # the heavy case: every reported fraud of the dataset in one trace
                 started = time.perf_counter()
                 many, all_moves = load_trace_inputs(
-                    conn, frauds, until=until, min_trace_paise=min_trace
+                    conn, frauds, until=until, min_trace_paise=min_trace, step=step
                 )
                 big = trace(
                     many, all_moves, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL
@@ -190,6 +191,18 @@ def test_a_reported_fraud_is_traced_into_the_mule_network(
     create_database: Callable[[], str], kb: KnowledgeBase
 ) -> None:
     _check(_trace_a_layered_fraud(create_database, kb, "test"))
+
+
+@pytest.mark.parametrize("step", [5, 50, 200])
+def test_any_step_size_gives_the_full_scan(
+    create_database: Callable[[], str], kb: KnowledgeBase, step: int
+) -> None:
+    """#266: the loader reads in steps, and prunes between them; whatever the step, one fraud
+    and every fraud at once trace exactly as over the whole ledger. Small steps cross step ends
+    everywhere: payees credited past an end, an end brought forward, timestamp ties."""
+    traced = _trace_a_layered_fraud(create_database, kb, "test", every_fraud=True, step=step)
+    assert traced.result == traced.full_scan
+    assert traced.every_fraud is not None  # its equality is asserted inside
 
 
 @pytest.mark.skipif(
@@ -251,7 +264,10 @@ def test_a_high_volume_account_is_read_only_while_it_holds_taint(
         )
         full = _full_scan_moves(conn, sources, T0)
     read = [m for m in moves if m.account_id == str(merchant)]
-    assert len(read) < cycles  # of the merchant's 207 entries
+    # Of the merchant's 207 entries: while its share of the first fraud stays at ₹500 or more
+    # (about 28 trade cycles) plus the rest of that step, then the second fraud's credit and the
+    # five payments after it. Without the pruning, all 207.
+    assert len(read) == 69
     assert read[-1].at_us > read[cycles // 2].at_us  # read again once the taint came back
     assert trace(
         sources, moves, min_trace_paise=min_trace, cash_out_channel=CASH_OUT_CHANNEL

@@ -24,7 +24,9 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Row, select
+from sqlalchemy import Connection, Row, cast, func, select, true
+from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 
 from delphi.chase.tracer import LedgerMove, SourcePayment, Tracer
 from delphi.sim import api as bank
@@ -80,12 +82,27 @@ def _earliest(reached: dict[UUID, datetime], found: Iterable[tuple[UUID, datetim
 def _step_end(
     conn: Connection, accounts: set[UUID], start: datetime, until: datetime, step: int
 ) -> datetime:
-    """Where the step from ``start`` ends: after about ``step`` entries of ``accounts``."""
+    """Where the step from ``start`` ends: after about ``step`` entries of ``accounts``. At most
+    ``step`` entries are taken per account (index ``(account_id, at)``), so a busy account never
+    makes this scan its whole history. Entries sharing one timestamp are never split, so a
+    timestamp with more than ``step`` entries is read in one step."""
     e = bank.ledger_entries
-    at: datetime | None = conn.execute(
+    accounts_ = (
+        func.unnest(cast(list(accounts), ARRAY(PG_UUID(as_uuid=True))))
+        .table_valued("id", name="followed")
+        .render_derived()
+    )
+    first = (
         select(e.c.at)
-        .where(e.c.account_id.in_(list(accounts)), e.c.at >= start, e.c.at < until)
+        .where(e.c.account_id == accounts_.c.id, e.c.at >= start, e.c.at < until)
         .order_by(e.c.at)
+        .limit(step)
+        .lateral("first")
+    )
+    at: datetime | None = conn.execute(
+        select(first.c.at)
+        .select_from(accounts_.join(first, true()))
+        .order_by(first.c.at)
         .offset(step - 1)
         .limit(1)
     ).scalar_one_or_none()
@@ -94,11 +111,17 @@ def _step_end(
     return min(max(at, start + timedelta(microseconds=1)), until)
 
 
+def _keep(moves: dict[int, LedgerMove], unfed: dict[int, LedgerMove], r: Row[Any]) -> None:
+    if r.id not in moves:
+        moves[r.id] = unfed[r.id] = _move(r)
+
+
 def _read_step(
     conn: Connection,
     frontier: dict[UUID, datetime],
     pending: set[tuple[UUID, datetime]],
     moves: dict[int, LedgerMove],
+    unfed: dict[int, LedgerMove],
     *,
     end: datetime,
     until: datetime,
@@ -125,7 +148,7 @@ def _read_step(
         for r in found:
             if r.at < frontier[r.account_id]:
                 continue  # before the taint could have arrived there
-            moves[r.id] = _move(r)
+            _keep(moves, unfed, r)
             if r.delta_paise < 0 and r.channel != CASH_OUT_CHANNEL:
                 paid.add(r.payment_id)
         credits = (
@@ -138,7 +161,7 @@ def _read_step(
             else []
         )
         for r in credits:
-            moves[r.id] = _move(r)
+            _keep(moves, unfed, r)
         arrivals.extend((r.account_id, r.at) for r in credits)
         frontier = {}
         for r in credits:
@@ -186,7 +209,7 @@ def load_trace_inputs(
     # Every arrival is kept: an account the taint left can be reached again later.
     pending = {(r.payee_account_id, r.executed_at) for r in rows}
     moves: dict[int, LedgerMove] = {}
-    fed: set[int] = set()
+    unfed: dict[int, LedgerMove] = {}  # read, not fed to the tracer yet
     start = min(at for _, at in pending)
     while start < until:
         # The accounts holding taint are read from the step's start; the others once reached.
@@ -197,15 +220,15 @@ def load_trace_inputs(
         end = _step_end(conn, set(followed), start, until, step)
         frontier = {a: at for a, at in followed.items() if at < end}
         pending = {(a, at) for a, at in pending if at >= end}
-        end = _read_step(conn, frontier, pending, moves, end=end, until=until, step=step)
+        end = _read_step(conn, frontier, pending, moves, unfed, end=end, until=until, step=step)
         # Feed the payments that started before the step's end, each with all its entries;
         # entries read past an end that came forward wait for their own step.
-        unfed = [m for entry_id, m in moves.items() if entry_id not in fed]
         first: dict[str, int] = {}
-        for m in unfed:
+        for m in unfed.values():
             first[m.payment_id] = min(first.get(m.payment_id, m.at_us), m.at_us)
-        due = [m for m in unfed if first[m.payment_id] < _us(end)]
+        due = [m for m in unfed.values() if first[m.payment_id] < _us(end)]
         tracer.feed(due)
-        fed.update(m.entry_id for m in due)
+        for m in due:
+            del unfed[m.entry_id]
         start = end
     return sources, sorted(moves.values(), key=lambda m: (m.at_us, m.entry_id))
