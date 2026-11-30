@@ -254,6 +254,8 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "You paid 12.5% more than usual, i.e. ₹2,000, at 10:30 a.m.",
         "Was the payment on 2026-11-29 at 10:30 for your family?",
         "Was the payment on 29.11.2026 10:30 for your family?",
+        "Was the payment on 29.11.2026 (5.30 pm)?",
+        "Was the payment on 29-11-2026 at 5:30 PM?",
         "Was the payment on 2026-11-29 10:30 for your family?",
         "Was the payment on 29/11/2026 10:30:15 for your family?",
         "ఈ ₹4,80,000 చెల్లింపు మీ కుటుంబం కోసమా? 5.30 pm",

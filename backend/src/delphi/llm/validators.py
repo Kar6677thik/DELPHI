@@ -55,9 +55,21 @@ _URL = re.compile(
 )
 # A phone number (#322): ten or more digits, in any script, in groups split by spaces, dots,
 # dashes or brackets (``+91 (98765) 43210``, ``98765.43210``). Commas never split one, so an
-# amount written with digit grouping (``4,80,000``) is not a phone number. Clock times and ISO
-# dates are removed first, so "29.11.2026 10:30" is not read as one long number.
+# amount written with digit grouping (``4,80,000``) is not a phone number. Dates and clock times
+# are removed first (``_without_dates``), so "29.11.2026 (5.30 pm)" is not read as one number.
 _PHONE = re.compile(r"\+?\(?\d(?:[\s.()-]{0,3}\d){9,}")
+# A day/month/year date with a four-digit year, standing alone: not inside a longer run of
+# digit groups such as "+91-22-2345-6789"; and a clock time with am/pm ("5.30 pm").
+_CALENDAR_DATE = re.compile(
+    r"(?<![+\d./(-])(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d|[./-]\d)"
+)
+_CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
+
+
+def _without_dates(text: str) -> str:
+    for pattern in (_DATE_TIME, _CALENDAR_DATE, _CLOCK_AM_PM):
+        text = pattern.sub(" ", text)
+    return text
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,7 +177,7 @@ def _check_variants(
         for text in [v.text, *(o.text for o in v.options)]:
             if _URL.search(text):
                 failures.append(f"{v.language}: contains a link")
-            if _PHONE.search(_DATE_TIME.sub(" ", text)):
+            if _PHONE.search(_without_dates(text)):
                 failures.append(f"{v.language}: contains a phone number")
 
 
