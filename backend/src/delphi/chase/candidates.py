@@ -26,11 +26,11 @@ from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 import structlog
-from sqlalchemy import cast, func, select, true
+from sqlalchemy import any_, cast, func, select, true
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
@@ -61,9 +61,15 @@ log = structlog.get_logger(__name__)
 DWELL_MAX_ENTRIES = 1_000
 
 
+def _uuids(accounts: Sequence[UUID]) -> Any:
+    """The accounts as one `uuid[]` parameter: one bind however many candidates there are."""
+    return cast(list(accounts), ARRAY(PG_UUID(as_uuid=True)))
+
+
 class MuleScorePort(Protocol):
-    """p_mule for every candidate, as of ``as_of`` (docs/13 §6), read on the caller's session:
-    a Chase request never takes a second connection for its scores."""
+    """The stored p_mule of each candidate that has one, as of ``as_of`` (docs/13 §6), read on
+    the caller's session: a Chase request never takes a second connection for its scores. An
+    account left out has not been scored yet."""
 
     def p_mules(
         self, session: Session, accounts: Sequence[UUID], as_of: datetime
@@ -73,27 +79,20 @@ class MuleScorePort(Protocol):
 @dataclass(frozen=True, slots=True)
 class StoredMuleScores:
     """The scores ``MULE_SWEEP`` stored in ``bank.account_scores``, in one statement. A score
-    computed at or after ``as_of`` is not used (it was not known yet), and an account with no
-    usable score takes ``fallback`` (docs/13 §6 ``mule_score_fallback``)."""
-
-    fallback: float
+    computed at or after ``as_of`` is not used: it was not known yet."""
 
     def p_mules(
         self, session: Session, accounts: Sequence[UUID], as_of: datetime
     ) -> dict[UUID, float]:
         s = bank.account_scores.c
-        stored = {
+        return {
             r.account_id: float(r.p_mule)
             for r in session.execute(
                 select(s.account_id, s.p_mule).where(
-                    s.account_id.in_(list(accounts)), s.computed_at < as_of
+                    s.account_id == any_(_uuids(accounts)), s.computed_at < as_of
                 )
             )
         }
-        missing = [a for a in accounts if a not in stored]
-        if missing:
-            log.warning("chase.p_mule_fallback", accounts=len(missing), fallback=self.fallback)
-        return {a: stored.get(a, self.fallback) for a in accounts}
 
 
 @dataclass(frozen=True, slots=True)
@@ -113,13 +112,11 @@ def _ledgers(
     limit: int = DWELL_MAX_ENTRIES,
 ) -> dict[UUID, _Ledger]:
     """Each account's latest ``limit`` entries in ``[since, until)``, oldest first: one
-    statement, at most ``limit`` rows per account (index ``(account_id, at)``)."""
+    statement, at most ``limit`` rows per account (index ``(account_id, at)``). PostgreSQL
+    plans the lateral read as one index scan per account; from about 200 candidates on it may
+    switch to a bitmap scan over the window, which still returns at most ``limit`` each."""
     e = bank.ledger_entries
-    followed = (
-        func.unnest(cast(list(accounts), ARRAY(PG_UUID(as_uuid=True))))
-        .table_valued("id", name="candidate")
-        .render_derived()
-    )
+    followed = func.unnest(_uuids(accounts)).table_valued("id", name="candidate").render_derived()
     latest = (
         select(e.c.id, e.c.at, e.c.delta_paise, e.c.balance_after_paise)
         .where(e.c.account_id == followed.c.id, e.c.at >= since, e.c.at < until)
@@ -150,6 +147,9 @@ class Scored:
     """The scored ``CandidateSource`` (docs/10 §4). Time runs REAL unless ``demo_time``."""
 
     mule: MuleScorePort
+    # docs/13 §6 `mule_score_fallback`: what an account the sweep has not scored yet is scored
+    # with. Its candidate stores no p_mule, so the screen and the lien say "not scored".
+    p_mule_fallback: float
     demo_time: bool = False
 
     def candidates(
@@ -165,7 +165,7 @@ class Scored:
         known = {
             r.id: r
             for r in session.execute(
-                select(a.id, a.balance_paise, a.bank_code).where(a.id.in_(accounts))
+                select(a.id, a.balance_paise, a.bank_code).where(a.id == any_(_uuids(accounts)))
             )
         }
         liened = active_liens_paise(session, accounts)
@@ -174,13 +174,18 @@ class Scored:
         until_us, since_us = to_us(until), to_us(since)
         ledgers = _ledgers(session, accounts, since=since, until=until)
         scores = self.mule.p_mules(session, accounts, now)
+        unscored = {a for a in accounts if a not in scores}
+        if unscored:
+            log.warning(
+                "chase.p_mule_fallback", accounts=len(unscored), fallback=self.p_mule_fallback
+            )
         scale = kb.config.time.demo_time_scale if self.demo_time else 1.0
         balances: dict[UUID, int] = {}
         inputs: list[Candidate] = []
         for account in accounts:
             row = known.get(account)
             balances[account] = int(row.balance_paise) if row is not None else 0
-            p_mule = scores[account]
+            p_mule = scores.get(account, self.p_mule_fallback)
             ledger = ledgers.get(account, _Ledger(0, []))
             times = times_to_out(
                 ledger.opening_paise, ledger.moves, since_us=since_us, now_us=until_us
@@ -202,7 +207,7 @@ class Scored:
                 taint_paise=held[UUID(s.account_id)],
                 balance_paise=balances[UUID(s.account_id)],
                 p_present=s.p_present,
-                p_mule=s.p_mule,
+                p_mule=None if UUID(s.account_id) in unscored else s.p_mule,
                 erv_paise=s.erv_paise,
                 wrongful_cost_paise=s.wrongful_paise,
                 net_paise=s.net_paise,

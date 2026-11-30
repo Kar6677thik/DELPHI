@@ -227,7 +227,9 @@ def chase_candidates_for() -> Scored:
     """The api's chase candidates (docs/10 §4, #112): scored with the mule scores the sweep
     stored, read on the operation's own connection. Time runs REAL, as for the Guardian
     (`DELPHI_TIME_MODE` is not a setting yet)."""
-    return Scored(StoredMuleScores(load_sensing_config().features.mule_score_fallback))
+    return Scored(
+        StoredMuleScores(), p_mule_fallback=load_sensing_config().features.mule_score_fallback
+    )
 
 
 def _active_kb(platform: Platform) -> KnowledgeBase:

@@ -38,16 +38,20 @@ class FixedMule:
     """A mule scorer with the scores the test gives it."""
 
     scores: dict[UUID, float] = field(default_factory=dict)
-    default: float = 0.9
+    default: float | None = 0.9  # None: an account not in `scores` is not scored yet
 
     def p_mules(
         self, session: Session, accounts: Sequence[UUID], as_of: datetime
     ) -> dict[UUID, float]:
-        return {a: self.scores.get(a, self.default) for a in accounts}
+        known = {a: self.scores.get(a, self.default) for a in accounts}
+        return {a: p for a, p in known.items() if p is not None}
+
+
+FALLBACK = 0.1  # docs/13 §6 `mule_score_fallback` in these tests
 
 
 def _scored(client: TestClient, mule: FixedMule) -> None:
-    client.app.state.chase_candidates = Scored(mule)  # type: ignore[attr-defined]
+    client.app.state.chase_candidates = Scored(mule, FALLBACK)  # type: ignore[attr-defined]
 
 
 def test_candidates_are_scored_and_ranked_by_net(
@@ -180,11 +184,16 @@ def test_the_live_scores_are_read_on_the_operations_own_connection(
                 taint_now={str(a): 50_000 * INR for a in (scored, late, unscored)},
                 depth={str(a): 1 for a in (scored, late, unscored)},
             )
-            got = Scored(StoredMuleScores(fallback=0.5)).candidates(session, version.kb, traced, T0)
+            got = Scored(StoredMuleScores(), p_mule_fallback=0.5).candidates(
+                session, version.kb, traced, T0
+            )
     finally:
         one.dispose()
+    # Scored with the fallback, but stored as not scored, so nothing presents it as a score.
     p_mule = {c.account_id: c.p_mule for c in got}
-    assert p_mule == {scored: 0.85, late: 0.5, unscored: 0.5}
+    assert p_mule == {scored: 0.85, late: None, unscored: None}
+    wrongful = {c.account_id: c.wrongful_cost_paise for c in got}
+    assert wrongful[late] == wrongful[unscored]  # both scored with p_mule 0.5
 
 
 def test_the_dwell_read_is_bounded_to_the_latest_entries(
@@ -208,16 +217,16 @@ def test_the_visibility_lag_moves_the_dwell_window_and_the_censoring(
     writer: tuple[TestClient, Principal],  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """docs/10 §2 with `eval`'s 5-minute lag: Chase sees the ledger up to now − 5 min. Three
-    credits that each left after 10 minutes give a dwell of 10 / ln 2 either way; a fourth that
-    left 3 minutes ago is not visible yet, so it still counts as there, censored at now − 5."""
+    """docs/10 §2 with `eval`'s 5-minute lag: Chase sees the ledger up to now − 5 min. A credit
+    that left 3 minutes ago is not visible yet, so it still counts as there, censored at
+    now − 5, and the dwell window ends there too."""
     client, _ = writer
     for module in (candidates_module, operations_module):  # the trace and the scoring
         monkeypatch.setattr(module, "visibility_lag", lambda session, kb: 5.0)
     feeder = _account(env, "DLPH", 100_000, customer=True)
     mule = _account(env, "DLPH", 0)
     sink = _account(env, "XBK1", 0)
-    for arrived in (300, 200, 100):
+    for arrived in (300, 200):
         _pay(env, feeder, mule, 1_000, minutes=arrived)
         _pay(env, mule, sink, 1_000, minutes=arrived - 10)
     _pay(env, feeder, mule, 1_000, minutes=40)
@@ -226,6 +235,34 @@ def test_the_visibility_lag_moves_the_dwell_window_and_the_censoring(
     _scored(client, FixedMule())
     op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
     [candidate] = op["candidates"]
-    # Times out: 10, 10, 10, and the source and the fourth credit censored at now − 5 (45 and
-    # 35 min): the median is 10. Without the lag the fourth would be out after 37 min.
-    assert candidate["p_present"] == pytest.approx(2 ** (-INTERNAL_MIN / 10))
+    # Times out: 10, 10, and the source and the third credit censored at now − 5 (45 and 35
+    # min): the median is (10 + 35) / 2 = 22.5. Without the lag the third credit is out after
+    # 37 min, and the median would be 23.5.
+    assert candidate["p_present"] == pytest.approx(2 ** (-INTERNAL_MIN / 22.5))
+
+
+def test_an_unscored_account_is_ranked_with_the_fallback_but_shown_as_not_scored(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#320 review: an account the sweep has not scored yet is scored with the docs/13 §6
+    fallback, but its candidate stores no p_mule, and its lien's reasons say "not scored"
+    rather than presenting the fallback as the account's score."""
+    client, _ = writer
+    mule = _account(env, "DLPH", 0)
+    source = _pay(env, _account(env, "DLPH", 100_000, customer=True), mule, 40_000, minutes=50)
+    _scored(client, FixedMule(default=None))
+    op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+    [candidate] = op["candidates"]
+    assert candidate["p_mule"] is None
+    # Ranked as p_mule = FALLBACK: the wrongful cost is (1 − 0.1) · (₹5,000 + 2% of the lien).
+    assert candidate["wrongful_cost_paise"] == round(
+        (1 - FALLBACK) * (BASE_INR + RATE * 40_000) * INR
+    )
+    approved = _post(
+        client, f"/chase/operations/{op['id']}/liens", {"candidate_ids": [candidate["id"]]}
+    )
+    assert approved.status_code == 200, approved.text
+    [lien] = approved.json()["liens"]
+    assert "The account has no mule score yet (not scored)." in lien["recorded_reasons"]
+    assert "The mule score is" not in lien["recorded_reasons"]

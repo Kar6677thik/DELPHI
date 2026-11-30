@@ -158,14 +158,18 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
   (`delphi.chase.candidates`, #112), which fills the score columns and the rank of §4:
   - `p_mule` from the mule scores `MULE_SWEEP` stored (doc 13 §6), computed before now, read
     for every candidate in one statement on the operation's own connection. An account the
-    sweep has not scored yet takes the doc 13 §6 fallback (logged); nothing is scored on demand
+    sweep has not scored yet is ranked with the doc 13 §6 fallback (logged) but stores no
+    `p_mule`, so the screen and the lien's reasons say it is not scored; nothing is scored on demand
     inside a Chase request, so it never takes a second connection or reads a whole history;
   - the headroom from the balance now less the account's active liens;
   - the dwell time from the account's ledger over the last 30 days, as far as Chase can see it
     (§2): `until = now − visibility_lag`, so the window ends there and a credit not yet out is
     censored there. At most the latest 1,000 entries per account are read
     (`DWELL_MAX_ENTRIES`), so a busy account's window starts at its 1,000th-latest entry; the
-    balance before the first entry read is the opening balance;
+    balance before the first entry read is the opening balance. For such an account the dwell
+    covers a shorter, recent span, which usually gives a shorter dwell (credits that left
+    slowly before it no longer count); if the latest 1,000 entries hold fewer than 3 counted
+    credits (say, all debits), the KB fallback dwell applies;
   - an account at the home bank takes the internal latency, any other the external one.
 
   Without one (tests, contract generation) the candidates are the tracer's accounts above
