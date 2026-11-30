@@ -3740,8 +3740,8 @@ export interface operations {
     generate_variants_api_v1_question_bank_generate_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
@@ -3810,8 +3810,8 @@ export interface operations {
     approve_variants_api_v1_question_bank_approve_batch_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
