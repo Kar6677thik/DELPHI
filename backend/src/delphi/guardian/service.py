@@ -73,6 +73,7 @@ from delphi.guardian.store import (
     SessionStatus,
     TerminalReason,
     add_probe_run,
+    add_probe_runs,
     create_session,
     get_session,
     list_probe_runs,
@@ -276,7 +277,7 @@ class GuardianService:
             p_genuine=prior_probs.get(GENUINE, 0.0),
             new_device_days=ctx.version.kb.config.classifiers.new_device_days,
         )
-        self._write(
+        written = self._write(
             s,
             ctx.record,
             baseline_decisions=baselines,
@@ -292,7 +293,7 @@ class GuardianService:
         )
         if takes_fast_path(ctx.version.kb, built, ctx.payment.amount_paise):
             return self._decide(s, self._load(s, ctx.record.id), prior, TerminalReason.FAST_PATH)
-        return _reload(s, ctx.record.id)
+        return written
 
     def _claim_passive(
         self, session_id: UUID
@@ -364,13 +365,13 @@ class GuardianService:
             losses = ctx.losses()
             prior = ctx.belief
             belief = prior
+            runs: list[dict[str, Any]] = []
             for result in results:  # in KB source order (keys were taken in that order)
                 src = ctx.profile.sources[result.source_key]
-                run = add_probe_run(
-                    s, self._clock, session_id, probe_key=src.key, mode=ProbeMode.PASSIVE
-                )
                 voi = voi_myopic(prior, src.likelihood, losses)  # analytics only (docs/06 §9)
                 values: dict[str, Any] = {
+                    "probe_key": src.key,
+                    "mode": ProbeMode.PASSIVE.value,
                     "voi_myopic_paise": round(voi),
                     "net_value_paise": round(voi - src.cost_paise),
                     "cost_paise": round(src.cost_paise),
@@ -392,7 +393,8 @@ class GuardianService:
                         "raw_response": {"error": result.error},
                         "posterior_after": ctx.as_dict(belief),
                     }
-                s.execute(update(probe_runs).where(probe_runs.c.id == run.id).values(**values))
+                runs.append(values)
+            add_probe_runs(s, self._clock, session_id, runs)  # one insert for them all (#285)
             updated = self._write(
                 s,
                 ctx.record,
@@ -412,13 +414,7 @@ class GuardianService:
 
         def step(s: Session, ctx: _Context) -> GuardianSessionRecord:
             # One planner at a time per session: two calls (or a resume racing a live step)
-            # must not both add an active run (docs/05 §2).
-            s.execute(
-                select(guardian_sessions.c.id)
-                .where(guardian_sessions.c.id == session_id)
-                .with_for_update()
-            )
-            ctx = self._load(s, session_id)
+            # must not both add an active run (docs/05 §2). `_load` took the row lock.
             if ctx.record.status is not SessionStatus.PLANNING:
                 raise DelphiError(
                     f"Session {session_id} is {ctx.record.status}, not PLANNING.",
@@ -461,6 +457,7 @@ class GuardianService:
                 outcome.append(Decided(decided))
                 return decided
             src = ctx.profile.sources[plan.action]
+            chosen = next(c for c in plan.candidates if c.source_key == plan.action)
             run = add_probe_run(
                 s,
                 self._clock,
@@ -469,24 +466,19 @@ class GuardianService:
                 mode=ProbeMode.ACTIVE,
                 selected_by=SelectedBy(plan.selected_by.value) if plan.selected_by else None,
                 propensity=plan.propensity,
+                details={
+                    "eligible_set": [c.source_key for c in plan.candidates if c.eligible],
+                    "candidates": _candidates(plan),
+                    "lookahead_depth": plan.lookahead_depth,
+                    "voi_myopic_paise": _paise(chosen.voi_myopic_paise),
+                    "net_value_paise": _paise(chosen.net_value_paise),
+                    "cost_paise": round(src.cost_paise),
+                    "posterior_before": ctx.as_dict(ctx.belief),
+                },
             )
-            chosen = next(c for c in plan.candidates if c.source_key == plan.action)
-            s.execute(
-                update(probe_runs)
-                .where(probe_runs.c.id == run.id)
-                .values(
-                    eligible_set=[c.source_key for c in plan.candidates if c.eligible],
-                    candidates=_candidates(plan),
-                    lookahead_depth=plan.lookahead_depth,
-                    voi_myopic_paise=_paise(chosen.voi_myopic_paise),
-                    net_value_paise=_paise(chosen.net_value_paise),
-                    cost_paise=round(src.cost_paise),
-                    posterior_before=ctx.as_dict(ctx.belief),
-                )
-            )
-            current = _reload(s, session_id)
-            outcome.append(NextProbe(current, run.id, plan.action, plan))
-            return current
+            # Adding a run leaves the session row as it was.
+            outcome.append(NextProbe(ctx.record, run.id, plan.action, plan))
+            return ctx.record
 
         decided = self._guarded(session_id, step)
         return outcome[0] if outcome else Decided(decided)
@@ -894,30 +886,20 @@ class GuardianService:
         # time). Two steps on one session then take turns, so the later reads what the earlier
         # committed: a cancel during the passive step either wins before the results apply or
         # ends the session after them, and neither sees "changed underneath this step".
-        s.execute(
-            select(guardian_sessions.c.id)
-            .where(guardian_sessions.c.id == session_id)
-            .with_for_update()
-        )
-        current = get_session(s, session_id)
-        if current is None:
+        # The lock and the read are one statement: a row locked after a wait is read as the
+        # writer committed it.
+        row = s.execute(
+            select(guardian_sessions).where(guardian_sessions.c.id == session_id).with_for_update()
+        ).one_or_none()
+        if row is None:
             raise NotFoundError(f"No Guardian session {session_id}.")
+        current = GuardianSessionRecord.of(row)
         version = get_version(s, current.kb_version_id)
         if version is None:
             raise NotFoundError(f"No KB version {current.kb_version_id}.")
         payment = bank.get_payment(s, current.payment_id)
         if payment is None:
             raise NotFoundError(f"No payment {current.payment_id}.")
-        row = s.execute(
-            select(
-                guardian_sessions.c.prior,
-                guardian_sessions.c.p_model,
-                guardian_sessions.c.anomaly_percentile,
-                guardian_sessions.c.open_mass,
-                guardian_sessions.c.open_mass_shares,
-                guardian_sessions.c.risk_by_decision,
-            ).where(guardian_sessions.c.id == session_id)
-        ).one()
         customer = s.execute(
             select(
                 bank.customers.c.language,
@@ -971,14 +953,14 @@ class GuardianService:
             update(guardian_sessions)
             .where(gs.id == current.id, gs.version == current.version)
             .values(**values, version=current.version + 1)
-            .returning(gs.id)
-        ).scalar_one_or_none()
+            .returning(*guardian_sessions.c)
+        ).one_or_none()
         if done is None:
             raise DelphiError(
                 f"Guardian session {current.id} changed underneath this step.",
                 code=ProblemCode.INVALID_STATE_TRANSITION,
             )
-        return _reload(s, current.id)
+        return GuardianSessionRecord.of(done)
 
 
 # ---------------------------------------------------------------------- helpers
