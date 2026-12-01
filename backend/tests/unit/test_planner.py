@@ -20,7 +20,9 @@ from delphi.engine import (
     static_ineligibility,
     with_sources,
 )
+from delphi.engine import planner as planner_module
 from delphi.engine.planner import exploration_set
+from delphi.engine.risk import bayes_risk
 
 UNIFORMISH = np.array([0.5, 0.1, 0.2, 0.1, 0.05, 0.05])
 CONSENT = SessionFacts(consents=frozenset({"call_status"}))
@@ -209,3 +211,53 @@ class TestExplorationSet:
             assert plan.propensity == (1.0 - eps) * hit + eps / len(pool)  # type: ignore[attr-defined]
             kinds.add(plan.selected_by)  # type: ignore[attr-defined]
         assert len(kinds) == 2  # both greedy and explored rounds were checked
+
+
+# A positive best, a same-tier positive within 1 paise, and a lower-tier negative within 1 paise
+# of the best: with a stop threshold of 0 the round continues (#333 review).
+NEAR_ZERO_NETS = {
+    "SPELL_BREAKER_DIGITAL_ARREST": 0.6,  # tier 2: the greedy a*
+    "SPELL_BREAKER_INVESTMENT": 0.2,  # tier 2, same cost, later key
+    "PURPOSE_QUESTION": -0.3,  # tier 1: won the tie-break before the fix
+}
+NEAR_ZERO_E = ("SPELL_BREAKER_DIGITAL_ARREST", "SPELL_BREAKER_INVESTMENT")
+
+
+def fix_nets(monkeypatch: pytest.MonkeyPatch, nets: dict[str, float]) -> None:
+    """Make the planner see exactly these net values; every other source is far below zero."""
+
+    def q(self: object, p: np.ndarray, key: str, *_: object) -> float:
+        return bayes_risk(p, self.losses) - nets.get(key, -1_000.0)  # type: ignore[attr-defined]
+
+    monkeypatch.setattr(planner_module._ValueFunction, "q", q)
+
+
+class TestNegativeNetsNeverWinTheTieBreak:
+    """docs/06 §6 and §10 (#333 review): a negative net within 1 paise of a positive best is not
+    a tie, so a* is a positive-net source and always in E."""
+
+    def test_greedy_takes_the_positive_net(
+        self, guardian: CompiledProfile, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fix_nets(monkeypatch, NEAR_ZERO_NETS)
+        profile = replace(guardian, stop_epsilon_paise=0.0)
+        plan = _plan(profile)
+        assert all(r is None for k, r in reasons(plan).items() if k in NEAR_ZERO_NETS)
+        assert plan.action == "SPELL_BREAKER_DIGITAL_ARREST"  # type: ignore[attr-defined]
+
+    def test_greedy_and_explored_rounds_carry_an_e_holding_their_probe(
+        self, guardian: CompiledProfile, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        fix_nets(monkeypatch, NEAR_ZERO_NETS)
+        profile = replace(guardian, stop_epsilon_paise=0.0)
+        eps = profile.exploration_epsilon
+        seen = {}
+        for seed in range(400):
+            plan = _plan(profile, rng=np.random.default_rng(seed))
+            assert plan.exploration_set == NEAR_ZERO_E  # type: ignore[attr-defined]
+            assert plan.action in NEAR_ZERO_E  # type: ignore[attr-defined]
+            greedy = plan.action == "SPELL_BREAKER_DIGITAL_ARREST"  # type: ignore[attr-defined]
+            assert plan.propensity == (1.0 - eps) * greedy + eps / 2  # type: ignore[attr-defined]
+            seen[(plan.selected_by, plan.action)] = True  # type: ignore[attr-defined]
+        assert {s.value for s, _ in seen} == {"GREEDY", "EXPLORE"}
+        assert any(a == "SPELL_BREAKER_INVESTMENT" for _, a in seen)  # explored off a*
