@@ -251,7 +251,8 @@ def plan_next(
     if best_value <= profile.stop_epsilon_paise:
         return result(STOP, StopReason.NO_POSITIVE_VALUE, None, None)
 
-    ties = [k for k, v in net.items() if v >= best_value - TIE_TOLERANCE_PAISE]
+    # docs/06 §6: a negative net never wins the tie-break (#333 review), so a* is in E (§10).
+    ties = [k for k, v in net.items() if v >= max(best_value - TIE_TOLERANCE_PAISE, 0.0)]
     greedy = min(ties, key=order_key)
 
     chosen, selected_by, propensity = greedy, SelectedBy.GREEDY, None
