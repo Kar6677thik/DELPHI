@@ -129,7 +129,9 @@ net_value(a) = R(p) − Q_k(p, a, S)
 
 **Selection.** a* = argmax_a net_value(a). Two values within 1 paise of each other count as a
 tie. Ties are broken by lower friction tier, then lower cost, then `source_key` in alphabetical
-order.
+order. A source with a negative net value never joins the tie, even within 1 paise of a positive
+best (possible only when `stop_epsilon_paise` is below 1 paise): the planner never chooses a
+probe whose expected cost exceeds its value, and a* stays in the exploration set E (§10).
 
 Exact ties are normal, not an edge case. When two probes both belong to the optimal k-step
 plan, their Q values are equal, because observation order does not matter. The tie-break then
@@ -200,7 +202,7 @@ The purpose is to log propensities so other probe policies can be evaluated off-
 
 ```
 Let a* be the greedy choice (not STOP).
-E = { a ∈ eligible : net_value(a) ≥ 0  and  tier(a) ≤ tier(a*) }      # a* ∈ E always
+E = { a ∈ eligible : net_value(a) ≥ 0  and  tier(a) ≤ tier(a*) }      # a* ∈ E always (§6)
 With probability ε (default 0.05): choose a uniformly from E          → selected_by = EXPLORE
 Otherwise: choose a*                                                   → selected_by = GREEDY
 propensity(a_chosen) = (1 − ε) · 1[a_chosen = a*] + ε / |E|
@@ -216,6 +218,9 @@ Rules:
   It depends on `payment_id`, not the session id. Simulator-generated payment ids are
   deterministic (doc 14 §1), so replays and evaluation reruns are exact.
 - If |E| = 1, then propensity = 1.0.
+- a* ∈ E holds because a negative net never wins the §6 tie-break (#333 review). Without that
+  rule, a stop threshold of 0 would let a lower-tier source with a net of, say, −0.3 paise beat a
+  best of +0.6 and fall outside E.
 - The plan returns E with the propensity (`PlanResult.exploration_set`), built from the float
   nets. Guardian stores it on the probe run (doc 17 `probe_runs.exploration_set`, #319): the
   stored candidates round their nets to the paise, so E can't be rebuilt from them exactly.
