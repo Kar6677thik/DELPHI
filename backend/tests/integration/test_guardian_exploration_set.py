@@ -5,6 +5,7 @@ candidates."""
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -15,10 +16,12 @@ from sqlalchemy.exc import IntegrityError
 
 from delphi.engine import CompiledProfile
 from delphi.engine.planner import exploration_set, explore
+from delphi.guardian import service as service_module
 from delphi.guardian.service import NextProbe
 from delphi.guardian.store import ProbeMode, SelectedBy, add_probe_run, list_probe_runs
 from delphi.guardian.tables import probe_runs
 
+from ..unit.test_planner import NEAR_ZERO_E, NEAR_ZERO_NETS, fix_nets
 from .test_guardian_service import GENUINE, UNSURE, Env, FixedPrior, _run, make_env
 
 
@@ -119,3 +122,47 @@ def test_the_database_refuses_an_e_that_does_not_fit_the_run(
             propensity=propensity,
             exploration_set=(other,) if outside else (key,),
         )
+
+
+def _seed_for(guardian: CompiledProfile, kind: str, action: str) -> int:
+    """A session seed whose first active planning step (`active` = 0, docs/06 §10) explores or
+    not, and lands on ``action``."""
+    for seed in range(10_000):
+        chosen, selected_by, _ = explore(
+            guardian, NEAR_ZERO_NETS, NEAR_ZERO_E[0], np.random.default_rng([seed, 0])
+        )
+        if selected_by.value == kind and chosen == action:
+            return seed
+    raise AssertionError(f"no seed gives {kind} {action}")
+
+
+@pytest.mark.parametrize(
+    ("kind", "action"),
+    [("GREEDY", NEAR_ZERO_E[0]), ("EXPLORE", NEAR_ZERO_E[1])],
+)
+def test_a_zero_stop_threshold_stores_an_e_holding_the_run_s_probe(
+    env: Env,
+    guardian: CompiledProfile,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    action: str,
+) -> None:
+    """#333 review: with a stop threshold of 0, a lower-tier net of −0.3 paise within 1 paise of
+    a +0.6 best used to win the tie-break and fall outside E, so the run's insert broke the
+    CHECK and the session took the fail-safe. Now the run is issued and stores E with it."""
+    fix_nets(monkeypatch, NEAR_ZERO_NETS)
+    seed = _seed_for(guardian, kind, action)
+    plan_step = service_module.plan_step
+
+    def zero_threshold(profile: CompiledProfile, belief: Any, **kw: Any) -> Any:
+        kw["rng_seed"] = seed
+        return plan_step(replace(profile, stop_epsilon_paise=0.0), belief, **kw)
+
+    monkeypatch.setattr(service_module, "plan_step", zero_threshold)
+    svc = env.service(FixedPrior(GENUINE, q=1.0, p_mule=None), UNSURE)
+    result = _run(env, svc, env.payment(50_000))
+    assert isinstance(result, NextProbe) and result.probe_key == action
+    run = _stored(env, result.probe_run_id)
+    eps = guardian.exploration_epsilon
+    assert (run.selected_by, tuple(run.exploration_set)) == (kind, NEAR_ZERO_E)
+    assert run.propensity == (1.0 - eps) * (action == NEAR_ZERO_E[0]) + eps / len(NEAR_ZERO_E)
