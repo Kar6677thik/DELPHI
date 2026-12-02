@@ -29,6 +29,7 @@ from sqlalchemy import create_engine, func, select, text, update
 
 from delphi.api.app import create_app
 from delphi.api.security import Principal, current_principal
+from delphi.engine import Ineligible
 from delphi.guardian.active import Ui
 from delphi.guardian.api import LiveGuardian, live_guardian
 from delphi.guardian.phone import PhoneChannel, PhoneHub
@@ -267,6 +268,28 @@ def _until(
 
 def _waiting(view: dict[str, Any]) -> dict[str, Any] | None:
     return next((r for r in view["probe_runs"] if r["status"] == "AWAITING_CUSTOMER"), None)
+
+
+# docs/16 `ProbeCandidateView` (#198): the fields of a candidates row, exactly.
+CANDIDATE_FIELDS = {
+    "source_key",
+    "eligible",
+    "ineligible_reason",
+    "cost_paise",
+    "voi_myopic_paise",
+    "net_value_paise",
+    "settle_pct",
+    "selected",
+}
+
+
+def _assert_typed_candidates(run: dict[str, Any]) -> None:
+    """An active run's stored candidates, as `GET /guardian/sessions/{id}` types them (#198)."""
+    candidates = run["candidates"]
+    assert candidates and all(set(c) == CANDIDATE_FIELDS for c in candidates)
+    assert [c["source_key"] for c in candidates if c["selected"]] == [run["probe_key"]]
+    reasons = {c["ineligible_reason"] for c in candidates if not c["eligible"]}
+    assert reasons and reasons <= {r.value for r in Ineligible}  # the engine's enum, never null
 
 
 # ---------------------------------------------------------------- the slot, access, validation
@@ -527,6 +550,7 @@ def test_the_phone_answers_each_probe_until_the_session_decides(env: Env) -> Non
             asked.append(run["probe_key"])
             path = f"{API}/{sid}/probe-responses"
             if not answered:  # the refusals, once, on a waiting run
+                _assert_typed_candidates(run)
                 bad = {"probe_run_id": run["id"], "answer": {"option_key": "NOT_AN_OPTION"}}
                 bad["client_signals"] = _signals(env, 1.0)
                 assert client.post(path, json=bad, headers=_key()).status_code == 422

@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager, suppress
 
 from fastapi import FastAPI
 
+from delphi.api.idempotency import document_required_idempotency_key
 from delphi.api.problems import (
     PROBLEM_RESPONSES,
     document_problem_media_type,
@@ -99,6 +100,7 @@ def create_app(
     )
     install_problem_handlers(app)
     document_problem_media_type(app)
+    document_required_idempotency_key(app)
     # Starlette runs the last-added middleware first: the request id wraps everything, so even
     # a CSRF rejection or a 429 carries one, and every response gets the security headers.
     app.state.rate_limit = RateLimits(
