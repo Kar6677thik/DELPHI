@@ -11,7 +11,7 @@ from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import Engine, inspect, text, update
+from sqlalchemy import Engine, event, inspect, text, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -24,6 +24,7 @@ from delphi.guardian.store import (
     SessionMode,
     SessionStatus,
     add_probe_run,
+    add_probe_runs,
     create_session,
     get_session,
     list_probe_runs,
@@ -280,3 +281,57 @@ def test_a_completed_run_has_an_outcome(env: Env) -> None:
             .where(probe_runs.c.id == run.id)
             .values(status="COMPLETED", outcome="ON_CALL_UNKNOWN_NUMBER", completed_at=T0)
         )
+
+
+def test_probe_runs_added_together_are_numbered_after_the_last_one(env: Env) -> None:
+    """#285: the passive phase adds its runs in one insert. They take the next numbers in the
+    order given, and a column only some of them set is SQL NULL in the others."""
+    session_id = env.new_session()
+    statements: list[str] = []
+    engine = env.sessions.kw["bind"]
+
+    def seen(*args: object) -> None:
+        statements.append(str(args[2]))
+
+    with env.sessions.begin() as s:
+        add_probe_run(s, env.clock, session_id, probe_key="CALL_STATUS", mode=ProbeMode.PASSIVE)
+    event.listen(engine, "before_cursor_execute", seen)
+    try:
+        with env.sessions.begin() as s:
+            added = add_probe_runs(
+                s,
+                env.clock,
+                session_id,
+                [
+                    {
+                        "probe_key": "DEVICE_POSTURE",
+                        "mode": ProbeMode.PASSIVE.value,
+                        "status": ProbeRunStatus.COMPLETED.value,
+                        "outcome": "CLEAN",
+                    },
+                    {
+                        "probe_key": "SESSION_BEHAVIOUR",
+                        "mode": ProbeMode.PASSIVE.value,
+                        "status": ProbeRunStatus.ERROR.value,
+                        "raw_response": {"error": "TIMEOUT"},
+                    },
+                ],
+            )
+    finally:
+        event.remove(engine, "before_cursor_execute", seen)
+    assert [(r.seq, r.probe_key) for r in added] == [
+        (2, "DEVICE_POSTURE"),
+        (3, "SESSION_BEHAVIOUR"),
+    ]
+    assert sum("INSERT INTO delphi.probe_runs" in q for q in statements) == 1
+    with env.owner.connect() as conn:
+        rows = conn.execute(
+            text(
+                "SELECT seq, raw_response IS NULL AS no_response, outcome"
+                " FROM delphi.probe_runs WHERE session_id = :s ORDER BY seq"
+            ),
+            {"s": session_id},
+        ).all()
+    assert [tuple(r) for r in rows] == [(1, True, None), (2, True, "CLEAN"), (3, False, None)]
+    with env.sessions.begin() as s:
+        assert add_probe_runs(s, env.clock, session_id, []) == []
