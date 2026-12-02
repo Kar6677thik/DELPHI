@@ -3,12 +3,14 @@ import { useState } from 'react';
 import { useActiveKbVersionId, useKbContent } from '../api/kb';
 import {
   useApproveBatch,
+  useFollowDrafting,
   useGenerateVariants,
   useRefreshQuestionBank,
   useReviewVariant,
   useVariants,
 } from '../api/questionBank';
 import type { QuestionVariantView, ReviewRequest } from '../api/types';
+import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { keyText } from '../lib/format';
@@ -74,6 +76,8 @@ export function QuestionBankPage() {
 
 function Draft() {
   const generate = useGenerateVariants();
+  const followed = useFollowDrafting(generate.data?.job_id);
+  const ended = followed.data?.status;
   const questions = useQuestionProbes();
   const [chosen, setProbe] = useState<string | null>(null);
   // Only a probe the ACTIVE KB still asks: after a KB change the choice falls back to the first.
@@ -145,9 +149,14 @@ function Draft() {
       )}
       {generate.isSuccess && (
         <p role="status" className="mt-3 text-[13px] text-soft">
-          Drafting started. The drafts appear below when the job ends.
+          {ended === 'SUCCEEDED'
+            ? 'Drafting ended. The drafts are below.'
+            : ended === 'FAILED' || ended === 'CANCELLED'
+              ? `The drafting ${ended === 'FAILED' ? 'failed' : 'was cancelled'}. See Admin → Jobs.`
+              : 'Drafting started. The drafts appear below when the job ends.'}
         </p>
       )}
+      <JobFollowAlert job={followed} />
     </div>
   );
 }
@@ -419,7 +428,7 @@ function Batch() {
         className={`mt-3 ${PRIMARY}`}
         disabled={batch.isPending || waiting === undefined || waiting.length === 0}
         onClick={() => {
-          batch.mutate(undefined);
+          batch.mutate((waiting ?? []).map((v) => v.id));
         }}
       >
         Approve batch
@@ -427,6 +436,12 @@ function Batch() {
       {batch.isError && (
         <div className="mt-3">
           <ProblemAlert error={batch.error} title="Could not make the KB version" />
+          {waiting?.length === 0 && (
+            <p className="mt-2 text-[13px] text-soft">
+              No approved variant is waiting now, so the batch may have gone through before the
+              error. Look for a new CANDIDATE on the KB page.
+            </p>
+          )}
         </div>
       )}
       {batch.isSuccess && (

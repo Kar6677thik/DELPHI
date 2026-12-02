@@ -438,6 +438,103 @@ describe('the question bank review', () => {
     expect(screen.getByRole('button', { name: 'Approve batch' })).toBeDisabled();
   });
 
+  it('follows its own drafting job, and refreshes the queue when it ends', async () => {
+    const seen = serve([]);
+    let status = 'RUNNING';
+    server.use(
+      http.get('/api/v1/jobs/:id', ({ params }) =>
+        HttpResponse.json({
+          id: String(params.id),
+          type: 'LLM_QUESTION_VARIANTS',
+          status,
+          progress: status === 'SUCCEEDED' ? 1 : 0,
+          result: null,
+          error: null,
+          attempts: 1,
+          created_at: '2026-11-26T10:00:00Z',
+          finished_at: null,
+        }),
+      ),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByRole('option', { name: 'Collect intent check' });
+    await user.click(screen.getByRole('button', { name: 'Draft' }));
+    expect(await screen.findByText(/Drafting started/)).toBeVisible();
+    const before = seen.lists.length;
+    status = 'SUCCEEDED';
+    // The job is read once a second, so the end shows within a poll or two.
+    expect(
+      await screen.findByText('Drafting ended. The drafts are below.', undefined, {
+        timeout: 3000,
+      }),
+    ).toBeVisible();
+    await waitFor(() => {
+      expect(seen.lists.length).toBeGreaterThan(before);
+    });
+  });
+
+  it('reuses the batch key only while the same variants wait', async () => {
+    const first = variant({ status: 'APPROVED' });
+    const second = variant({ id: '01930000-0000-7000-8000-0000000000b9', status: 'APPROVED' });
+    let approved = [first];
+    const keys: (string | null)[] = [];
+    serve([]);
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        return HttpResponse.json({
+          items: status === 'APPROVED' ? approved : [],
+          next_cursor: null,
+        });
+      }),
+      http.post('/api/v1/question-bank/approve-batch', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        return HttpResponse.error();
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    expect(await screen.findByText(/1 approved variant is waiting/)).toBeVisible();
+    const button = screen.getByRole('button', { name: 'Approve batch' });
+    await user.click(button);
+    expect(await screen.findByText('Could not make the KB version')).toBeVisible();
+    await user.click(button); // a retry of the same batch: the same key
+    await waitFor(() => {
+      expect(keys).toHaveLength(2);
+    });
+    // Another variant is approved meanwhile: pressing again is a new batch, with a new key.
+    approved = [first, second];
+    await user.click(screen.getByRole('button', { name: 'Approve batch' }));
+    expect(await screen.findByText(/2 approved variants are waiting/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Approve batch' }));
+    await waitFor(() => {
+      expect(keys.length).toBeGreaterThanOrEqual(4);
+    });
+    expect(keys[1]).toBe(keys[0]);
+    expect(keys[3]).not.toBe(keys[0]);
+  });
+
+  it('says a failed batch may have gone through when nothing is waiting any more', async () => {
+    let approved = [variant({ status: 'APPROVED' })];
+    serve([]);
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        return HttpResponse.json({
+          items: status === 'APPROVED' ? approved : [],
+          next_cursor: null,
+        });
+      }),
+      http.post('/api/v1/question-bank/approve-batch', () => {
+        approved = []; // the server made the CANDIDATE; the answer is lost
+        return HttpResponse.error();
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByText(/1 approved variant is waiting/);
+    await user.click(screen.getByRole('button', { name: 'Approve batch' }));
+    expect(await screen.findByText(/the batch may have gone through/)).toBeVisible();
+  });
+
   it('bundles the approved variants into a candidate KB version', async () => {
     const seen = serve([], [variant({ status: 'APPROVED' })]);
     const { user } = renderApp('/kb/questions');

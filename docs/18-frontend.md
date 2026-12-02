@@ -50,15 +50,19 @@ refresh (another card's review, a `job.updated`) until the reviewer presses "Ref
 also when the refusal arrives after such a refresh has already taken the card away. "Draft new variants" picks one of the
 ACTIVE KB's question probes (its sources with `question: true`; if the KB changes and drops
 the one chosen, the first one is chosen) and languages and starts
-`LLM_QUESTION_VARIANTS`; the drafts appear when the job ends (`job.updated` invalidates
-`['question-bank']`). "Approve batch" counts what the server says the batch would take
+`LLM_QUESTION_VARIANTS`; the page follows that job (`GET /jobs/{id}`, with "Check again" if it
+can't be read), says when it ends, and refreshes the lists then. Not every `job.updated` does
+(#308 review). "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
 CANDIDATE, named in its result. Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
 and the button stays disabled (never a "0", nor a stale count). "Draft" and "Approve batch" keep their
 `Idempotency-Key` until the request works: pressing again after a failure (a lost response)
 sends the same key, so the server replays the first result instead of starting a second job or
-candidate; a success or a different request takes a new key. The question probes come from the
+candidate; a success or a different request takes a new key. For "Approve batch" the request is
+the set of variants the page counted as waiting: once that set changes, pressing again is a new
+batch. A failed batch that leaves nothing waiting may have gone through, and the page says to look
+for a new CANDIDATE on the KB page. The question probes come from the
 ACTIVE version, found by reading `GET /kb/versions` page by page until it turns up.
 Everyone with `view` reads the queue; the controls render only with `fde`.
 

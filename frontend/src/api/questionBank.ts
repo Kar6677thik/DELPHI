@@ -2,6 +2,7 @@ import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-q
 import { useMemo, useRef } from 'react';
 
 import { apiFetch, getJson } from './client';
+import { useFollowedJob } from './jobs';
 import type {
   BatchView,
   GenerateQueued,
@@ -67,8 +68,16 @@ function useActionKey() {
   );
 }
 
-/** A keyed action that refreshes the lists after it, whether it worked or not. */
-function useBankAction<I, O>(path: string, body: (input: I) => unknown) {
+/**
+ * A keyed action that refreshes the lists after it, whether it worked or not. `identity` names
+ * what the action is about when the body doesn't (Approve batch sends `{}`): the key is reused
+ * only for a retry of the same thing (#308 review).
+ */
+function useBankAction<I, O>(
+  path: string,
+  body: (input: I) => unknown,
+  identity: (input: I) => unknown = () => null,
+) {
   const client = useQueryClient();
   const key = useActionKey();
   const refresh = () => {
@@ -77,7 +86,7 @@ function useBankAction<I, O>(path: string, body: (input: I) => unknown) {
   return useMutation({
     mutationFn: (input: I) => {
       const sent = body(input);
-      return post<O>(path, sent, key.keyFor([path, sent]));
+      return post<O>(path, sent, key.keyFor([path, sent, identity(input)]));
     },
     onSuccess: () => {
       key.done();
@@ -93,6 +102,14 @@ export function useRefreshQuestionBank() {
   return () => {
     void client.invalidateQueries({ queryKey: QUESTION_BANK_KEY });
   };
+}
+
+/**
+ * The drafting job this page started, followed until it ends; then the question bank's lists
+ * refresh. Only its own job does that, not every `job.updated` (#308 review).
+ */
+export function useFollowDrafting(jobId: string | null | undefined) {
+  return useFollowedJob(jobId, QUESTION_BANK_KEY);
 }
 
 /** `POST /question-bank/generate`: an `LLM_QUESTION_VARIANTS` job; drafts arrive as it ends. */
@@ -126,7 +143,16 @@ export function useReviewVariant(
   });
 }
 
-/** `POST /question-bank/approve-batch`: a CANDIDATE KB version with the approved variants. */
+/**
+ * `POST /question-bank/approve-batch`: a CANDIDATE KB version with the approved variants. The
+ * input is the waiting variants' ids as the page counted them: a retry with the same ones keeps
+ * the key, so a lost answer replays; once the waiting set has changed, pressing again is a new
+ * batch, not a replay of the old one (#308 review).
+ */
 export function useApproveBatch() {
-  return useBankAction<undefined, BatchView>('/question-bank/approve-batch', () => ({}));
+  return useBankAction<readonly string[], BatchView>(
+    '/question-bank/approve-batch',
+    () => ({}),
+    (waiting) => waiting,
+  );
 }
