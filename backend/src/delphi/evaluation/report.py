@@ -66,6 +66,11 @@ CAVEATS = (
     "construction. A real deployment must elicit its own numbers.",
     "The engine assumes naive Bayes: observations are independent given the hypothesis.",
     "Unresolved holds count as +∞ in the hold resolution times (docs/22 §4).",
+    "Evidence is read from one reference bank in which nothing is stopped (docs/22 §3). A "
+    "fraud's earlier payments went through there, so a later one can show a payee "
+    "relationship that hides it, and its mule's account shows inbound fan-in, fast dwell and "
+    "shared devices that expose it. Either can favour or count against the policy that stops "
+    "more; the net direction is mixed.",
 )
 
 
