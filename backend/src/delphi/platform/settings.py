@@ -72,7 +72,9 @@ class Settings(BaseSettings):
     # The image sets /app/static (docs/23 §2). If it holds no index.html, nothing is served.
     static_dir: Path = _REPO_DIR / "frontend" / "dist"
 
-    db_pool_size: int = Field(default=5, ge=1, le=50)
+    # At least 2 (plus as many again in overflow): a RUN_BACKTEST holds two connections while it
+    # replays, its locked transaction and its read snapshot, and the lease heartbeat needs one more.
+    db_pool_size: int = Field(default=5, ge=2, le=50)
     db_connect_timeout_s: int = Field(default=5, ge=1, le=60)
     # A pooled connection idle this long is checked before use (0: every checkout). One used
     # more recently is trusted, saving a round trip per checkout (#285, docs/23 §4).
@@ -158,11 +160,19 @@ class Settings(BaseSettings):
     scout_backtest_max_attempts: int = Field(default=6, ge=1, le=10)
     # CFCFRMS tickets CHASE_RETRACE settles per run, oldest sent first (docs/10 §5, #263).
     chase_tickets_per_run: int = Field(default=200, ge=1, le=10_000)
+    # Open operations CHASE_RETRACE re-traces per transaction and per run (docs/10 §5 step 5,
+    # bounded after #263): each re-trace reads the operation's ledger, so a batch is small.
+    chase_retrace_batch: int = Field(default=10, ge=1, le=200)
+    chase_retrace_max_per_run: int = Field(default=50, ge=1, le=2_000)
     # The ACCOUNT_REVIEW sweep (docs/09 §1, #109), bounded after #263: reviews opened per
     # transaction and per run, and how old a complaint may be and still open a review.
     review_sweep_batch: int = Field(default=25, ge=1, le=500)
     review_sweep_max_per_run: int = Field(default=100, ge=1, le=5_000)
     review_complaint_lookback_days: int = Field(default=30, ge=1, le=365)
+    # A candidate whose review fails to open waits retry_base_s, doubling with each failed
+    # attempt up to retry_max_s, so it cannot block the sweep (#290).
+    review_retry_base_s: int = Field(default=60, ge=1, le=86_400)
+    review_retry_max_s: int = Field(default=3_600, ge=1, le=7 * 86_400)
     # MULE_SWEEP (docs/13 §6, #252), bounded after #263: accounts rescored per transaction and
     # per run. A run rescores the accounts whose score is older than mule_sweep_interval_min.
     mule_sweep_batch: int = Field(default=200, ge=1, le=2_000)

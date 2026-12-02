@@ -60,6 +60,14 @@ NOT_MEASURED = (
     ("Golden-hour recovery ratio, tracing delay", "needs the Chase loop (#112, #113)"),
     ("Wrongful liens", "needs the Chase loop (#112, #113)"),
 )
+# Listed with them when the run leaves it undefined, as the replay does today.
+NO_DD_PACK = (
+    "Due-diligence completeness",
+    "the replay opens no cases, so there is no DD pack to check (docs/09 §7)",
+)
+_NO_DD_PACK = (
+    "Not measured: the replay opens no cases, so there is no DD pack to check (docs/09 §7)."
+)
 CAVEATS = (
     "The data is synthetic, and fraud is oversampled.",
     "The response models are perturbations of KB v1, so the KB is roughly right by "
@@ -165,6 +173,34 @@ def _ci_note(results: Results, metric: str, ok: Callable[[float], bool], kind: K
     )
 
 
+def _paired_note(
+    results: Results,
+    metric: str,
+    other: str,
+    ok: Callable[[float, float], bool],
+    *,
+    lower_is_better: bool,
+) -> str:
+    """Whether a target against a baseline holds at the ends of both 95% CIs: DELPHI's worst end
+    against the baseline's best. If it does not, the point estimates alone decide the verdict,
+    and the statement says so."""
+    mine = results.get(DELPHI, {}).get(metric)
+    theirs = results.get(other, {}).get(metric)
+    if mine is None or theirs is None:
+        return ""
+    mine_end, their_end = (mine.high, theirs.low) if lower_is_better else (mine.low, theirs.high)
+    if mine_end is None or their_end is None or ok(mine_end, their_end):
+        return ""
+    return (
+        f" The 95% CIs of DELPHI and {other} do not separate at this threshold, so the result "
+        "is not conclusive."
+    )
+
+
+def _with(result: TargetResult, note: str) -> TargetResult:
+    return TargetResult(result.target, result.threshold, result.verdict, result.statement + note)
+
+
 def _result(target: str, threshold: str, met: bool, text: str, missed: str = "") -> TargetResult:
     if met:
         return TargetResult(target, threshold, Verdict.MET, f"Met. {text}.")
@@ -188,7 +224,22 @@ def _genuine_hold(results: Results, targets: TargetsConfig) -> TargetResult:
     holds = f"DELPHI holds {fmt(d, Kind.SHARE)} of genuine payments, B1 {fmt(b, Kind.SHARE)}"
     money = f"DELPHI prevents {fmt(dp, Kind.RUPEES)} of fraud, B1 {fmt(bp, Kind.RUPEES)}"
     if lower and prevents:
-        return _result(target, threshold, True, f"{holds}; {money}")
+        # Both conditions must hold at the CI ends: fewer genuine holds, and at least B1's fraud
+        # prevented (DELPHI's lower end against B1's upper end).
+        note = _paired_note(
+            results,
+            "genuine_hold_rate",
+            B1,
+            lambda dh, bl: dh <= (1 - reduction) * bl,
+            lower_is_better=True,
+        ) or _paired_note(
+            results,
+            "fraud_prevented_paise",
+            B1,
+            lambda dl, bh: dl >= bh,
+            lower_is_better=False,
+        )
+        return _with(_result(target, threshold, True, f"{holds}; {money}"), note)
     why = []
     if not lower:
         why.append(f"the genuine-hold rate is not {reduction:.0%} lower ({holds})")
@@ -209,7 +260,15 @@ def _coercion(results: Results, targets: TargetsConfig) -> TargetResult:
         f"DELPHI catches {fmt(d, Kind.SHARE)} of coercion payments whose OTP passes, "
         f"B2 {fmt(b, Kind.SHARE)}"
     )
-    return _result(target, threshold, d >= multiple * b, text, f", below {multiple:g}× B2")
+    result = _result(target, threshold, d >= multiple * b, text, f", below {multiple:g}× B2")
+    if result.verdict is not Verdict.MET:
+        return result
+    return _with(
+        result,
+        _paired_note(
+            results, metric, B2, lambda dl, bh: dl >= multiple * bh, lower_is_better=False
+        ),
+    )
 
 
 def _resolution(results: Results, targets: TargetsConfig) -> TargetResult:
@@ -222,7 +281,25 @@ def _resolution(results: Results, targets: TargetsConfig) -> TargetResult:
     d, b = values
     met = not math.isinf(d) and (math.isinf(b) or d <= fraction * b)
     text = f"DELPHI's median is {fmt(d, Kind.MINUTES)}, B1's {fmt(b, Kind.MINUTES)}"
-    return _result(target, threshold, met, text, f", above 1/{1 / fraction:g} of B1")
+    result = _result(target, threshold, met, text, f", above 1/{1 / fraction:g} of B1")
+    if result.verdict is not Verdict.MET:
+        return result
+    if math.isinf(b):
+        return _with(
+            result,
+            " B1 leaves at least half its holds unresolved, so its median is unbounded and any "
+            "finite median meets this target: it says little on its own.",
+        )
+    return _with(
+        result,
+        _paired_note(
+            results,
+            metric,
+            B1,
+            lambda dh, bl: not math.isinf(dh) and (math.isinf(bl) or dh <= fraction * bl),
+            lower_is_better=True,
+        ),
+    )
 
 
 def _label_coverage(results: Results, targets: TargetsConfig) -> TargetResult:
@@ -235,7 +312,10 @@ def _label_coverage(results: Results, targets: TargetsConfig) -> TargetResult:
     (d,) = values
     text = (
         f"DELPHI's label coverage is {fmt(d, Kind.SHARE)} "
-        f"(B1 {fmt(_value(results, B1, metric), Kind.SHARE)})"
+        f"(B1 {fmt(_value(results, B1, metric), Kind.SHARE)}). DELPHI's in-session declines "
+        "count as held but never reach the queue, so they have no label here, which counts "
+        "against DELPHI; every policy's other holds are labelled through the same queue, so "
+        "the baselines are not complaint-only as in docs/12 §4"
     )
     result = _result(target, threshold, d >= floor, text, f", below {fmt(floor, Kind.SHARE)}")
     note = _ci_note(results, metric, lambda v: v >= floor, Kind.SHARE)
@@ -256,7 +336,7 @@ def _due_diligence(results: Results, targets: TargetsConfig) -> TargetResult:
     target, threshold = "Due-diligence completeness", fmt(complete, Kind.SHARE)
     values = _values(results, [(DELPHI, "dd_pack_completeness")])
     if isinstance(values, str):
-        return TargetResult(target, threshold, Verdict.NOT_MEASURED, values)
+        return TargetResult(target, threshold, Verdict.NOT_MEASURED, _NO_DD_PACK)
     (d,) = values
     text = f"{fmt(d, Kind.SHARE)} of DELPHI's decisions have a complete DD pack"
     return _result(target, threshold, d >= complete, text)
@@ -308,7 +388,10 @@ def render_report(
             probe = key[len(INFO_YIELD) + 1 : -1]
             lines.append(f"| {probe} | {cell(results[DELPHI][key], Kind.NUMBER)} |")
     lines += ["", "Not measured in this run:", ""]
-    lines += [f"- {metric}: {why}." for metric, why in NOT_MEASURED]
+    unmeasured = list(NOT_MEASURED)
+    if _value(results, DELPHI, "dd_pack_completeness") is None:
+        unmeasured.append(NO_DD_PACK)
+    lines += [f"- {metric}: {why}." for metric, why in unmeasured]
     lines += ["", "## Pre-registered targets (docs/22 §5)", ""]
     lines += ["| Target | Threshold | Verdict |", "|---|---|---|"]
     assessed = assess_targets(results, targets)

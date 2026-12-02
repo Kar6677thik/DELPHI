@@ -100,7 +100,8 @@ Ask = Callable[[str], str]
 
 
 class Policy(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...  # read-only, so a frozen dataclass is a Policy too
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision: ...
 
