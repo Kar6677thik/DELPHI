@@ -48,8 +48,10 @@ chosen from the list):
 - the markdown report's download (`GET /evaluations/{id}/report`).
 
 An admin runs one on the `test` profile, and the page follows the job until its results show.
-Still to come: the doc 22 §6 charts (genuine-hold rate against fraud recall, the resolution-time
-distribution, the yield per probe, label coverage).
+Below the tables, the doc 22 §6 charts (Recharts): genuine-hold rate against fraud recall, the
+median and p90 resolution times, DELPHI's yield per probe, and label coverage. Each is a figure
+with a caption and a `role="img"` label that states its values; the charts take no keyboard focus
+(the figure is one image to assistive technology), and every value is also in the tables.
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
