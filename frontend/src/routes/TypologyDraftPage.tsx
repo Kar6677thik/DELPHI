@@ -578,6 +578,9 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
   // Why a finished job left no new report: it skipped (the draft moved on, or no ACTIVE KB), or
   // it replayed but its guarded write found the draft changed meanwhile (`written: false`).
   const noReport = noReportReason(followed.data?.result ?? null);
+  // A reused job's SUCCEEDED (from the POST) proves no report until its result has been read,
+  // unless the draft already holds this revision's report (#309 review).
+  const confirmed = followed.data !== undefined || draft.backtested_revision === draft.revision;
   const report = draft.backtest_report as Report | null;
   const stale = report !== null && draft.backtested_revision !== draft.revision;
   const canRun =
@@ -609,7 +612,7 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
       </p>
       {backtest.isSuccess && (
         <p role="status" className="mt-3 text-[13px] text-soft">
-          {backtestMessage(backtest.data.created, status, noReport)}
+          {backtestMessage(backtest.data.created, status, noReport, confirmed)}
         </p>
       )}
       {backtest.isError && (
@@ -703,9 +706,12 @@ export function backtestMessage(
   created: boolean,
   status: string | undefined,
   noReport: string | null = null,
+  confirmed = true,
 ): string {
   if (status === 'SUCCEEDED' && noReport !== null)
     return `The backtest ended without a new report: ${noReport}.`;
+  if (status === 'SUCCEEDED' && !confirmed)
+    return 'The backtest has ended. Checking whether it left a new report…';
   if (status === 'SUCCEEDED') return 'The backtest ended. Its report is below.';
   if (status === 'FAILED' || status === 'CANCELLED')
     return 'The backtest did not finish. Asking again starts a new one.';

@@ -598,6 +598,27 @@ describe('the typology draft editor', () => {
     expect(screen.queryByText(/Backtest started/)).toBeNull();
   });
 
+  it("waits for a reused backtest's result before saying its report is below", async () => {
+    serve(draft({ backtested_revision: null, backtest_report: null }));
+    server.use(
+      http.post('/api/v1/typology-drafts/:id/backtest', () =>
+        HttpResponse.json(
+          { job_id: crypto.randomUUID(), created: false, status: 'SUCCEEDED' },
+          { status: 202 },
+        ),
+      ),
+      http.get('/api/v1/jobs/:id', ({ request }) =>
+        problem(404, 'Not Found', 'NOT_FOUND', 'No such job.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Backtest' });
+    await user.click(within(section).getByRole('button', { name: 'Backtest revision 2' }));
+    expect(await within(section).findByText('No such job.')).toBeVisible();
+    expect(within(section).getByText(/Checking whether it left a new report/)).toBeVisible();
+    expect(within(section).queryByText(/report is below/)).toBeNull();
+  });
+
   it('shows a viewer the draft with its inputs disabled', async () => {
     setMockSession('viewer');
     serve();
@@ -653,6 +674,11 @@ describe('the editor helpers', () => {
     expect(backtestMessage(true, 'SUCCEEDED', 'it did not run (no ACTIVE KB version)')).toBe(
       'The backtest ended without a new report: it did not run (no ACTIVE KB version).',
     );
+  });
+
+  it('does not claim a report from a reused job before its result is read', () => {
+    expect(backtestMessage(false, 'SUCCEEDED', null, false)).toMatch(/Checking whether/);
+    expect(backtestMessage(false, 'SUCCEEDED', null, true)).toMatch(/report is below/);
   });
 
   it('tells a backtest that wrote no report from one that did', () => {

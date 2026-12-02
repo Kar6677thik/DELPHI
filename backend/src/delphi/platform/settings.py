@@ -72,7 +72,9 @@ class Settings(BaseSettings):
     # The image sets /app/static (docs/23 §2). If it holds no index.html, nothing is served.
     static_dir: Path = _REPO_DIR / "frontend" / "dist"
 
-    db_pool_size: int = Field(default=5, ge=1, le=50)
+    # At least 2 (plus as many again in overflow): a RUN_BACKTEST holds two connections while it
+    # replays, its locked transaction and its read snapshot, and the lease heartbeat needs one more.
+    db_pool_size: int = Field(default=5, ge=2, le=50)
     db_connect_timeout_s: int = Field(default=5, ge=1, le=60)
     # Readiness DB ping budget (docs/20 §3).
     ready_db_timeout_ms: int = Field(default=500, ge=50, le=10_000)
