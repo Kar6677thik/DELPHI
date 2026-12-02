@@ -241,6 +241,45 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     expect(screen.queryByText('Could not approve the liens')).toBeNull();
   });
 
+  it('lets the investigator choose and approve again after a lost reply that committed', async () => {
+    setMockSession('investigator');
+    let committed = false;
+    const sent: { ids: unknown; key: string | null }[] = [];
+    const second = lien({
+      id: '01930000-0000-7000-8000-00000000e002',
+      candidate_id: NOT_RECOMMENDED.id,
+      account_id: SHOP,
+    });
+    let liens: ChaseLien[] = [];
+    server.use(
+      http.get(URL, () => HttpResponse.json(chase({ liens, version: liens.length + 1 }))),
+      http.post(`${URL}/liens`, async ({ request }) => {
+        const body = (await request.json()) as { candidate_ids: unknown };
+        sent.push({ ids: body.candidate_ids, key: request.headers.get('Idempotency-Key') });
+        if (!committed) {
+          committed = true;
+          liens = [lien()];
+          return HttpResponse.error(); // it commits, but the answer is lost on the way
+        }
+        liens = [lien(), second];
+        return HttpResponse.json(chase({ liens, version: 3 }));
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve selected (1)' }));
+    const table = within(await screen.findByRole('table', { name: /Liens/ }));
+    expect(await table.findByRole('row', { name: /••••a111/ })).toBeVisible();
+    // The remaining candidate can be chosen and approved, under a new key.
+    const box = screen.getByRole('checkbox', { name: 'Select account ••••b222' });
+    await user.click(box);
+    expect(box).toBeChecked();
+    await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
+    expect(await table.findByRole('row', { name: /••••b222/ })).toBeVisible();
+    expect(sent).toHaveLength(2);
+    expect(sent[1]?.ids).toEqual([NOT_RECOMMENDED.id]);
+    expect(sent[1]?.key).not.toBe(sent[0]?.key);
+  });
+
   it('keeps the operation on screen when a refresh fails', async () => {
     setMockSession('investigator');
     let fail = false;

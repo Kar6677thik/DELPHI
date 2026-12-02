@@ -202,6 +202,12 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
   const chosen = (committed ? null : picked) ?? defaultSelection(free, chase.max_liens_per_round);
   const selected = free.filter((c) => chosen.has(c.id));
   const toggle = (id: string) => {
+    if (committed) {
+      // The unanswered approval went through: settle it, so the selection below (the default
+      // it restarted from) is the investigator's to change, and a new approval gets a new key.
+      approve.reset();
+      setLast(null);
+    }
     const next = new Set(selected.map((c) => c.id));
     if (next.has(id)) next.delete(id);
     else next.add(id);
