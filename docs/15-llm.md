@@ -116,8 +116,11 @@ Option keys MUST equal the source probe's keys exactly.
    or more letters); a phone number is ten or more digits, in any script, grouped by spaces, dots,
    dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass, when a
    date or time stands on its own: a date and its time together (`29.11.2026 (5.30 pm)`) with no
-   digit within that grouping on either side. One next to other digits (`2026-11-29-12`,
-   `98765 2026-11-29`) is part of that digit run, so its digits count toward a phone number.
+   digit within that grouping on its left, and none joined by a dash or a dot on its right. One
+   next to other digits that way (`2026-11-29-12`, `98765 2026-11-29`) is part of that digit
+   run, so its digits count toward a phone number. A space or a bracket after a date starts
+   something new (`2026-11-29 (12 attempts)`), and on the right of a time, digits join only
+   what follows its colon.
    Variants are *never* auto-approved.
 
 Validation results are stored in `llm_calls.validation`.
