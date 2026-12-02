@@ -40,6 +40,17 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
 | `/admin` | Admin | `admin` | users, datasets, sensing training, demo story runner, demo reset, jobs |
 
+**The evaluation page (#125):** `/evaluation` shows the newest run of `GET /evaluations` (or one
+chosen from the list):
+- the doc 22 §4 metrics for B1, B2 and DELPHI, each "value [low, high]" (95% CI), with "∞" for an
+  unresolved hold's resolution time and "n/a" where a metric is undefined;
+- the ablations' table, DELPHI's information yield per probe, and the caveats;
+- the markdown report's download (`GET /evaluations/{id}/report`).
+
+An admin runs one on the `test` profile, and the page follows the job until its results show.
+Still to come: the doc 22 §6 charts (genuine-hold rate against fraud recall, the resolution-time
+distribution, the yield per probe, label coverage).
+
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
   of 50, then "50+"; there is no count endpoint), "Run the Scout now" (`POST /scout/runs`, `fde`),
