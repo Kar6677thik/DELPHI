@@ -67,7 +67,8 @@ Before batching, scoring the stream row by row took about 106 minutes.
 `docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
 never overwrites an `eval` report. It uses no database. The replay's seed is
 `evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
-the report's commit is `DELPHI_VERSION`, else the checkout's `git rev-parse HEAD`. Not measured
+the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
+one, since its report is committed (a `test` run says `unknown`). Not measured
 yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
 liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
 no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
