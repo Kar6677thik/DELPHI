@@ -9,6 +9,7 @@ import {
   goldenHourLabel,
   maskAccount,
   recoveredPaise,
+  sameCandidates,
 } from '../src/routes/ChasePage';
 import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
@@ -175,6 +176,87 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     renderApp(`/chase/${OP}`);
     expect(await screen.findByRole('button', { name: 'Approve selected (10)' })).toBeEnabled();
     expect(screen.getByRole('checkbox', { name: 'Select account ••••a010' })).not.toBeChecked();
+  });
+
+  it('shows an account the sweep has not scored as not scored, and leaves it unselected', async () => {
+    setMockSession('investigator');
+    // Ranked and recommended on the fallback score, but stored without a p_mule (docs/10 §4).
+    const unscored = candidate({ p_mule: null, recommended: true });
+    server.use(
+      http.get(URL, () => HttpResponse.json(chase({ candidates: [unscored, NOT_RECOMMENDED] }))),
+    );
+    renderApp(`/chase/${OP}`);
+    const row = await screen.findByRole('row', { name: /••••a111/ });
+    expect(within(row).getAllByText('Not scored')).toHaveLength(2); // the score and the status
+    expect(within(row).queryByText('Recommended')).toBeNull();
+    expect(screen.getByRole('checkbox', { name: 'Select account ••••a111' })).not.toBeChecked();
+    expect(screen.getByRole('button', { name: 'Approve selected (0)' })).toBeDisabled();
+  });
+
+  it('keeps the selection while an approval is in flight', async () => {
+    setMockSession('investigator');
+    let answer: (() => void) | undefined;
+    let placed = false;
+    server.use(
+      http.get(URL, () =>
+        HttpResponse.json(placed ? chase({ liens: [lien()], version: 2 }) : chase()),
+      ),
+      http.post(
+        `${URL}/liens`,
+        () =>
+          new Promise<Response>((resolve) => {
+            answer = () => {
+              placed = true;
+              resolve(HttpResponse.json(chase({ liens: [lien()], version: 2 })));
+            };
+          }),
+      ),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve selected (1)' }));
+    expect(await screen.findByRole('button', { name: 'Approving…' })).toBeDisabled();
+    expect(screen.getByRole('checkbox', { name: 'Select account ••••b222' })).toBeDisabled();
+    expect(screen.getByText('Approving the selected liens…')).toHaveAttribute('role', 'status');
+    answer?.();
+    const liens = within(await screen.findByRole('table', { name: /Liens/ }));
+    expect(await liens.findByRole('row', { name: /Placed/ })).toBeVisible();
+  });
+
+  it('drops the error of an unanswered approval once the re-read shows it committed', async () => {
+    setMockSession('investigator');
+    let committed = false;
+    server.use(
+      http.get(URL, () =>
+        HttpResponse.json(committed ? chase({ liens: [lien()], version: 2 }) : chase()),
+      ),
+      http.post(`${URL}/liens`, () => {
+        committed = true; // it commits, but the answer is lost on the way
+        return HttpResponse.error();
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Approve selected (1)' }));
+    const liens = within(await screen.findByRole('table', { name: /Liens/ }));
+    expect(await liens.findByRole('row', { name: /Placed/ })).toBeVisible();
+    expect(screen.queryByText('Could not approve the liens')).toBeNull();
+  });
+
+  it('keeps the operation on screen when a refresh fails', async () => {
+    setMockSession('investigator');
+    let fail = false;
+    server.use(
+      http.get(URL, ({ request }) =>
+        fail
+          ? problem(503, 'Service Unavailable', 'NOT_INITIALISED', 'Try again.', request.url)
+          : HttpResponse.json(chase()),
+      ),
+    );
+    const { queryClient } = renderApp(`/chase/${OP}`);
+    await screen.findByRole('button', { name: 'Approve selected (1)' });
+    fail = true;
+    await queryClient.refetchQueries();
+    expect(await screen.findByText('Could not refresh the chase')).toBeVisible();
+    expect(screen.getByRole('button', { name: 'Approve selected (1)' })).toBeVisible();
   });
 
   it('retries an unanswered approval with the same key and candidates', async () => {
@@ -345,5 +427,12 @@ describe('the Chase screen’s figures', () => {
       'Failed funds moved',
     );
     expect(candidateStatus(candidate({ recommended: null }), undefined)).toBe('Not scored');
+    expect(candidateStatus(candidate({ p_mule: null }), undefined)).toBe('Not scored');
+  });
+
+  it('takes the same candidates in another order for the same approval', () => {
+    expect(sameCandidates(['a', 'b'], ['b', 'a'])).toBe(true);
+    expect(sameCandidates(['a', 'b'], ['a'])).toBe(false);
+    expect(sameCandidates(['a', 'a'], ['a', 'b'])).toBe(false);
   });
 });

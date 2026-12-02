@@ -223,16 +223,20 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
 
 **Implementation (#115, part 1).** `/chase/:id` (`ChasePage`) shows what `ChaseView` carries
 today:
-- the status, the golden-hour timer and the gauge (the PLACED liens' total of the reported loss);
-- the candidates table, in the server's order (by rank). Every recommended candidate without a
-  lien is selected by default. "Approve selected" and the checkboxes are shown only with
-  `chase:write`, and only while the operation is OPEN;
+- the status, the golden-hour timer and the gauge: the liens placed by the end of the golden
+  hour, released since or not, of the reported loss;
+- the candidates table, in the server's order (by rank). The recommended candidates without a
+  lien are selected by default, best first, up to `max_liens_per_round` (from `ChaseView`; the
+  server refuses more with a 422). An account the sweep has not scored yet (`p_mule` null)
+  shows "Not scored" as its score and its status, and is not selected by default: its rank
+  rests on the fallback score. "Approve selected" and the checkboxes are shown only with
+  `chase:write`, and only while the operation is OPEN; the checkboxes are disabled while an
+  approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
 
 The screen re-reads the operation on `chase.updated` and `chase.lien.updated`. Still to come,
-with the fields `ChaseView` does not carry yet: the graph, the candidates' bank, the
-`max_liens_per_round` cap on the default selection (the server refuses more with a 422), and the
-live feed.
+with the fields `ChaseView` does not carry yet: the graph, the candidates' bank and the live
+feed.
 
 ## 8. Inbound side (receiving bank)
 

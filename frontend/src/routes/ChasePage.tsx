@@ -9,7 +9,7 @@ import {
   type ChaseLien,
   type ChaseView,
 } from '../api/chase';
-import { MoneyText } from '../components/MoneyText';
+import { MoneyText, formatPaise } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { humanise } from '../lib/format';
@@ -42,15 +42,21 @@ export function recoveredPaise(liens: readonly ChaseLien[], goldenHourEndsAt: st
     .reduce((sum, l) => sum + l.amount_paise, 0);
 }
 
-/** What "Approve selected" starts with (docs/10 §5 step 1): the recommended candidates, best
- * first, up to the most one approval may take. */
+/** An account the mule sweep has not scored yet (docs/10 §4): it is ranked with the fallback
+ * score, so its recommendation is not one the screen can stand behind. */
+function unscored(candidate: ChaseCandidate): boolean {
+  return candidate.p_mule === null || candidate.recommended === null;
+}
+
+/** What "Approve selected" starts with (docs/10 §5 step 1): the recommended candidates that
+ * have a mule score, best first, up to the most one approval may take. */
 export function defaultSelection(
   free: readonly ChaseCandidate[],
   maxPerRound: number,
 ): ReadonlySet<string> {
   return new Set(
     free
-      .filter((c) => c.recommended === true)
+      .filter((c) => c.recommended === true && !unscored(c))
       .slice(0, maxPerRound)
       .map((c) => c.id),
   );
@@ -59,8 +65,14 @@ export function defaultSelection(
 /** A candidate's state: its lien's status once it has one, else what the scoring says. */
 export function candidateStatus(candidate: ChaseCandidate, lien: ChaseLien | undefined): string {
   if (lien) return humanise(lien.status);
-  if (candidate.recommended === null) return 'Not scored';
+  if (unscored(candidate)) return 'Not scored';
   return candidate.recommended ? 'Recommended' : 'Not recommended';
+}
+
+/** Whether two approvals name the same candidates, in any order. */
+export function sameCandidates(a: readonly string[], b: readonly string[]): boolean {
+  const set = new Set(a);
+  return set.size === new Set(b).size && b.every((id) => set.has(id));
 }
 
 function useNow(intervalMs: number): number {
@@ -78,6 +90,10 @@ function useNow(intervalMs: number): number {
 
 function probability(p: number | null): string {
   return p === null ? '—' : p.toFixed(2);
+}
+
+function muleScore(p: number | null): string {
+  return p === null ? 'Not scored' : p.toFixed(2);
 }
 
 function Money({ paise }: { paise: number | null }) {
@@ -102,11 +118,15 @@ export function ChasePage() {
       {chase.isPending && <p className="mt-4 text-[14px] text-muted">Loading the chase…</p>}
       {chase.isError && (
         <div className="mt-4 max-w-xl">
-          <ProblemAlert error={chase.error} title="Could not load the chase" />
+          <ProblemAlert
+            error={chase.error}
+            title={chase.data ? 'Could not refresh the chase' : 'Could not load the chase'}
+          />
         </div>
       )}
-      {/* Keyed by operation: a selection or a message never carries over to another one. */}
-      {chase.isSuccess && <ChaseDetail key={chase.data.id} chase={chase.data} />}
+      {/* Kept through a failed refresh, so an unanswered approval keeps its key and message.
+          Keyed by operation: a selection or a message never carries over to another one. */}
+      {chase.data && <ChaseDetail key={chase.data.id} chase={chase.data} />}
     </section>
   );
 }
@@ -144,6 +164,7 @@ function ChaseDetail({ chase }: { chase: ChaseView }) {
             aria-valuemin={0}
             aria-valuemax={chase.reported_loss_paise}
             aria-valuenow={recovered}
+            aria-valuetext={`${formatPaise(recovered)} of ${formatPaise(chase.reported_loss_paise)}`}
             className="mt-2 h-1.5 overflow-hidden rounded-full bg-raised"
           >
             <div
@@ -171,11 +192,15 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
   const free = chase.candidates.filter((c) => !liens.has(c.id));
   // docs/10 §5 step 1: the recommended candidates are selected until the investigator changes it.
   const [picked, setPicked] = useState<ReadonlySet<string> | null>(null);
-  const chosen = picked ?? defaultSelection(free, chase.max_liens_per_round);
-  const selected = free.filter((c) => chosen.has(c.id));
   // The approval last sent and not yet answered with success: sending the same candidates again
   // reuses its key, so a response lost on the way is not taken for a second approval.
   const [last, setLast] = useState<Approval | null>(null);
+  // An approval whose answer was lost but which committed: the re-read shows its liens. It
+  // succeeded, so its error goes and the selection starts again from the default.
+  const committed =
+    approve.isError && last !== null && last.candidateIds.every((id) => liens.has(id));
+  const chosen = (committed ? null : picked) ?? defaultSelection(free, chase.max_liens_per_round);
+  const selected = free.filter((c) => chosen.has(c.id));
   const toggle = (id: string) => {
     const next = new Set(selected.map((c) => c.id));
     if (next.has(id)) next.delete(id);
@@ -203,10 +228,7 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
               className="ml-auto rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
               onClick={() => {
                 const ids = selected.map((c) => c.id);
-                const same =
-                  last !== null &&
-                  last.candidateIds.length === ids.length &&
-                  last.candidateIds.every((c, i) => c === ids[i]);
+                const same = last !== null && sameCandidates(last.candidateIds, ids);
                 const approval = same ? last : { candidateIds: ids, key: crypto.randomUUID() };
                 setLast(approval);
                 approve.mutate(approval, {
@@ -222,7 +244,11 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
           )}
         </RoleGate>
       </div>
-      {approve.isError && (
+      <p role="status" className="sr-only">
+        {approve.isPending ? 'Approving the selected liens…' : ''}
+        {approve.isSuccess ? 'The selected liens are approved.' : ''}
+      </p>
+      {approve.isError && !committed && (
         <div className="mt-3 max-w-xl">
           <ProblemAlert error={approve.error} title="Could not approve the liens" />
         </div>
@@ -275,15 +301,19 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
                   <RoleGate permission="chase:write">
                     <td className={TD}>
                       {open && !lien && (
-                        <input
-                          type="checkbox"
-                          aria-label={`Select account ${account}`}
-                          className="size-4 accent-[var(--color-accent)]"
-                          checked={selected.some((s) => s.id === c.id)}
-                          onChange={() => {
-                            toggle(c.id);
-                          }}
-                        />
+                        <label className="-m-1 inline-flex size-6 cursor-pointer items-center justify-center">
+                          <input
+                            type="checkbox"
+                            aria-label={`Select account ${account}`}
+                            className="size-4 accent-[var(--color-accent)]"
+                            checked={selected.some((s) => s.id === c.id)}
+                            // An approval in flight takes the selection it was sent with.
+                            disabled={approve.isPending}
+                            onChange={() => {
+                              toggle(c.id);
+                            }}
+                          />
+                        </label>
                       )}
                     </td>
                   </RoleGate>
@@ -297,7 +327,7 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
                   <td className={`${TD} figure text-right text-soft`}>
                     {probability(c.p_present)}
                   </td>
-                  <td className={`${TD} figure text-right text-soft`}>{probability(c.p_mule)}</td>
+                  <td className={`${TD} figure text-right text-soft`}>{muleScore(c.p_mule)}</td>
                   <td className={`${TD} figure text-right text-soft`}>
                     <Money paise={c.erv_paise} />
                   </td>
