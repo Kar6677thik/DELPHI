@@ -2,9 +2,6 @@ import { StatePage } from './StatePage';
 
 /** What brings each unbuilt screen (docs/25), in words a visitor understands. */
 const ARRIVES: Readonly<Record<string, string>> = {
-  '/scout': 'the Typology Scout, which proposes new fraud patterns from unexplained cases',
-  '/scout/drafts/:id':
-    'the Typology Scout, which proposes new fraud patterns from unexplained cases',
   '/kb/questions': 'the question bank review, for reviewing translated questions',
   '/learning': 'the learning loop, which updates the knowledge base from outcomes',
 };

@@ -64,12 +64,12 @@ describe('app shell', () => {
 
   it('routes detail screens and unknown paths', async () => {
     setMockSession('viewer');
-    renderApp('/scout/drafts/0192-abc');
-    expect(
-      await screen.findByRole('heading', { name: 'Typology draft editor' }),
-    ).toBeInTheDocument();
+    // The learning loop is the screen furthest from being built, so it stays a placeholder
+    // the longest (the Scout pages are real since #309).
+    renderApp('/learning');
+    expect(await screen.findByRole('heading', { name: 'Learning' })).toBeInTheDocument();
     // A screen still being built says what brings it.
-    expect(screen.getByText(/arrives with the Typology Scout/)).toBeInTheDocument();
+    expect(screen.getByText(/arrives with the learning loop/)).toBeInTheDocument();
   });
 
   it('signs out from the user menu', async () => {

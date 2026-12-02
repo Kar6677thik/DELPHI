@@ -37,7 +37,8 @@ less dismissals and promoted clusters. A payment case is never a queue item: its
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
@@ -385,13 +386,26 @@ def backtest(
     *,
     max_items: int,
 ) -> dict[str, Any]:
-    """Load, replay and report, in the caller's transaction (bounded)."""
+    """Load, replay and report, in the caller's transaction (bounded); the job's is a
+    ``replay_snapshot``."""
     _bound(session)
     items = load_items(
         session, clock, active, days=active.config.scout.lookback_days, max_items=max_items
     )
     item_labels = _labels(session, (i.label_subject for i in items if i.label_subject))
     return report(active, candidate, new_key, items, item_labels)
+
+
+@contextmanager
+def replay_snapshot(sessions: sessionmaker[Session]) -> Iterator[Session]:
+    """A read-only REPEATABLE READ transaction for the replay's reads (#309 review). Every read
+    sees the database as of the first one, so a write that commits meanwhile is wholly outside
+    the replay: a refreshed outreach label (``replace_label`` deletes and re-inserts it) is read
+    as it was, never as missing. A ``known_at`` cut can't do that, since the earlier row is gone.
+    """
+    with sessions() as session:
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
+        yield session
 
 
 @dataclass(frozen=True, slots=True)
@@ -422,6 +436,9 @@ class RunBacktestJob:
                 text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": BACKTEST_LOCK_KEY}
             ).scalar_one():
                 raise BacktestBusyError("another backtest is replaying; this job is retried")
+            # The job's own statements are bounded too, not only the replay's snapshot: the report
+            # write must not wait without limit on the draft row while this holds lock 57.
+            _bound(session)
             # Under the lock, as committed now: another attempt of this revision (a retried
             # older one, #300 review) may have written its report while this one waited.
             d = typology_drafts.c
@@ -440,9 +457,11 @@ class RunBacktestJob:
             spec = stored_spec(row)
             candidate, _issues = candidate_kb(version.kb, spec)
             assert candidate is not None and spec.key is not None  # backtest_target validated it
-            result = backtest(
-                session, self.clock, version.kb, candidate, spec.key, max_items=self.max_items
-            )
+            # The replay reads from one snapshot; this transaction keeps the lock and writes.
+            with replay_snapshot(self.sessions) as snapshot:
+                result = backtest(
+                    snapshot, self.clock, version.kb, candidate, spec.key, max_items=self.max_items
+                )
             result = {**result, "revision": revision, "kb_version_id": version.id}
             written = record_backtest(
                 session, self.clock, draft_id, revision=revision, report=result
