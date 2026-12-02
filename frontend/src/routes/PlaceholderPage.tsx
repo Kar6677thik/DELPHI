@@ -3,7 +3,6 @@ import { StatePage } from './StatePage';
 /** What brings each unbuilt screen (docs/25), in words a visitor understands. */
 const ARRIVES: Readonly<Record<string, string>> = {
   '/learning': 'the learning loop, which updates the knowledge base from outcomes',
-  '/evaluation': 'the evaluation, which compares DELPHI with the bank’s rules on the same payments',
 };
 
 /** A screen from docs/18 §2 that is routed and permission-gated but not built yet. */
