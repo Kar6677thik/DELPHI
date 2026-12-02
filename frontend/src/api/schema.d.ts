@@ -4732,8 +4732,8 @@ export interface operations {
     start_evaluation_api_v1_evaluations_post: {
         parameters: {
             query?: never;
-            header?: {
-                "Idempotency-Key"?: string | null;
+            header: {
+                "Idempotency-Key": string | null;
             };
             path?: never;
             cookie?: never;
