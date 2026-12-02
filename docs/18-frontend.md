@@ -51,8 +51,9 @@ also when the refusal arrives after such a refresh has already taken the card aw
 ACTIVE KB's question probes (its sources with `question: true`; if the KB changes and drops
 the one chosen, the first one is chosen) and languages and starts
 `LLM_QUESTION_VARIANTS`; the page follows that job (`GET /jobs/{id}`, with "Check again" if it
-can't be read), says when it ends, and refreshes the lists then. Not every `job.updated` does
-(#308 review). "Approve batch" counts what the server says the batch would take
+can't be read), says when it ends (a failed one with its error, since an FDE can't open Admin →
+Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review). Draft stays
+disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
 CANDIDATE, named in its result. Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",

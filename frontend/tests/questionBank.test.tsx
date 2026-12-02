@@ -328,6 +328,20 @@ describe('the question bank review', () => {
     serve([]);
     const keys: (string | null)[] = [];
     server.use(
+      // The job ends at once, so Draft is free again for the third press.
+      http.get('/api/v1/jobs/:id', ({ params }) =>
+        HttpResponse.json({
+          id: String(params.id),
+          type: 'LLM_QUESTION_VARIANTS',
+          status: 'SUCCEEDED',
+          progress: 1,
+          result: null,
+          error: null,
+          attempts: 1,
+          created_at: '2026-11-26T10:00:00Z',
+          finished_at: '2026-11-26T10:00:01Z',
+        }),
+      ),
       http.post('/api/v1/question-bank/generate', ({ request }) => {
         keys.push(request.headers.get('Idempotency-Key'));
         // The first answer is lost on the way back; the server did queue the job.
@@ -341,7 +355,10 @@ describe('the question bank review', () => {
     await user.click(draft);
     expect(await screen.findByText('Could not start the drafting')).toBeVisible();
     await user.click(draft);
-    expect(await screen.findByText(/Drafting started/)).toBeVisible();
+    expect(await screen.findByText(/Drafting ended/)).toBeVisible();
+    await waitFor(() => {
+      expect(draft).toBeEnabled();
+    });
     await user.click(draft);
     await waitFor(() => {
       expect(keys).toHaveLength(3);
@@ -471,6 +488,42 @@ describe('the question bank review', () => {
     await waitFor(() => {
       expect(seen.lists.length).toBeGreaterThan(before);
     });
+  });
+
+  it('drafts one job at a time, and shows why a drafting job failed', async () => {
+    serve([]);
+    let job: { status: string; error: string | null } = { status: 'RUNNING', error: null };
+    server.use(
+      http.get('/api/v1/jobs/:id', ({ params }) =>
+        HttpResponse.json({
+          id: String(params.id),
+          type: 'LLM_QUESTION_VARIANTS',
+          status: job.status,
+          progress: 0,
+          result: null,
+          error: job.error,
+          attempts: 1,
+          created_at: '2026-11-26T10:00:00Z',
+          finished_at: null,
+        }),
+      ),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByRole('option', { name: 'Collect intent check' });
+    const draft = screen.getByRole('button', { name: 'Draft' });
+    await user.click(draft);
+    expect(await screen.findByText(/Drafting started/)).toBeVisible();
+    expect(draft).toBeDisabled(); // while its job runs
+    job = { status: 'FAILED', error: 'ModelUnavailable: the model is not configured' };
+    // An FDE can't open Admin → Jobs, so the reason shows here.
+    expect(
+      await screen.findByText(
+        'The drafting failed: ModelUnavailable: the model is not configured',
+        undefined,
+        { timeout: 3000 },
+      ),
+    ).toBeVisible();
+    expect(draft).toBeEnabled();
   });
 
   it('reuses the batch key only while the same variants wait', async () => {

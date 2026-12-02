@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { isFinished } from '../api/demo';
 import { useActiveKbVersionId, useKbContent } from '../api/kb';
 import {
   useApproveBatch,
@@ -78,6 +79,13 @@ function Draft() {
   const generate = useGenerateVariants();
   const followed = useFollowDrafting(generate.data?.job_id);
   const ended = followed.data?.status;
+  // One drafting job at a time: the page follows only its latest job, so a second Draft while
+  // the first runs would leave the first one's drafts unrefreshed (#308 review). A job that
+  // can't be read doesn't block for good ("Check again" is offered).
+  const drafting =
+    generate.isSuccess &&
+    !followed.isError &&
+    (followed.data === undefined || !isFinished(followed.data));
   const questions = useQuestionProbes();
   const [chosen, setProbe] = useState<string | null>(null);
   // Only a probe the ACTIVE KB still asks: after a KB change the choice falls back to the first.
@@ -129,7 +137,7 @@ function Draft() {
         <button
           type="button"
           className={PRIMARY}
-          disabled={generate.isPending || languages.size === 0 || probe === ''}
+          disabled={generate.isPending || drafting || languages.size === 0 || probe === ''}
           onClick={() => {
             generate.mutate({ probe_key: probe, languages: [...languages] });
           }}
@@ -152,7 +160,9 @@ function Draft() {
           {ended === 'SUCCEEDED'
             ? 'Drafting ended. The drafts are below.'
             : ended === 'FAILED' || ended === 'CANCELLED'
-              ? `The drafting ${ended === 'FAILED' ? 'failed' : 'was cancelled'}. See Admin → Jobs.`
+              ? `The drafting ${ended === 'FAILED' ? 'failed' : 'was cancelled'}${
+                  followed.data?.error ? `: ${followed.data.error}` : '.'
+                }`
               : 'Drafting started. The drafts appear below when the job ends.'}
         </p>
       )}
