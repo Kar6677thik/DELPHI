@@ -247,6 +247,7 @@ def test_question_variants_reject_any_link(text: str) -> None:
         "Call 98765 4321 5.30 pm",
         "Call 98765-29-11-2026 now",
         "Call +91-22-11-2026-12 now",
+        "Call 98765 43210 at 10:30 now",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],
 )
@@ -273,6 +274,7 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "Was the payment on 2026-11-29T10:30:00+05:30, or (2026-11-30)?",
         "Was it on 29.11.2026 (5.30 pm), at 10:30 a.m. or 2026-11-29 10:30?",
         "Scheduled for (29.11.2026 10:30). Was it (29/11/2026)?",
+        "Scheduled for 29.11.2026 10:30 (2 attempts), or 2026-11-29T10:30+05:30 3 times?",
         "ఈ ₹4,80,000 చెల్లింపు మీ కుటుంబం కోసమా? 5.30 pm",
         "क्या ₹1,250.50 का यह भुगतान 29.11.2026 को खरीदारी के लिए था?",
         "இந்த ₹4,80,000 பணம் குடும்பத்திற்காகவா? 10:30 மணிக்கு",
