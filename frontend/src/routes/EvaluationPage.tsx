@@ -1,7 +1,9 @@
-import { useEffect, useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useEffect, useRef, useState } from 'react';
 
 import { isFinished, useJob } from '../api/demo';
 import {
+  EVALUATION_QUERY_KEY,
   type Estimate,
   type EstimateNumber,
   type EvaluationView,
@@ -209,9 +211,19 @@ function RunButton({ onDone }: { onDone: (evaluationId: string) => void }) {
   const result = job.data?.status === 'SUCCEEDED' ? job.data.result : null;
   const evaluationId =
     result && typeof result.evaluation_id === 'string' ? result.evaluation_id : '';
+  // The latest onDone, so the run is reported once, when it finishes: the parent's callback
+  // changes on every render, and picking an older run must not bring the new one back (#331).
+  const report = useRef(onDone);
   useEffect(() => {
-    if (evaluationId) onDone(evaluationId);
-  }, [evaluationId, onDone]);
+    report.current = onDone;
+  });
+  const client = useQueryClient();
+  useEffect(() => {
+    if (!evaluationId) return;
+    // The list did not have the new run when the request was sent.
+    void client.invalidateQueries({ queryKey: EVALUATION_QUERY_KEY });
+    report.current(evaluationId);
+  }, [evaluationId, client]);
   const running = run.isPending || (jobId !== null && !finished);
   return (
     <div className="flex flex-col items-end gap-2">

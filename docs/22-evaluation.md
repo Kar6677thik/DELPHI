@@ -272,7 +272,9 @@ stream. Tuning is only allowed on a separate `eval` seed (8), and every change m
 3. Caveats box: synthetic data; oversampled fraud; the response models are perturbations of KB
    v1 (so the KB is "roughly right" by construction, and a real deployment must elicit); naive
    Bayes assumption.
-4. Reproducibility block: dataset id, generator version, seeds, KB version + hash, git SHA.
+4. Reproducibility block: dataset id, generator version, seeds, KB version + hash, git SHA. The
+   page shows the profile and the seeds; the full block is in the markdown export, which the
+   page downloads (#125).
 
 ## 7. Live KPIs (`GET /metrics/summary`, Overview page)
 

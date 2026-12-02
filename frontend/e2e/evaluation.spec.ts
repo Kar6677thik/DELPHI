@@ -1,3 +1,4 @@
+import AxeBuilder from '@axe-core/playwright';
 import { expect, test } from '@playwright/test';
 
 import { ADMIN, ADMIN_PASSWORD, signIn } from './session';
@@ -16,13 +17,26 @@ test('E2E-S5: the admin runs an evaluation and the results show three policies',
   await page.goto('/evaluation');
   await expect(page.getByRole('heading', { name: 'Evaluation' })).toBeVisible();
 
-  await page.getByRole('button', { name: 'Run an evaluation (test profile)' }).click();
+  const run = page.getByRole('button', { name: 'Run an evaluation (test profile)' });
+  await run.click();
+  // Wait for this run, not one an earlier run left on the stack: the button says it is running
+  // until the job finishes.
+  await expect(page.getByRole('button', { name: 'Running the evaluation…' })).toBeVisible();
+  await expect(run).toBeVisible({ timeout: RESULTS_WITHIN_MS });
+  await expect(page.getByRole('alert')).toHaveCount(0);
   const results = page.getByRole('table', { name: 'Results: B1, B2 and DELPHI' });
-  await expect(results).toBeVisible({ timeout: RESULTS_WITHIN_MS });
+  await expect(results).toBeVisible();
   await expect(results.getByRole('columnheader')).toHaveText(['Metric', 'B1', 'B2', 'DELPHI']);
   // Every metric row has a cell per policy, each a figure or "n/a".
   const recall = results.getByRole('row', { name: /^Fraud recall \(count\)/ });
   await expect(recall.getByRole('cell')).toHaveCount(3);
   await expect(recall.getByRole('cell').first()).toHaveText(/^(\d+\.\d%|n\/a)/);
   await expect(page.getByRole('link', { name: 'Download the report (markdown)' })).toBeVisible();
+
+  // The a11y scan runs before this test and sees the empty page: scan the results too (NFR-14).
+  const scan = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
+    .analyze();
+  const serious = scan.violations.filter((v) => v.impact === 'serious' || v.impact === 'critical');
+  expect(serious.map((v) => v.id)).toEqual([]);
 });
