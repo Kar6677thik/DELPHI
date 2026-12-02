@@ -78,6 +78,7 @@ class JobType(StrEnum):
     SESSION_TIMEOUT_SWEEP = "SESSION_TIMEOUT_SWEEP"
     SCOUT_AUTO_TRIGGER = "SCOUT_AUTO_TRIGGER"
     LABEL_DELIVERY = "LABEL_DELIVERY"
+    CAMPAIGN_RECOMPUTE = "CAMPAIGN_RECOMPUTE"
     ACCOUNT_REVIEW_SWEEP = "ACCOUNT_REVIEW_SWEEP"
     PROBE_YIELD_DAILY = "PROBE_YIELD_DAILY"
     RETENTION_SWEEP = "RETENTION_SWEEP"
@@ -440,6 +441,14 @@ _RECORD_COLUMNS = (
 
 def get_job(session: Session, job_id: UUID) -> JobRecord | None:
     row = session.execute(select(*_RECORD_COLUMNS).where(jobs.c.id == job_id)).one_or_none()
+    return JobRecord(*row) if row is not None else None
+
+
+def job_by_key(session: Session, idempotency_key: str) -> JobRecord | None:
+    """The job enqueued under ``idempotency_key`` (a unique-index lookup), if any."""
+    row = session.execute(
+        select(*_RECORD_COLUMNS).where(jobs.c.idempotency_key == idempotency_key)
+    ).one_or_none()
     return JobRecord(*row) if row is not None else None
 
 

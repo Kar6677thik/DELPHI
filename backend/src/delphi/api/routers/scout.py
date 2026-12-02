@@ -8,33 +8,50 @@ FDE engineer removing one, with a reason (audited).
 from __future__ import annotations
 
 import base64
-import binascii
 import json
 from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query, Request
+from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select, true, tuple_
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    if_match_version,
+    invalid_cursor,
+    keyset_id,
+    keyset_time,
+)
+from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
-from delphi.platform.jobs import JobType, enqueue
+from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
 from delphi.platform.wiring import Platform
 from delphi.scout.api import (
+    DraftInvalidError,
+    DraftPatch,
+    DraftStatus,
     QueueCursor,
     QueueItem,
+    backtest_target,
     dismiss,
+    edit_draft,
+    get_draft,
+    list_drafts,
     queue_items,
     scout_clusters,
+    stored_spec,
     typology_drafts,
+    validate_draft,
 )
 
 router = APIRouter(prefix=API_PREFIX, tags=["scout"])
@@ -98,13 +115,10 @@ def _encode_cursor(item: QueueItem) -> str:
 
 def _decode_cursor(cursor: str) -> QueueCursor:
     try:
-        raw = json.loads(base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4)))
-        at = datetime.fromisoformat(raw["at"])
-        if at.tzinfo is None:
-            raise ValueError("the cursor's time has no zone")
-        return QueueCursor(at, UUID(raw["id"]))
-    except (binascii.Error, ValueError, KeyError, TypeError):
-        raise DelphiError("The cursor is not valid.", code=ProblemCode.VALIDATION_FAILED) from None
+        raw = decode_keyset(cursor)
+        return QueueCursor(keyset_time(raw["at"]), keyset_id(raw))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
 
 
 @router.get("/scout/queue")
@@ -150,6 +164,27 @@ def dismiss_item(
 class RunRequested(BaseModel):
     job_id: UUID
     created: bool
+
+
+class BacktestRequested(BaseModel):
+    job_id: UUID
+    created: bool
+    # The job's status: QUEUED for a new run; for an existing one, where it is, so the UI can
+    # tell a new run from one already queued, running or done.
+    status: JobStatus
+
+
+def _rerunnable(job: JobRecord) -> bool:
+    """A revision's backtest can run again once its job FAILED or was CANCELLED, or ended
+    without a report (``skipped``, e.g. no ACTIVE KB then)."""
+    if job.status in (JobStatus.FAILED.value, JobStatus.CANCELLED.value):
+        return True
+    return job.status == JobStatus.SUCCEEDED.value and "skipped" in (job.result or {})
+
+
+def backtest_key(draft_id: UUID, revision: int, attempt: int) -> str:
+    base = f"RUN_BACKTEST:{draft_id}:{revision}"
+    return base if attempt == 1 else f"{base}:{attempt}"
 
 
 class ClusterView(BaseModel):
@@ -242,3 +277,194 @@ def read_clusters(
         ],
         next_cursor=_encode_keyset(page[-1].created_at, page[-1].id) if more and page else None,
     )
+
+
+# --------------------------------------------------------------------------- typology drafts
+
+
+class DraftIssue(BaseModel):
+    path: str
+    code: str
+    message: str
+
+
+class DraftView(BaseModel):
+    id: UUID
+    cluster_id: UUID | None
+    status: str
+    revision: int
+    spec: dict[str, Any]
+    editors: list[UUID]
+    last_edited_by: UUID | None
+    backtest_report: dict[str, Any] | None
+    backtested_revision: int | None
+    created_at: datetime
+    updated_at: datetime
+    version: int
+    # The current spec checked against ACTIVE + the draft (docs/11 §3): what still stops it
+    # being backtested. A CANDIDATE lacks at least a key and a colour.
+    issues: list[DraftIssue]
+
+
+class DraftPage(BaseModel):
+    items: list[DraftView]
+    next_cursor: str | None
+
+
+def _draft_view(row: Any, kb: Any) -> DraftView:
+    issues = validate_draft(kb, stored_spec(row))
+    return DraftView(
+        id=row.id,
+        cluster_id=row.cluster_id,
+        status=row.status,
+        revision=row.revision,
+        spec=row.spec,
+        editors=list(row.editors),
+        last_edited_by=row.last_edited_by,
+        backtest_report=row.backtest_report,
+        backtested_revision=row.backtested_revision,
+        created_at=row.created_at,
+        updated_at=row.updated_at,
+        version=row.version,
+        issues=[DraftIssue(path=i.path, code=i.code, message=i.message) for i in issues],
+    )
+
+
+def _with_etag(view: DraftView) -> JSONResponse:
+    return JSONResponse(view.model_dump(mode="json"), headers={"ETag": f'"{view.version}"'})
+
+
+def _if_match(raw: str | None) -> int:
+    return if_match_version(raw, missing="An edit needs an If-Match header with the draft's ETag.")
+
+
+@router.get("/typology-drafts")
+def read_drafts(
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+    status: Annotated[DraftStatus, Query()] = DraftStatus.CANDIDATE,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query()] = None,
+) -> DraftPage:
+    """The drafts of one status (CANDIDATE unless asked, the owner's decision on #255), most
+    recently edited first; keyset paging (docs/16 §1)."""
+    after = _decode_cursor(cursor) if cursor else None
+    with _platform(request).sessions() as session:
+        kb = _kb(session)
+        rows = list_drafts(
+            session,
+            limit=limit + 1,
+            status=status,
+            after=(after.entered_at, after.subject_id) if after else None,
+        )
+        views = [_draft_view(r, kb) for r in rows[:limit]]
+    more = len(rows) > limit
+    return DraftPage(
+        items=views,
+        next_cursor=_encode_keyset(views[-1].updated_at, views[-1].id) if more else None,
+    )
+
+
+@router.get("/typology-drafts/{draft_id}", response_model=DraftView)
+def read_draft(
+    draft_id: UUID,
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+) -> JSONResponse:
+    with _platform(request).sessions() as session:
+        return _with_etag(_draft_view(get_draft(session, draft_id), _kb(session)))
+
+
+@router.patch("/typology-drafts/{draft_id}", response_model=DraftView)
+def patch_draft(
+    draft_id: UUID,
+    body: DraftPatch,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> JSONResponse:
+    """docs/11 §3: a partial edit, validated as ACTIVE + the draft; the next revision, back to
+    DRAFT. 412 on a stale If-Match; 422 with `errors` when it breaks KB rules (nothing saved);
+    409 for a draft in shadow, promoted or rejected."""
+    expected = _if_match(if_match)
+    platform = _platform(request)
+    try:
+        with platform.sessions.begin() as session:
+            kb = _kb(session)
+            row = edit_draft(
+                session,
+                platform.clock,
+                kb,
+                draft_id,
+                body,
+                expected_version=expected,
+                by=principal.user_id,
+            )
+            view = _draft_view(row, kb)
+    except DraftInvalidError as err:
+        return problem(
+            request,
+            ProblemCode.VALIDATION_FAILED,
+            err.detail,
+            errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
+        )
+    return _with_etag(view)
+
+
+@router.post(
+    "/typology-drafts/{draft_id}/backtest", status_code=202, response_model=BacktestRequested
+)
+def request_backtest(
+    draft_id: UUID,
+    *,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+    raw: RawBody,
+    key: IdempotencyKey,
+    request: Request,
+) -> JSONResponse:
+    """docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16
+    "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
+    issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
+    returns that job (``created: false``, with its ``status``) while it is queued, running or has
+    written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued."""
+    platform = _platform(request)
+
+    def run(session: Session) -> tuple[int, Any]:
+        row = backtest_target(session, _kb(session), draft_id)
+        attempt = 1
+        # Each lookup is the jobs' unique idempotency-key index; attempts only grow when an
+        # engineer asks again after a failed or skipped run.
+        while (earlier := job_by_key(session, backtest_key(draft_id, row.revision, attempt))) and (
+            _rerunnable(earlier)
+        ):
+            attempt += 1
+        job = enqueue(
+            session,
+            platform.clock,
+            JobType.RUN_BACKTEST,
+            idempotency_key=backtest_key(draft_id, row.revision, attempt),
+            params={"draft_id": str(draft_id), "revision": row.revision},
+            created_by=principal.user_id,
+            max_attempts=platform.settings.scout_backtest_max_attempts,
+        )
+        # A concurrent request may have queued this attempt first: read that job's status.
+        if job.created:
+            status = JobStatus.QUEUED.value
+        else:
+            existing = job_by_key(session, backtest_key(draft_id, row.revision, attempt))
+            status = existing.status if existing is not None else JobStatus.QUEUED.value
+        return HTTPStatus.ACCEPTED, {
+            "job_id": str(job.job_id),
+            "created": job.created,
+            "status": status,
+        }
+
+    try:
+        return run_idempotent(request, raw, principal, key, run)
+    except DraftInvalidError as err:
+        return problem(
+            request,
+            ProblemCode.VALIDATION_FAILED,
+            err.detail,
+            errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
+        )

@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.jobs import JobView
 from delphi.api.security import Permission, Principal, require
@@ -56,7 +56,7 @@ def create_dataset(
         queued = request_dataset(
             session,
             platform.clock,
-            idempotency_key=f"GENERATE_DATASET:api:{key}",
+            idempotency_key=job_key("GENERATE_DATASET", admin.user_id, key),
             params=params,
             created_by=admin.user_id,
             allowed_profiles=platform.settings.allowed_dataset_profiles,
