@@ -7,6 +7,7 @@ from __future__ import annotations
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -16,7 +17,8 @@ from sqlalchemy import Engine, func, select
 
 from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
-from delphi.evaluation.jobs import register_evaluation_jobs
+from delphi.evaluation import jobs as jobs_module
+from delphi.evaluation.jobs import RunEvaluationJob, register_evaluation_jobs
 from delphi.evaluation.store import evaluations
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import ensure_kb_v1
@@ -239,3 +241,23 @@ def test_the_runs_are_listed_a_page_at_a_time(env: Env) -> None:
             break
     assert seen == [str(i) for i in newest_first]
     assert env.client.get(URL, params={"cursor": "not-a-cursor"}).status_code == 422
+
+
+@pytest.mark.parametrize("lost_at", [1, 2])
+def test_a_run_whose_lease_was_lost_stores_nothing(
+    env: Env, monkeypatch: pytest.MonkeyPatch, lost_at: int
+) -> None:
+    """#330 review: when the worker loses the job's lease (`report` says False), after the
+    dataset or after the replay, the run stops and stores no evaluation."""
+    reports: list[float] = []
+
+    def report(progress: float) -> bool:
+        reports.append(progress)
+        return len(reports) < lost_at
+
+    if lost_at == 2:  # the replay itself is not under test here
+        monkeypatch.setattr(jobs_module, "evaluate_dataset", lambda *a, **kw: None)
+    job = SimpleNamespace(id=uuid4(), params={"profile": "test", "policies": ["B1"], "seed": 7})
+    handler = RunEvaluationJob(env.platform.sessions, env.platform.clock, git_sha="abc1234")
+    assert handler(SimpleNamespace(job=job, report=report)) is None  # type: ignore[arg-type]
+    assert len(reports) == lost_at and env.count() == 0

@@ -28,7 +28,7 @@ def upgrade() -> None:
         """
 CREATE TABLE delphi.evaluations (
   id          uuid PRIMARY KEY,
-  job_id      uuid NOT NULL UNIQUE,
+  job_id      uuid NOT NULL UNIQUE REFERENCES delphi.jobs (id),
   profile     text NOT NULL CHECK (profile IN ('test', 'eval')),
   dataset_seed bigint NOT NULL CHECK (dataset_seed >= 0),
   policies    jsonb NOT NULL,
