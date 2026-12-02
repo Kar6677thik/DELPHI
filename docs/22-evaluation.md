@@ -156,6 +156,21 @@ in `evaluation/config.yaml`:
     DELPHI, the sensing prior for B1/B2;
   - evidence outcomes come from the harness's bank and response models, so they are the same
     under every policy (common random numbers).
+  - **which bank** (`delphi.evaluation.evidence`, #124): each policy has its own bank, and what
+    a policy stops changes what its bank later shows. Evidence is therefore read from one
+    **reference bank**: the history, then the window as it runs when nothing is stopped (every
+    stream payment executes when it is initiated, every scheduled transfer when it falls due,
+    if its payer can fund it). The facts are the docs/09 §4 ones, counted as of the payment's
+    initiation and classified by the same rules as the live adapters. A held payment's own
+    credit is left out of its evidence. Caveat: in the reference bank a fraud's earlier
+    payments went through, and that cuts both ways for the policy that stops more. A later
+    payment of the same fraud can show a prior relationship (`PAYEE_RELATIONSHIP`) that a
+    policy which stopped the earlier ones would not see, which counts against that policy. But
+    the mule's account shows the earlier credits and their forwarding (`INBOUND_FAN_IN`,
+    `PASS_THROUGH_DWELL`, `DEVICE_SHARING`), which a policy that stopped them would not see in
+    its own bank either, and that evidence exposes the mule, which counts for it. The net
+    direction is mixed, and the report says so;
+  - `CUSTOMER_OUTREACH_CALL` is drawn from the response model on the payment's own stream.
 - **The investigator's decision:** DELPHI's investigator overrules the recommendation from the
   payment's own stream, `keyed_rng(seed, "eval", payment_id, "investigator")`.
 - **Outcomes:**
