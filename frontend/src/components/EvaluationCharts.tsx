@@ -183,7 +183,10 @@ export function EvaluationCharts({
               .join('; ')}
             note="Up and to the left is better: more fraud stopped, fewer genuine payments held."
           >
-            <ScatterChart margin={{ top: 16, right: 24, bottom: 8, left: 0 }}>
+            <ScatterChart
+              accessibilityLayer={false}
+              margin={{ top: 16, right: 24, bottom: 8, left: 0 }}
+            >
               <CartesianGrid stroke={LINE} />
               <XAxis
                 type="number"
@@ -227,6 +230,7 @@ export function EvaluationCharts({
             }
           >
             <BarChart
+              accessibilityLayer={false}
               data={resolution}
               barGap={2}
               margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
@@ -260,6 +264,7 @@ export function EvaluationCharts({
             summary={yields.map((y) => `${y.probe}: ${bitsTip(y.bits)}`).join('; ')}
           >
             <BarChart
+              accessibilityLayer={false}
               data={yields}
               layout="vertical"
               margin={{ top: 0, right: 16, bottom: 0, left: 0 }}
@@ -284,7 +289,11 @@ export function EvaluationCharts({
             title="Label coverage (held, 7 days)"
             summary={coverage.map((c) => `${c.policy}: ${c.pct.toFixed(1)}%`).join('; ')}
           >
-            <BarChart data={coverage} margin={{ top: 8, right: 8, bottom: 0, left: 0 }}>
+            <BarChart
+              accessibilityLayer={false}
+              data={coverage}
+              margin={{ top: 8, right: 8, bottom: 0, left: 0 }}
+            >
               <CartesianGrid stroke={LINE} vertical={false} />
               <XAxis dataKey="policy" tick={AXIS} stroke={LINE} />
               <YAxis tick={AXIS} stroke={LINE} tickFormatter={percent} domain={[0, PERCENT]} />
