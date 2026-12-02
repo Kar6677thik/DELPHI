@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select, text, update
+from sqlalchemy.exc import DBAPIError
 
 from delphi.api.routers import scout as scout_router
 from delphi.engine import compile_profile
@@ -19,6 +20,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version
 from delphi.navigator.api import open_case
 from delphi.platform.jobs import JobContext
+from delphi.platform.labels import LabelRow, replace_label
 from delphi.platform.locks import BACKTEST_LOCK_KEY
 from delphi.scout import backtest as bt
 from delphi.scout import queue as bt_queue
@@ -396,6 +398,29 @@ def test_a_busy_backtest_raises_so_the_job_is_retried(
     assert job(_ctx(params))["written"] is True
 
 
+def test_the_report_is_written_under_the_statement_bounds(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#309 review: the replay reads from its own snapshot, and the job's transaction, which
+    holds lock 57 and writes the report, keeps the statement timeout and work_mem bounds."""
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    seen: dict[str, str] = {}
+    write = bt.record_backtest
+
+    def record(session: Any, *args: Any, **kwargs: Any) -> bool:
+        for setting in ("statement_timeout", "work_mem"):
+            seen[setting] = session.execute(text(f"SHOW {setting}")).scalar_one()
+        return write(session, *args, **kwargs)
+
+    monkeypatch.setattr(bt, "record_backtest", record)
+    params = {"draft_id": str(candidate), "revision": 2}
+    assert RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))["written"]
+    assert seen == {"statement_timeout": bt.STATEMENT_TIMEOUT, "work_mem": bt.WORK_MEM}
+
+
 def test_labels_follow_the_precedence_not_the_latest(env: Env) -> None:  # noqa: F811
     """docs/05 §8: an investigator's GENUINE outranks a registry listing known days later."""
     payment = env.payment()
@@ -407,6 +432,31 @@ def test_labels_follow_the_precedence_not_the_latest(env: Env) -> None:  # noqa:
     with env.sessions() as s:
         found = bt._labels(s, [("PAYMENT", payment), ("PAYMENT", other), ("ACCOUNT", payment)])
     assert found == {("PAYMENT", payment): "GENUINE", ("PAYMENT", other): "APP_DIGITAL_ARREST"}
+
+
+def test_the_replay_reads_one_snapshot_through_a_label_refresh(env: Env) -> None:  # noqa: F811
+    """#309 review: an outreach label refreshed while a backtest runs (``replace_label`` deletes
+    the row and inserts the new one) is read as it was when the replay began, never as missing;
+    and the replay's snapshot is read-only."""
+    payment = env.payment()
+    _label(env, payment, "APP_DIGITAL_ARREST", "OUTREACH_CONFIRMED")
+    refreshed = LabelRow("PAYMENT", payment, "GENUINE", "OUTREACH_CONFIRMED", env.clock.now())
+    with bt.replay_snapshot(env.sessions) as s:
+        s.execute(select(1))  # the replay's first read fixes the snapshot
+        with env.owner.begin() as conn:
+            replace_label(
+                conn,
+                subject_type="PAYMENT",
+                subject_id=payment,
+                label_source="OUTREACH_CONFIRMED",
+                row=refreshed,
+                now=env.clock.now(),
+            )
+        assert bt._labels(s, [("PAYMENT", payment)]) == {("PAYMENT", payment): "APP_DIGITAL_ARREST"}
+        with pytest.raises(DBAPIError, match="read-only transaction"):
+            s.execute(text("DELETE FROM delphi.labels"))
+    with env.sessions() as s:
+        assert bt._labels(s, [("PAYMENT", payment)]) == {("PAYMENT", payment): "GENUINE"}
 
 
 def test_items_are_capped_take_cases_and_leave_dismissed_ones_out_of_the_queue(

@@ -198,9 +198,14 @@ draft.
   `decided_at` too, but no decision) in the last `scout.lookback_days` (30) and the cases
   opened in them that stored their prior components (`p_model`, the anomaly percentile), the
   newest `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` (5,000) of each, in one transaction with `SET LOCAL`
-  limits (after #263). Sessions are read in two branches, the unexplained ones and the rest, so
-  each is served by one of `0020_scout`'s partial indexes on `decided_at`; cases without a stored
-  prior are filtered out in SQL. Probe runs, evidence, payments, labels and queue dismissals are
+  limits (after #263). That transaction is read-only and REPEATABLE READ, so every read sees one
+  snapshot: a write that commits during the replay (an outreach label refreshed by
+  `replace_label`, which deletes and re-inserts it) is wholly outside it, never half-seen.
+  The job's own transaction keeps the lock, the checks and the report's write, under the same
+  `SET LOCAL` limits, so the write never waits without bound while it holds lock 57 (#309 review).
+  Sessions are read in two branches, the unexplained ones and the rest, so each is served by one
+  of `0020_scout`'s partial indexes on `decided_at`; cases without a stored prior are filtered
+  out in SQL. Probe runs, evidence, payments, labels and queue dismissals are
   loaded through the Guardian and Navigator facades in chunks of 1,000 ids (`= ANY(:ids)`), never
   one query per item. One backtest replays at a time (advisory lock 57): while another holds it,
   the job raises and is retried with the platform's backoff, rather than skipping. It gets
