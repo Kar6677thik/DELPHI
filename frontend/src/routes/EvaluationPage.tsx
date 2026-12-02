@@ -13,6 +13,7 @@ import {
   useEvaluationJob,
   useRunEvaluation,
 } from '../api/evaluation';
+import { EvaluationCharts } from '../components/EvaluationCharts';
 import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
@@ -183,6 +184,7 @@ function RunDetail({ id }: { id: string }) {
           <ResultsTable run={data} policies={ABLATIONS} caption="Results: DELPHI's ablations" />
         </section>
       )}
+      <EvaluationCharts run={data} policies={[...HEADLINE, ...ABLATIONS]} />
       <ProbeYields run={data} />
       <section
         aria-labelledby="caveats-title"
