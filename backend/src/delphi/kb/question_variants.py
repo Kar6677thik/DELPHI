@@ -40,6 +40,7 @@ from sqlalchemy import (
     or_,
     select,
 )
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session, sessionmaker
@@ -51,7 +52,7 @@ from delphi.kb.model import (
     QuestionOption,
     QuestionVariant,
 )
-from delphi.kb.store import KbStatus, active_version, insert_version
+from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
 from delphi.kb.validate import validate_kb
 from delphi.llm.port import Purpose
 from delphi.llm.schemas import VARIANT_MAX_CHARS, QuestionVariants
@@ -240,7 +241,9 @@ def store_drafts(
 class QuestionVariantsJob:
     """``LLM_QUESTION_VARIANTS`` (``POST /question-bank/generate``, docs/04 §5.4): params
     ``{probe_key, languages}``. The model call runs outside any transaction. Idempotent: a retry
-    finds the variants an earlier attempt committed (by ``job_id``)."""
+    finds the variants an earlier attempt committed (by ``job_id``), and the drafts are written
+    only while this attempt still holds the job, so an attempt that lost its lease during the
+    model call doesn't add a second set beside its successor's (#307 review)."""
 
     sessions: sessionmaker[Session]
     clock: Clock
@@ -266,6 +269,8 @@ class QuestionVariantsJob:
             log.warning("kb.question_variants_none", probe_key=probe_key, languages=languages)
             return {"drafted": 0, "reason": "no model output passed validation"}
         with self.sessions.begin() as session:
+            if not ctx.owns(session):
+                return None  # the lease was lost: the attempt that holds the job drafts
             ids = store_drafts(
                 session,
                 self.clock,
@@ -416,6 +421,10 @@ def approve_batch(
     CANDIDATE KB version, parent = ACTIVE, validated as any KB version is. 409 when there is
     none; 422 with the issues when the result breaks a KB rule."""
     q = question_variants.c
+    # The KB versions before the variants, the order the demo reset locks them in: locking the
+    # variants first and then waiting to insert the version could deadlock with a reset that
+    # holds the versions and waits for the variants (#307 review).
+    session.execute(sql_text(f"LOCK TABLE {kb_versions.fullname} IN ROW EXCLUSIVE MODE"))
     # No cap: every row here was approved one by one by an FDE engineer, so the set is as large
     # as the reviews since the last batch, and the new KB version must hold all of them anyway.
     rows = session.execute(

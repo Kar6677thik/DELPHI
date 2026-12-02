@@ -409,7 +409,9 @@ KB v1 ships three approved English variants per probe.
   doc 15). It stores the first variant for each language asked for as `PENDING_REVIEW`, linked to
   its `llm_calls` row, and drops the rest. With no model (the kill switch, the budget, or output
   that fails doc 15 §5) nothing is drafted. A retried job finds the variants its earlier attempt
-  stored (`job_id`).
+  stored (`job_id`). The drafts are written only while the attempt still holds the job (doc 04
+  §5.4, `JobContext.owns`), so an attempt whose lease ran out during the model call writes
+  nothing beside its successor's.
 - **Review.** `POST /question-bank/variants/{id}/review`: APPROVE, optionally with
   `edited_text` (the question only; the options stay the draft's), or REJECT. Only a
   `PENDING_REVIEW` variant can be reviewed (else 409). An edit must pass doc 15 §5 rule 6 (no
@@ -422,7 +424,8 @@ KB v1 ships three approved English variants per probe.
   the next batch has nothing to bundle until new ones are approved (409). Promotion is #119's.
   There is no cap: each variant in a batch was approved one by one, and the version must hold
   them all. `GET /question-bank/variants?status=APPROVED&included=false` lists what the next
-  batch would take.
+  batch would take. It locks `kb_versions` before the variants, the order the demo reset locks
+  them in, so the two never deadlock.
 - **Known gap until #119.** A variant included in a CANDIDATE that is later rejected keeps its
   `included_in_kb_version`, so no later batch takes it. That breaks §1's "never lost silently"
   once versions can be rejected: #119's reject and rebase must clear the column for the
