@@ -26,8 +26,12 @@ from sqlalchemy import Engine, text
 
 from delphi.api.app import create_app
 from delphi.api.contract import OPENAPI_FILE, openapi_document
+from delphi.chase.api import placed_lien_totals
 from delphi.chase.candidates import Scored, StoredMuleScores
 from delphi.chase.jobs import register_chase_jobs
+from delphi.evaluation.config import load_evaluation_config
+from delphi.evaluation.harness import WORKERS as EVAL_WORKERS
+from delphi.evaluation.pipeline import evaluate
 from delphi.guardian.api import (
     LiveGuardian,
     WorkerGuardian,
@@ -329,6 +333,9 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         tickets_per_run=settings.chase_tickets_per_run,
+        retrace_batch=settings.chase_retrace_batch,
+        retrace_max_per_run=settings.chase_retrace_max_per_run,
+        candidates=chase_candidates_for(),
     )
     llm = LlmService(
         platform.sessions,
@@ -381,6 +388,8 @@ def worker_registry(
         kb=kb,
         allowed_profiles=settings.allowed_dataset_profiles,
         record_outreach=_outreach_recorder(platform),
+        # SIM_TICK moves the mule network only in a simulated deployment (docs/14 §8).
+        held=placed_lien_totals if settings.simulation_enabled else None,
     )
     service, free_pool = _guardian_service(platform, kb)
     customer = LiveCustomer(sim_engine, load_response_models(), kb.config.classifiers)
@@ -536,6 +545,67 @@ def _llm_eval(args: argparse.Namespace) -> int:
     return 0 if report.passed else 1
 
 
+# docs/22 §1: the profiles with an evaluation window (`demo` has none).
+EVAL_PROFILES = ("test", "eval")
+
+
+def _git_sha(given: str | None, profile: str) -> str | None:
+    """The report's commit: ``--git-sha``, else `DELPHI_VERSION` (the image's). An `eval`
+    report is committed (docs/22 §1), so it must name its commit; a `test` run may say
+    ``unknown``. None means the run is refused."""
+    sha = given or os.environ.get("DELPHI_VERSION")
+    if sha:
+        return sha
+    return None if profile == "eval" else "unknown"
+
+
+def _evaluate(args: argparse.Namespace) -> int:
+    """docs/22 §1: one evaluation run in memory, written as the report. It uses no database:
+    the dataset is generated, and the policies replayed, in this process."""
+    workers = args.workers
+    if workers is None:
+        # Read here, not while the parser is built: a bad value fails this command only.
+        env = os.environ.get("DELPHI_EVAL_WORKERS", str(EVAL_WORKERS))
+        try:
+            workers = int(env)
+        except ValueError:
+            print(
+                f"evaluate: DELPHI_EVAL_WORKERS must be a whole number, not {env!r}",
+                file=sys.stderr,
+            )
+            return 2
+    git_sha = _git_sha(args.git_sha, args.profile)
+    if git_sha is None:
+        print(
+            "evaluate: an eval report names its commit: pass --git-sha (e.g. the output of"
+            " `git rev-parse --short HEAD`) or set DELPHI_VERSION",
+            file=sys.stderr,
+        )
+        return 2
+    kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
+    today = datetime.now(UTC).date()
+    config = load_evaluation_config()
+    run, report = evaluate(
+        args.profile,
+        kb,
+        load_generator_config(),
+        load_response_models(),
+        config,
+        seed=config.replay_seed if args.seed is None else args.seed,
+        generator_version=load_config().generator_version,
+        git_sha=git_sha,
+        on=today,
+        workers=workers,
+    )
+    # The profile is in the name, so a `test` run never overwrites an `eval` report.
+    name = f"evaluation-{args.profile}-{today.isoformat()}.md"
+    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / name
+    out.write_text(report, encoding="utf-8")
+    held = {name: sum(o.held_at is not None for o in rows) for name, rows in run.outcomes.items()}
+    print(f"evaluate: {args.profile}; holds per policy {held}; report written to {out}")
+    return 0
+
+
 # The schemas whose tables the restore check counts (docs/17).
 RESTORE_SCHEMAS = ("delphi", "bank")
 
@@ -630,6 +700,28 @@ def build_parser() -> argparse.ArgumentParser:
     llm_eval.add_argument("--cases", default=str(CASES_FILE), help="the eval cases (JSONL)")
     llm_eval.add_argument("--out", help="default: docs/reports/llm-eval-<date>.md")
     llm_eval.set_defaults(func=_llm_eval)
+
+    evaluation = sub.add_parser(
+        "evaluate", help="run the evaluation in memory and write its report (docs/22)"
+    )
+    evaluation.add_argument("--profile", default="test", choices=EVAL_PROFILES)
+    evaluation.add_argument(
+        "--seed", type=int, help="the replay's seed (default: evaluation/config.yaml)"
+    )
+    evaluation.add_argument(
+        "--workers",
+        type=int,
+        help="replay worker processes (default: DELPHI_EVAL_WORKERS, else 4; 1 uses the least"
+        " memory)",
+    )
+    evaluation.add_argument(
+        "--kb", default=str(_REPO_KB_DIR), help="KB v1 directory (default: kb/)"
+    )
+    evaluation.add_argument(
+        "--git-sha", help="for the report (default: DELPHI_VERSION; required for eval)"
+    )
+    evaluation.add_argument("--out", help="default: docs/reports/evaluation-<profile>-<date>.md")
+    evaluation.set_defaults(func=_evaluate)
 
     sub.add_parser(
         "verify-restore",

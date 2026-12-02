@@ -1565,6 +1565,8 @@ export interface components {
             liens: components["schemas"]["LienView"][];
             /** Tickets */
             tickets: components["schemas"]["TicketView"][];
+            /** Max Liens Per Round */
+            max_liens_per_round: number;
             /** Version */
             version: number;
         };

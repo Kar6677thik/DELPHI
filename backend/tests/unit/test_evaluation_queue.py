@@ -23,6 +23,7 @@ from delphi.evaluation.queue import (
     checklist,
     evidence_keys,
     fifo,
+    held_payments,
     navigator,
     run_queue,
     settle,
@@ -224,3 +225,46 @@ def test_settling_applies_the_queue_and_its_labels() -> None:
         (1, "OUTREACH_CONFIRMED"),
         (2, "INVESTIGATOR_DISPOSITION"),
     ]
+
+
+# --------------------------------------------------------------------------- what enters
+
+
+def test_only_holds_enter_the_queue_each_with_the_belief_its_case_opens_with() -> None:
+    """docs/22 §3: HOLD_FOR_REVIEW and PROTECTIVE_HOLD enter at the decision time; a release
+    and a decline do not. DELPHI's hold carries its session's posterior; a hold without one
+    (B1, B2) opens with the sensing prior."""
+
+    def outcome(
+        n: int, decision: Decision, belief: dict[str, float] | None = None
+    ) -> PaymentOutcome:
+        return PaymentOutcome(
+            payment_id=UUID(int=n),
+            customer_id=UUID(int=100 + n),
+            vulnerable=n == 2,
+            amount_paise=1_000 * n,
+            scenario=ScenarioType.GENUINE_ROUTINE,
+            otp_would_pass=True,
+            decision=decision,
+            decided_at=NINE + timedelta(hours=n),
+            final_status=FinalStatus.HELD,
+            belief=belief,
+        )
+
+    session = {"GENUINE": 0.2, "APP_DIGITAL_ARREST": 0.8}
+    items = held_payments(
+        [
+            outcome(1, Decision.RELEASE),
+            outcome(2, Decision.PROTECTIVE_HOLD, session),
+            outcome(3, Decision.HOLD_FOR_REVIEW),
+            outcome(4, Decision.DECLINE),
+        ],
+        prior=lambda payment_id: {"GENUINE": 1.0, "id": float(payment_id.int)},
+    )
+    assert [(i.payment_id.int, i.decision) for i in items] == [
+        (2, Decision.PROTECTIVE_HOLD),
+        (3, Decision.HOLD_FOR_REVIEW),
+    ]
+    assert items[0].belief == session and items[0].vulnerable is True
+    assert items[0].held_at == NINE + timedelta(hours=2) and items[0].amount_paise == 2_000
+    assert items[1].belief == {"GENUINE": 1.0, "id": 3.0}
