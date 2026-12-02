@@ -74,6 +74,9 @@ class Settings(BaseSettings):
 
     db_pool_size: int = Field(default=5, ge=1, le=50)
     db_connect_timeout_s: int = Field(default=5, ge=1, le=60)
+    # A pooled connection idle this long is checked before use (0: every checkout). One used
+    # more recently is trusted, saving a round trip per checkout (#285, docs/23 §4).
+    db_ping_idle_s: float = Field(default=5.0, ge=0, le=3600)
     # Readiness DB ping budget (docs/20 §3).
     ready_db_timeout_ms: int = Field(default=500, ge=50, le=10_000)
 

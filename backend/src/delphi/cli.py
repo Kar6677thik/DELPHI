@@ -369,6 +369,7 @@ def worker_registry(
         pool_size=settings.db_pool_size,
         connect_timeout_s=settings.db_connect_timeout_s,
         application_name="delphi-worker-sim",
+        ping_idle_s=settings.db_ping_idle_s,
     )
     register_sim_jobs(
         registry,

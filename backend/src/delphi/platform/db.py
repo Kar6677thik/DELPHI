@@ -6,33 +6,68 @@ explicitly; there is no module-level engine. Every connection runs in UTC.
 
 from __future__ import annotations
 
+import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
-from sqlalchemy import Connection, Engine, create_engine, text
+from sqlalchemy import Connection, Engine, create_engine, event, exc, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.platform.settings import sqlalchemy_url
 
+# When a pooled connection last went back to the pool (``time.monotonic()``), in its ``info``.
+_CHECKED_IN = "delphi_checked_in"
+
 
 def make_engine(
-    url: str, *, pool_size: int = 5, connect_timeout_s: int = 5, application_name: str = "delphi"
+    url: str,
+    *,
+    pool_size: int = 5,
+    connect_timeout_s: int = 5,
+    application_name: str = "delphi",
+    ping_idle_s: float = 0.0,
 ) -> Engine:
-    return create_engine(
+    """An engine whose pool checks a connection before handing it out, if it has sat in the
+    pool for ``ping_idle_s`` or more (0: every time). A connection that fails the check is
+    replaced. One used more recently is handed out as it is (#285: a Guardian session checks
+    out about 36 connections, each check a round trip). If it died in the meantime, the
+    statement that finds out fails, and the pool then replaces every connection it held."""
+    engine = create_engine(
         sqlalchemy_url(url),
         pool_size=pool_size,
         max_overflow=pool_size,
-        pool_pre_ping=True,
+        pool_pre_ping=ping_idle_s <= 0,
         connect_args={
             "connect_timeout": connect_timeout_s,
             "application_name": application_name,
             "options": "-c timezone=UTC",
         },
     )
+    if ping_idle_s > 0:
+        _ping_when_idle(engine, ping_idle_s)
+    return engine
+
+
+def _ping_when_idle(engine: Engine, idle_s: float) -> None:
+    @event.listens_for(engine, "checkin")
+    def stamp(dbapi_connection: Any, record: Any) -> None:
+        record.info[_CHECKED_IN] = time.monotonic()
+
+    @event.listens_for(engine, "checkout")
+    def check(dbapi_connection: Any, record: Any, proxy: Any) -> None:
+        checked_in = record.info.get(_CHECKED_IN)
+        if checked_in is None or time.monotonic() - checked_in < idle_s:
+            return  # just opened, or used a moment ago
+        try:
+            engine.dialect.do_ping(dbapi_connection)
+        except Exception as error:
+            # The pool discards this connection and hands out another (a fresh one if needed).
+            raise exc.DisconnectionError(str(error)) from error
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
