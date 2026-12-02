@@ -416,7 +416,8 @@ function Batch() {
             : waiting.length === 1
               ? '1 approved variant is waiting for a KB version.'
               : `${String(waiting.length)} approved variants are waiting for a KB version.`}{' '}
-        The batch becomes a candidate version, to be promoted on the KB page.
+        The batch becomes a candidate KB version, listed on the KB page; promoting it to the live KB
+        comes with the shadow evaluations.
       </p>
       {approved.isError && (
         <div className="mt-3">

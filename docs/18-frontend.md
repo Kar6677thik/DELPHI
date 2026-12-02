@@ -55,7 +55,8 @@ can't be read), says when it ends (a failed one with its error, since an FDE can
 Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review). Draft stays
 disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
-CANDIDATE, named in its result. Until that list has loaded it says it is counting; if it can't
+CANDIDATE, named in its result (the KB page lists it; promoting it is #119's, with the shadow
+evaluations). Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
 and the button stays disabled (never a "0", nor a stale count). "Draft" and "Approve batch" keep their
 `Idempotency-Key` until the request works: pressing again after a failure (a lost response)
