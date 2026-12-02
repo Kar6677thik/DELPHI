@@ -8,6 +8,7 @@ settles the holds (``final_status``, ``resolved_at``); `delphi.evaluation.metric
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -74,6 +75,9 @@ class PaymentOutcome:
     # entropy of the case posterior that evidence removed.
     evidence_minutes: float = 0.0
     entropy_reduced_bits: float = 0.0
+    # A held payment's posterior when the policy held it (DELPHI: the session's final one), which
+    # its case opens with (docs/22 §3). None for a policy with no session, and for no hold.
+    belief: Mapping[str, float] | None = None
 
     @property
     def true_hypothesis(self) -> str:

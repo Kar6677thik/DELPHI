@@ -15,6 +15,8 @@ import math
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
+from itertools import pairwise
+from typing import Any
 
 from delphi.kb.model import ClassifierThresholds
 from delphi.probes.classifiers import Classifier
@@ -216,3 +218,68 @@ RECORDED_EVIDENCE: Mapping[str, frozenset[str]] = {
         {"CONFIRMS_COERCION", "CONFIRMS_GENUINE_PURPOSE", "DENIES_INITIATING", "UNREACHABLE"}
     ),
 }
+
+
+# ---------------------------------------------------------------------- shared computations
+# The live adapters (`delphi.navigator`) and the evaluation's evidence oracle
+# (`delphi.evaluation.evidence`) read the same facts from different stores; these are the
+# computations both apply to them, so the two cannot drift apart (#124 review).
+
+EARTH_RADIUS_KM = 6371.0088
+_SECONDS_PER_HOUR = 3600
+_SECONDS_PER_MINUTE = 60
+
+
+def great_circle_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
+    """The haversine distance between two points."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    dp, dl = p2 - p1, math.radians(lon2 - lon1)
+    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
+    return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
+
+
+def fastest_travel_kmh(logins: Sequence[Any]) -> float | None:
+    """The fastest implied travel between consecutive logins (each with ``lat``, ``lon`` and
+    ``at``, oldest first), taking at least one second between any two; None for fewer than
+    two."""
+    speed: float | None = None
+    for a, b in pairwise(logins):
+        hours = max((b.at - a.at).total_seconds(), 1.0) / _SECONDS_PER_HOUR
+        implied = great_circle_km(a.lat, a.lon, b.lat, b.lon) / hours
+        speed = implied if speed is None else max(speed, implied)
+    return speed
+
+
+def fifo_dwell(entries: Sequence[Any]) -> DwellObs:
+    """docs/09 §4 dwell from an account's ledger entries in the window (each with
+    ``delta_paise``, ``balance_after_paise`` and ``at``), oldest first: for each credit, the
+    minutes until ``DWELL_OUT_SHARE`` of it had left, first in first out, with the balance
+    before the first entry ahead of it in the queue. A credit not that far gone is still
+    dwelling. Entries at the same instant are taken in the order given."""
+    if not entries:
+        return DwellObs(())
+    first = entries[0]
+    queue: list[list[Any]] = []  # [remaining, amount, credited_at, index or None]
+    opening = first.balance_after_paise - first.delta_paise
+    if opening > 0:
+        queue.append([opening, opening, None, None])
+    minutes: list[float | None] = []
+    for e in entries:
+        if e.delta_paise > 0:
+            queue.append([e.delta_paise, e.delta_paise, e.at, len(minutes)])
+            minutes.append(None)
+            continue
+        out = -e.delta_paise
+        while out > 0 and queue:
+            head = queue[0]
+            take = min(out, head[0])
+            head[0] -= take
+            out -= take
+            index = head[3]
+            gone = head[1] - head[0] >= DWELL_OUT_SHARE * head[1]
+            if index is not None and minutes[index] is None and gone:
+                minutes[index] = (e.at - head[2]).total_seconds() / _SECONDS_PER_MINUTE
+            if head[0] == 0:
+                queue.pop(0)
+    measured = tuple(m for m in minutes if m is not None)
+    return DwellObs(measured, still_dwelling=len(minutes) - len(measured))
