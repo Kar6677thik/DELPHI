@@ -110,6 +110,7 @@ def test_no_lien_without_the_approve_call(
     taint = {c["account_id"]: c["taint_paise"] for c in op["candidates"]}
     assert taint == {str(internal): 80_000 * INR, str(external): 120_000 * INR}
     assert op["liens"] == [] and _liens(env) == 0  # tracing alone places nothing
+    assert op["max_liens_per_round"] == 10  # KB v1 `chase.max_liens_per_round`, for the screen
 
     # A VIEWER cannot approve (docs/10 §5 step 1).
     client.app.dependency_overrides[current_principal] = lambda: VIEWER  # type: ignore[attr-defined]
