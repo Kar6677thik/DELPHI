@@ -15,6 +15,7 @@ const PAGES: Partial<Record<string, () => Promise<ComponentType>>> = {
   '/cases/:id': () => import('./CaseConsolePage').then((m) => m.CaseConsolePage),
   '/cases/:id/dd-pack': () => import('./CaseDdPackPage').then((m) => m.CaseDdPackPage),
   '/evaluation': () => import('./EvaluationPage').then((m) => m.EvaluationPage),
+  '/chase/:id': () => import('./ChasePage').then((m) => m.ChasePage),
   '/phone': () => import('./PhonePage').then((m) => m.PhonePage),
   '/guardian': () => import('./GuardianPage').then((m) => m.GuardianPage),
   '/guardian/:id': () => import('./GuardianSessionPage').then((m) => m.GuardianSessionPage),
