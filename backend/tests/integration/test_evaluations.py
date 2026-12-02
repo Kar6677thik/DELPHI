@@ -6,7 +6,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, replace
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -22,7 +22,14 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import ensure_kb_v1
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
-from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig
+from delphi.platform.jobs import (
+    JobQueue,
+    JobRegistry,
+    JobStatus,
+    JobType,
+    QueueConfig,
+    enqueue,
+)
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs, users
 from delphi.platform.wiring import Platform
@@ -33,6 +40,7 @@ from ._db import MIGRATIONS_DIR, engine_as, upgrade
 
 ADMIN = Principal(UUID(int=10), frozenset(Permission))
 VIEWER = Principal(UUID(int=11), frozenset({Permission.VIEW}))
+OTHER_ADMIN = Principal(UUID(int=12), frozenset(Permission))
 T0 = datetime(2026, 11, 29, 6, 0, tzinfo=UTC)
 BROWSER = {"X-Delphi-Csrf": "1", "Origin": "http://testserver"}
 URL = "/api/v1/evaluations"
@@ -49,8 +57,8 @@ class Env:
     def as_user(self, principal: Principal) -> None:
         self.client.app.dependency_overrides[current_principal] = lambda: principal  # type: ignore[attr-defined]
 
-    def post(self, body: dict[str, Any]) -> Any:
-        return self.client.post(URL, json=body, headers={"Idempotency-Key": str(uuid4())})
+    def post(self, body: dict[str, Any], key: UUID | None = None) -> Any:
+        return self.client.post(URL, json=body, headers={"Idempotency-Key": str(key or uuid4())})
 
     def run_next(self) -> UUID:
         job = self.queue.claim(WORKER, frozenset({JobType.RUN_EVALUATION}))
@@ -72,14 +80,14 @@ def env(create_database: Callable[[], str], kb: KnowledgeBase) -> Iterator[Env]:
     sessions = make_session_factory(engine)
     with sessions.begin() as s:
         ensure_kb_v1(s, clock, kb)
-        for n, principal in enumerate((ADMIN, VIEWER)):
+        for n, principal in enumerate((ADMIN, VIEWER, OTHER_ADMIN)):
             s.execute(
                 users.insert().values(
                     id=principal.user_id,
                     username=f"user{n}",
                     display_name=f"User {n}",
                     password_hash="unused",
-                    role="ADMIN" if principal is ADMIN else "VIEWER",
+                    role="VIEWER" if principal is VIEWER else "ADMIN",
                     disabled=False,
                     created_at=T0,
                     version=1,
@@ -138,7 +146,7 @@ def test_an_admin_runs_an_evaluation_and_anyone_reads_it(env: Env) -> None:
     report = env.client.get(f"{URL}/{evaluation_id}/report")
     assert report.status_code == 200
     assert report.headers["content-type"].startswith("text/markdown")
-    assert "evaluation-2026-11-29.md" in report.headers["content-disposition"]
+    assert "evaluation-test-2026-11-29.md" in report.headers["content-disposition"]
     assert report.text.startswith("# Evaluation report, 2026-11-29")
     assert "test profile (seed 1)" in report.text and "Code: `abc1234`" in report.text
     with env.platform.sessions() as s:  # the bank was never touched
@@ -171,3 +179,63 @@ def test_only_an_admin_runs_one_and_an_unknown_run_is_404(env: Env) -> None:
     assert env.post({"profile": "test"}).status_code == 403
     assert env.client.get(f"{URL}/{uuid4()}").status_code == 404
     assert env.client.get(f"{URL}/{uuid4()}/report").status_code == 404
+
+
+def test_a_key_is_the_users_own(env: Env) -> None:
+    """#330 review: the job's key carries the user. Replaying a request gives back its job;
+    another admin sending the same key starts their own request, which waits its turn (409),
+    instead of being handed the first admin's job."""
+    key = uuid4()
+    first = env.post({"profile": "test", "policies": ["B1"]}, key)
+    assert first.status_code == 202, first.text
+    again = env.post({"profile": "test", "policies": ["B1"]}, key)
+    assert again.status_code == 202 and again.json()["id"] == first.json()["id"]
+    env.as_user(OTHER_ADMIN)
+    theirs = env.post({"profile": "test", "policies": ["B2"]}, key)
+    assert theirs.status_code == 409, theirs.text  # their own request, refused while one runs
+    with env.platform.sessions() as s:
+        queued = s.execute(
+            select(func.count()).where(jobs.c.type == JobType.RUN_EVALUATION.value)
+        ).scalar_one()
+    assert queued == 1
+
+
+def _stored_run(env: Env, n: int) -> UUID:
+    """A stored run, as RUN_EVALUATION leaves one, without running the replay."""
+    run_id = UUID(int=1_000 + n)
+    with env.platform.sessions.begin() as s:
+        job = enqueue(
+            s, env.platform.clock, JobType.RUN_EVALUATION, idempotency_key=f"test:{n}", params={}
+        )
+        s.execute(
+            evaluations.insert().values(
+                id=run_id,
+                job_id=job.job_id,
+                profile="test",
+                dataset_seed=1,
+                policies=["B1"],
+                seed=7,
+                metrics={},
+                report="# Evaluation report",
+                created_at=T0 + timedelta(minutes=n // 2),  # pairs share an instant
+            )
+        )
+    return run_id
+
+
+def test_the_runs_are_listed_a_page_at_a_time(env: Env) -> None:
+    """docs/16 §1: keyset paging, newest first, through runs created at the same instant."""
+    made = [_stored_run(env, n) for n in range(5)]
+    newest_first = sorted(made, key=lambda i: ((i.int - 1_000) // 2, i.int), reverse=True)
+    env.as_user(VIEWER)
+    seen: list[str] = []
+    cursor: str | None = None
+    while True:
+        params: dict[str, Any] = {"limit": 2} | ({"cursor": cursor} if cursor else {})
+        page = env.client.get(URL, params=params).json()
+        seen += [e["id"] for e in page["items"]]
+        cursor = page["next_cursor"]
+        if cursor is None:
+            break
+    assert seen == [str(i) for i in newest_first]
+    assert env.client.get(URL, params={"cursor": "not-a-cursor"}).status_code == 422

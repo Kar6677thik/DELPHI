@@ -27,7 +27,6 @@ from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
@@ -37,7 +36,6 @@ from delphi.evaluation.stream import customer_rng, eval_stream, stream_truth
 from delphi.kb.model import ClassifierThresholds, KnowledgeBase
 from delphi.probes.api import (
     DEVICE_SHARING_WINDOW,
-    DWELL_OUT_SHARE,
     DWELL_WINDOW,
     EVIDENCE_CLASSIFIERS,
     FAN_IN_WINDOW,
@@ -50,14 +48,13 @@ from delphi.probes.api import (
     FanInObs,
     GeoVelocityObs,
     PayeeRelationshipObs,
+    fastest_travel_kmh,
+    fifo_dwell,
 )
 from delphi.sim.dataset import Dataset
 from delphi.sim.response_models import ResponseModels
 
-EARTH_RADIUS_KM = 6371.0088
 EXECUTED = "EXECUTED"
-_SECONDS_PER_HOUR = 3600
-_SECONDS_PER_MINUTE = 60
 _SECONDS_PER_DAY = 86_400
 
 
@@ -148,13 +145,6 @@ class Subject:
     as_of: datetime
 
 
-def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
-
-
 def _between(times: Sequence[datetime], low: datetime, high: datetime) -> range:
     """The indexes of the sorted ``times`` in [low, high]."""
     return range(bisect_left(times, low), bisect_right(times, high))
@@ -226,33 +216,9 @@ class EvidenceBank:
             for i in _between(times, s.as_of - DWELL_WINDOW, s.as_of)
             if rows[i].payment_id != s.payment_id  # a held payment has not moved
         ]
-        if not entries:
-            return DwellObs(())
-        first = entries[0]
-        queue: list[list[Any]] = []  # [remaining, amount, credited_at, index or None]
-        opening = first.balance_after_paise - first.delta_paise
-        if opening > 0:
-            queue.append([opening, opening, None, None])
-        minutes: list[float | None] = []
-        for e in entries:
-            if e.delta_paise > 0:
-                queue.append([e.delta_paise, e.delta_paise, e.at, len(minutes)])
-                minutes.append(None)
-                continue
-            out = -e.delta_paise
-            while out > 0 and queue:
-                head = queue[0]
-                take = min(out, head[0])
-                head[0] -= take
-                out -= take
-                index = head[3]
-                gone = head[1] - head[0] >= DWELL_OUT_SHARE * head[1]
-                if index is not None and minutes[index] is None and gone:
-                    minutes[index] = (e.at - head[2]).total_seconds() / _SECONDS_PER_MINUTE
-                if head[0] == 0:
-                    queue.pop(0)
-        measured = tuple(m for m in minutes if m is not None)
-        return DwellObs(measured, still_dwelling=len(minutes) - len(measured))
+        # Same-instant entries come in the order the dataset holds them; the live adapter
+        # orders them by (at, id). Only a tie inside one account's ledger can differ.
+        return fifo_dwell(entries)
 
     def account_profile(self, s: Subject) -> AccountProfileObs:
         known = self.opened.get(s.payee_account_id)
@@ -286,12 +252,7 @@ class EvidenceBank:
         # A first login is not a new city (docs/13 §3).
         new_city = upto > 1 and all(m.city != last.city for m in mine[: upto - 1])
         recent = [mine[i] for i in _between(times, s.as_of - GEO_VELOCITY_WINDOW, s.as_of)]
-        speed: float | None = None
-        for a, b in pairwise(recent):
-            hours = max((b.at - a.at).total_seconds(), 1.0) / _SECONDS_PER_HOUR  # at least 1 s
-            implied = _km(a.lat, a.lon, b.lat, b.lon) / hours
-            speed = implied if speed is None else max(speed, implied)
-        return GeoVelocityObs(speed, new_city)
+        return GeoVelocityObs(fastest_travel_kmh(recent), new_city)
 
     def payee_relationship(self, s: Subject) -> PayeeRelationshipObs:
         paid = self.pairs.get((s.payer_account_id, s.payee_account_id), ())

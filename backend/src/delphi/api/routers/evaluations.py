@@ -4,6 +4,7 @@ report (docs/22 §6)."""
 
 from __future__ import annotations
 
+import base64
 from datetime import datetime
 from typing import Annotated, Any, Literal, cast
 from uuid import UUID
@@ -13,12 +14,14 @@ from fastapi.responses import JSONResponse, Response
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
+from delphi.api.parsing import CURSOR_ERRORS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.jobs import JobView
 from delphi.api.security import Permission, Principal, require
 from delphi.evaluation.store import (
     POLICY_NAMES,
+    EvaluationSummaryRecord,
     StoredEvaluation,
     get_evaluation,
     list_evaluations,
@@ -33,7 +36,7 @@ Admin = Annotated[Principal, Depends(require(Permission.ADMIN))]
 Viewer = Annotated[Principal, Depends(require(Permission.VIEW))]
 MAX_SEED = 2**63 - 1  # evaluations.seed is a bigint
 DEFAULT_SEED = 7  # docs/22 §1
-DEFAULT_LIMIT, MAX_LIMIT = 20, 100
+DEFAULT_LIMIT, MAX_LIMIT = 20, 200  # docs/16 §1
 MARKDOWN = "text/markdown; charset=utf-8"
 
 PolicyName = Literal["B1", "B2", "DELPHI", "DELPHI-myopic", "DELPHI-no-active"]
@@ -80,6 +83,7 @@ class EvaluationView(EvaluationSummary):
 
 class EvaluationPage(BaseModel):
     items: list[EvaluationSummary]
+    next_cursor: str | None
 
 
 def _platform(request: Request) -> Platform:
@@ -87,7 +91,18 @@ def _platform(request: Request) -> Platform:
     return platform
 
 
-def _summary(e: StoredEvaluation) -> EvaluationSummary:
+def _encode_cursor(evaluation_id: UUID) -> str:
+    return base64.urlsafe_b64encode(evaluation_id.bytes).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> UUID:
+    try:
+        return UUID(bytes=decode_cursor(cursor))
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
+
+
+def _summary(e: StoredEvaluation | EvaluationSummaryRecord) -> EvaluationSummary:
     return EvaluationSummary(
         id=e.id,
         job_id=e.job_id,
@@ -127,7 +142,7 @@ def start_evaluation(
             profile=body.profile,
             policies=body.policies,
             seed=body.seed,
-            idempotency_key=f"RUN_EVALUATION:api:{key}",
+            idempotency_key=job_key("RUN_EVALUATION", admin.user_id, key),
             created_by=admin.user_id,
             allowed_profiles=platform.settings.allowed_dataset_profiles,
         )
@@ -143,11 +158,17 @@ def read_evaluations(
     request: Request,
     _viewer: Viewer,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query()] = None,
 ) -> EvaluationPage:
-    """The runs, newest first."""
+    """The runs, newest first, a page at a time (docs/16 §1)."""
+    before = _decode_cursor(cursor) if cursor else None
     with _platform(request).sessions() as session:
-        rows = list_evaluations(session, limit=limit)
-    return EvaluationPage(items=[_summary(r) for r in rows])
+        rows = list_evaluations(session, limit=limit + 1, before=before)
+    page, more = rows[:limit], len(rows) > limit
+    return EvaluationPage(
+        items=[_summary(r) for r in page],
+        next_cursor=_encode_cursor(page[-1].id) if more and page else None,
+    )
 
 
 @router.get("/evaluations/{evaluation_id}")
@@ -169,9 +190,10 @@ def read_evaluation(evaluation_id: UUID, request: Request, _viewer: Viewer) -> E
     responses={200: {"content": {MARKDOWN: {}}, "description": "docs/22 §6 markdown"}},
 )
 def read_report(evaluation_id: UUID, request: Request, _viewer: Viewer) -> Response:
-    """The run's markdown report (docs/22 §6), for `docs/reports/evaluation-<date>.md`."""
+    """The run's markdown report (docs/22 §6), for
+    `docs/reports/evaluation-<profile>-<date>.md`."""
     found = _found(request, evaluation_id)
-    name = f"evaluation-{found.created_at.date().isoformat()}.md"
+    name = f"evaluation-{found.profile}-{found.created_at.date().isoformat()}.md"
     return Response(
         found.report,
         media_type=MARKDOWN,

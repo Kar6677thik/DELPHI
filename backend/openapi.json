@@ -3074,7 +3074,7 @@
           "evaluation"
         ],
         "summary": "Read Evaluations",
-        "description": "The runs, newest first.",
+        "description": "The runs, newest first, a page at a time (docs/16 §1).",
         "operationId": "read_evaluations_api_v1_evaluations_get",
         "parameters": [
           {
@@ -3083,10 +3083,26 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "maximum": 100,
+              "maximum": 200,
               "minimum": 1,
               "default": 20,
               "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
             }
           }
         ],
@@ -3164,7 +3180,7 @@
           "evaluation"
         ],
         "summary": "Read Report",
-        "description": "The run's markdown report (docs/22 §6), for `docs/reports/evaluation-<date>.md`.",
+        "description": "The run's markdown report (docs/22 §6), for\n`docs/reports/evaluation-<profile>-<date>.md`.",
         "operationId": "read_report_api_v1_evaluations__evaluation_id__report_get",
         "parameters": [
           {
@@ -5294,11 +5310,23 @@
             },
             "type": "array",
             "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
           }
         },
         "type": "object",
         "required": [
-          "items"
+          "items",
+          "next_cursor"
         ],
         "title": "EvaluationPage"
       },
