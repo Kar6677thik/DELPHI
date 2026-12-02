@@ -3,6 +3,7 @@ import type { QueryClient, QueryKey } from '@tanstack/react-query';
 import { ADMIN_QUERY_KEY } from '../api/admin';
 import { CAMPAIGNS_ROOT_KEY } from '../api/campaigns';
 import { CASES_ROOT_KEY } from '../api/cases';
+import { CHASE_ROOT_KEY } from '../api/chase';
 import { GUARDIAN_QUERY_KEY } from '../api/guardian';
 import { OVERVIEW_QUERY_KEY } from '../api/overview';
 import { QUESTION_BANK_KEY } from '../api/questionBank';
@@ -18,6 +19,8 @@ export const LIVE_QUERIES: Readonly<Record<string, readonly QueryKey[]>> = {
   // A recompute (#107) changes a campaign and the campaign column of its cases.
   'campaign.updated': [CAMPAIGNS_ROOT_KEY, CASES_ROOT_KEY],
   'evidence.narrative_ready': [CASES_ROOT_KEY],
+  'chase.updated': [CHASE_ROOT_KEY],
+  'chase.lien.updated': [CHASE_ROOT_KEY],
   'guardian.session.updated': [GUARDIAN_QUERY_KEY],
   'guardian.session.decided': [GUARDIAN_QUERY_KEY, OVERVIEW_QUERY_KEY],
   // A finished LLM_QUESTION_VARIANTS job brings new drafts to the question bank review.

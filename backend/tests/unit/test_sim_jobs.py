@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 from sqlalchemy import create_engine
 
+from delphi.chase.candidates import Scored
 from delphi.cli import worker_registry
 from delphi.guardian.api import WorkerGuardian
 from delphi.guardian.store import Runner
@@ -64,6 +65,8 @@ def test_the_worker_registers_generate_dataset_only_with_its_sim_pool() -> None:
         assert isinstance(prior.inner, SensingInference)
         assert parts.guardian.runner._runner is Runner.WORKER
         assert JobType.DEMO_STORY in parts.registry.handlers
+        # CHASE_RETRACE re-traces with the api's scored source (#112), not unscored candidates.
+        assert isinstance(parts.registry.handlers[JobType.CHASE_RETRACE].candidates, Scored)
     finally:
         assert parts.sim_engine is not None
         parts.close()  # never started: closing is still safe
