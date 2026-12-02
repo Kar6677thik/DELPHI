@@ -57,7 +57,7 @@ sampled every 0.2 s during the replay.
   freeing them before the replay, and having the workers touch less of the history, is the
   follow-up.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
-  (`deploy/k8s/base/worker.yaml`), so evaluation never runs in it: it runs off-cluster or as its
+  (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 
@@ -65,7 +65,9 @@ Before batching, scoring the stream row by row took about 106 minutes.
 
 **Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
 `docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
-never overwrites an `eval` report. It uses no database. The replay's seed is
+never overwrites an `eval` report. It checks that it can write there before it starts (creating
+the directory, or refusing with exit 2), and the report replaces any earlier one only once it is
+written in full. It uses no database. The replay's seed is
 `evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
 the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
 one, since its report is committed (a `test` run says `unknown`). Not measured
@@ -75,8 +77,18 @@ no cases, so there is no DD pack to check, docs/09 §7). A relative target met o
 estimates whose CIs do not separate from the baseline's is called not conclusive, and the
 resolution target says when B1's median is unbounded, which makes it easy to meet.
 `--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
-least memory. `--profile test` runs in seconds, for checking the pipeline. Step 8's
-`evaluations.metrics` table and the `RUN_EVALUATION` job come with the evaluation page (#125).
+least memory. `--profile test` runs in seconds, for checking the pipeline.
+
+**Step 8 (#125).** `POST /evaluations` queues `RUN_EVALUATION` on a profile
+(`delphi.evaluation.jobs`). As in step 1, the job generates the profile's dataset in memory (it
+never touches the bank, so it runs on any deployment whatever dataset the bank holds), runs the
+pipeline under KB v1 from the database, and stores one `evaluations` row: the profile and its
+seed, the policies, the replay's seed, every policy's metrics with their CIs, and the markdown
+report. A run fails rather than retries: it is deterministic. The job replays in the worker's
+own process: the worker has several threads, and forking replay workers from it could copy a
+lock another thread holds. `delphi evaluate` uses `DELPHI_EVAL_WORKERS`. `POST /evaluations` refuses a
+profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
+memory (doc 23 §4), runs only `test`.
 - **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
   payment's labels are those its case gives when it is disposed (§3). The simulator's later
   labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run

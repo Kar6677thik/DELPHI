@@ -1087,6 +1087,73 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/evaluations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Evaluations
+         * @description The runs, newest first, a page at a time (docs/16 §1).
+         */
+        get: operations["read_evaluations_api_v1_evaluations_get"];
+        put?: never;
+        /**
+         * Start Evaluation
+         * @description Queue a `RUN_EVALUATION` job on a profile (202 with the job). 422 for a profile this
+         *     deployment does not generate (`DELPHI_DATASET_PROFILES`); 409 `JOB_ALREADY_RUNNING` while one
+         *     runs.
+         */
+        post: operations["start_evaluation_api_v1_evaluations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluations/{evaluation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Evaluation
+         * @description One run with every policy's metrics and their CIs.
+         */
+        get: operations["read_evaluation_api_v1_evaluations__evaluation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/evaluations/{evaluation_id}/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Report
+         * @description The run's markdown report (docs/22 §6), for
+         *     `docs/reports/evaluation-<profile>-<date>.md`.
+         */
+        get: operations["read_report_api_v1_evaluations__evaluation_id__report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -1750,6 +1817,7 @@ export interface components {
         /**
          * DraftPatch
          * @description A partial update: the fields given replace the spec's (docs/16: partial update).
+         *     ``open_mass_share: null`` puts the default back (docs/11 §3).
          */
         DraftPatch: {
             /** Name */
@@ -1829,6 +1897,103 @@ export interface components {
             version: number;
             /** Issues */
             issues: components["schemas"]["DraftIssue"][];
+        };
+        /**
+         * EstimateView
+         * @description A metric's value and its 95% cluster-bootstrap CI (docs/22 §1 step 7).
+         */
+        EstimateView: {
+            /** Value */
+            value: number | "inf" | null;
+            /** Low */
+            low: number | "inf" | null;
+            /** High */
+            high: number | "inf" | null;
+        };
+        /** EvaluationPage */
+        EvaluationPage: {
+            /** Items */
+            items: components["schemas"]["EvaluationSummary"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /** EvaluationRequest */
+        EvaluationRequest: {
+            /**
+             * Profile
+             * @description generated in memory; the bank is not touched
+             * @default test
+             * @enum {string}
+             */
+            profile: "test" | "eval";
+            /**
+             * Policies
+             * @description default: all five
+             */
+            policies?: ("B1" | "B2" | "DELPHI" | "DELPHI-myopic" | "DELPHI-no-active")[];
+            /**
+             * Seed
+             * @default 7
+             */
+            seed: number;
+        };
+        /** EvaluationSummary */
+        EvaluationSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Profile */
+            profile: string;
+            /** Dataset Seed */
+            dataset_seed: number;
+            /** Policies */
+            policies: string[];
+            /** Seed */
+            seed: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** EvaluationView */
+        EvaluationView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Profile */
+            profile: string;
+            /** Dataset Seed */
+            dataset_seed: number;
+            /** Policies */
+            policies: string[];
+            /** Seed */
+            seed: number;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Metrics */
+            metrics: {
+                [key: string]: {
+                    [key: string]: components["schemas"]["EstimateView"];
+                };
+            };
         };
         /**
          * EvidenceRecordView
@@ -4903,6 +5068,135 @@ export interface operations {
                 };
                 content: {
                     "text/event-stream": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_evaluations_api_v1_evaluations_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    start_evaluation_api_v1_evaluations_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EvaluationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_evaluation_api_v1_evaluations__evaluation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EvaluationView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_report_api_v1_evaluations__evaluation_id__report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                evaluation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description docs/22 §6 markdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/markdown; charset=utf-8": unknown;
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
