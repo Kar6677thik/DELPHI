@@ -85,6 +85,26 @@ class Resolution:
     investigation: Investigation
 
 
+def held_payments(
+    outcomes: Iterable[PaymentOutcome], prior: Callable[[UUID], Mapping[str, float]]
+) -> list[HeldPayment]:
+    """One policy's holds as the queue's items (docs/22 §3). A case opens with the posterior
+    the policy held the payment with (DELPHI's session), else with ``prior``: the sensing
+    prior of the payment, for the policies that run no session (B1, B2)."""
+    return [
+        HeldPayment(
+            payment_id=o.payment_id,
+            decision=o.decision,
+            held_at=o.decided_at,
+            amount_paise=o.amount_paise,
+            vulnerable=o.vulnerable,
+            belief=o.belief if o.belief is not None else prior(o.payment_id),
+        )
+        for o in outcomes
+        if o.decision in QUEUED_DECISIONS
+    ]
+
+
 Investigate = Callable[[HeldPayment], Investigation]
 Order = Callable[[HeldPayment], tuple[object, ...]]
 

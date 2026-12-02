@@ -336,6 +336,15 @@ def test_passive_probes_update_in_kb_order_and_a_slow_adapter_does_not_block(env
     assert all(r.status == "COMPLETED" for r in runs if r is not slow)
     assert runs[-1].outcome == "ON_CALL_UNKNOWN_NUMBER" and runs[-1].info_yield_bits > 0
     assert session.posterior == runs[-1].posterior_after
+    with env.owner.connect() as conn:  # a completed run has no response: SQL NULL, not JSON null
+        assert (
+            conn.execute(
+                select(func.count())
+                .select_from(probe_runs)
+                .where(probe_runs.c.session_id == started.id, probe_runs.c.raw_response.is_(None))
+            ).scalar_one()
+            == len(runs) - 1
+        )
     # resuming the step does nothing: the session is no longer CREATED
     assert asyncio.run(svc.passive(started.id)).version == session.version
 
@@ -628,3 +637,29 @@ def test_b1_counts_only_executed_payments_and_no_device_as_not_new(env: Env) -> 
         }
     assert stored[retried.id]["B1"] == "HOLD_FOR_REVIEW"  # still a new payee: the attempt was held
     assert stored[deviceless.id]["B1"] == "RELEASE"  # no device is not a new device
+
+
+def test_a_passive_run_starts_before_it_completes(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#339 review: with a clock that moves on every read, as the system clock does, each
+    passive run's start is at or before its completion (the DD pack shows both)."""
+    svc = env.service(FixedPrior(GENUINE), UNSURE)
+    started = svc.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    ticking = env.clock.now()
+
+    def tick() -> datetime:
+        nonlocal ticking
+        ticking += timedelta(milliseconds=1)
+        return ticking
+
+    monkeypatch.setattr(env.clock, "now", tick)
+    asyncio.run(svc.passive(started.id))
+    with env.owner.connect() as conn:
+        runs = conn.execute(
+            select(probe_runs.c.started_at, probe_runs.c.completed_at).where(
+                probe_runs.c.session_id == started.id
+            )
+        ).all()
+    assert runs
+    assert all(r.started_at <= r.completed_at for r in runs)

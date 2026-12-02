@@ -35,6 +35,7 @@ from delphi.chase.api import (
     liens,
     release_lien,
 )
+from delphi.kb.store import StoredVersion, get_version
 from delphi.platform.errors import NotFoundError
 from delphi.platform.wiring import Platform
 
@@ -109,6 +110,9 @@ class ChaseView(BaseModel):
     candidates: list[CandidateView]
     liens: list[LienView]
     tickets: list[TicketView]
+    # The most candidates one approval may take (KB `chase.max_liens_per_round`, docs/10 §5),
+    # so the screen can cap what it selects by default.
+    max_liens_per_round: int
     version: int
 
 
@@ -151,8 +155,18 @@ def _view(session: Session, operation_id: UUID) -> ChaseView:
         candidates=[CandidateView.model_validate(c, from_attributes=True) for c in cands],
         liens=[LienView.model_validate(r, from_attributes=True) for r in lien_rows],
         tickets=[TicketView.model_validate(t, from_attributes=True) for t in tickets],
+        max_liens_per_round=_require_version(
+            session, op.kb_version_id
+        ).kb.config.chase.max_liens_per_round,
         version=op.version,
     )
+
+
+def _require_version(session: Session, version_id: int) -> StoredVersion:
+    version = get_version(session, version_id)
+    if version is None:
+        raise NotFoundError(f"No KB version {version_id}.")
+    return version
 
 
 @router.post("/chase/operations", status_code=201, response_model=ChaseView)
