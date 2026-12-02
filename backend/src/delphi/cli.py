@@ -552,6 +552,18 @@ def _git_sha(given: str | None, profile: str) -> str | None:
 def _evaluate(args: argparse.Namespace) -> int:
     """docs/22 §1: one evaluation run in memory, written as the report. It uses no database:
     the dataset is generated, and the policies replayed, in this process."""
+    workers = args.workers
+    if workers is None:
+        # Read here, not while the parser is built: a bad value fails this command only.
+        env = os.environ.get("DELPHI_EVAL_WORKERS", str(EVAL_WORKERS))
+        try:
+            workers = int(env)
+        except ValueError:
+            print(
+                f"evaluate: DELPHI_EVAL_WORKERS must be a whole number, not {env!r}",
+                file=sys.stderr,
+            )
+            return 2
     git_sha = _git_sha(args.git_sha, args.profile)
     if git_sha is None:
         print(
@@ -573,7 +585,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         generator_version=load_config().generator_version,
         git_sha=git_sha,
         on=today,
-        workers=args.workers,
+        workers=workers,
     )
     # The profile is in the name, so a `test` run never overwrites an `eval` report.
     name = f"evaluation-{args.profile}-{today.isoformat()}.md"
@@ -689,8 +701,8 @@ def build_parser() -> argparse.ArgumentParser:
     evaluation.add_argument(
         "--workers",
         type=int,
-        default=int(os.environ.get("DELPHI_EVAL_WORKERS", EVAL_WORKERS)),
-        help="replay worker processes (DELPHI_EVAL_WORKERS; 1 uses the least memory)",
+        help="replay worker processes (default: DELPHI_EVAL_WORKERS, else 4; 1 uses the least"
+        " memory)",
     )
     evaluation.add_argument(
         "--kb", default=str(_REPO_KB_DIR), help="KB v1 directory (default: kb/)"

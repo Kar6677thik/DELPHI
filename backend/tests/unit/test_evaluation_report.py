@@ -10,7 +10,7 @@ import pytest
 from delphi.evaluation.config import load_evaluation_config
 from delphi.evaluation.metrics import Estimate
 from delphi.evaluation.report import (
-    NOT_MEASURED,
+    NO_DD_PACK,
     Kind,
     Reproducibility,
     Verdict,
@@ -129,7 +129,26 @@ def test_due_diligence_without_packs_says_why() -> None:
     assessed = {t.target: t for t in assess_targets(results(dd_pack_completeness=e(None)), TARGETS)}
     dd = assessed["Due-diligence completeness"]
     assert dd.verdict is Verdict.NOT_MEASURED and "no DD pack" in dd.statement
-    assert any(name == "Due-diligence completeness" for name, _ in NOT_MEASURED)
+
+
+@pytest.mark.parametrize(("completeness", "listed"), [(None, True), (1.0, False)])
+def test_the_dd_pack_is_listed_as_unmeasured_only_when_it_is(
+    completeness: float | None, listed: bool
+) -> None:
+    """#329 review: the "no DD pack" line is there only when the run left the metric
+    undefined; a run that measures it does not say it could not."""
+    r = results(dd_pack_completeness=e(completeness))
+    text = render_report(r, targets=TARGETS, reproducibility=REPRO, on=date(2026, 11, 22))
+    assert (f"- {NO_DD_PACK[0]}: {NO_DD_PACK[1]}." in text) is listed
+
+
+def test_a_hold_rate_win_needs_the_fraud_prevented_at_the_ci_ends_too() -> None:
+    """#329 review (CodeRabbit's example): fewer genuine holds at the CI ends, but DELPHI's
+    lower fraud-prevented end is below B1's upper end, so the win is not conclusive."""
+    r = results(fraud_prevented_paise=e(1_500_000, 500_000, 2_000_000))
+    r["B1"]["fraud_prevented_paise"] = e(1_000_000, 900_000, 1_100_000)
+    held = {t.target: t for t in assess_targets(r, TARGETS)}["Genuine-hold rate"]
+    assert held.verdict is Verdict.MET and "do not separate" in held.statement
 
 
 def test_formatting() -> None:
