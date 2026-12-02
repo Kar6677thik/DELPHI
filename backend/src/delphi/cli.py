@@ -11,7 +11,6 @@ import argparse
 import json
 import logging
 import os
-import subprocess  # nosec B404 - `git rev-parse` only, for the report's commit
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -540,27 +539,27 @@ def _llm_eval(args: argparse.Namespace) -> int:
 EVAL_PROFILES = ("test", "eval")
 
 
-def _git_sha() -> str:
-    """The report's commit: `DELPHI_VERSION` (the image's), else this checkout's HEAD."""
-    version = os.environ.get("DELPHI_VERSION")
-    if version:
-        return version
-    try:
-        done = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
-            capture_output=True,
-            text=True,
-            check=True,
-            timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError):
-        return "unknown"
-    return done.stdout.strip() or "unknown"
+def _git_sha(given: str | None, profile: str) -> str | None:
+    """The report's commit: ``--git-sha``, else `DELPHI_VERSION` (the image's). An `eval`
+    report is committed (docs/22 §1), so it must name its commit; a `test` run may say
+    ``unknown``. None means the run is refused."""
+    sha = given or os.environ.get("DELPHI_VERSION")
+    if sha:
+        return sha
+    return None if profile == "eval" else "unknown"
 
 
 def _evaluate(args: argparse.Namespace) -> int:
     """docs/22 §1: one evaluation run in memory, written as the report. It uses no database:
     the dataset is generated, and the policies replayed, in this process."""
+    git_sha = _git_sha(args.git_sha, args.profile)
+    if git_sha is None:
+        print(
+            "evaluate: an eval report names its commit: pass --git-sha (e.g. the output of"
+            " `git rev-parse --short HEAD`) or set DELPHI_VERSION",
+            file=sys.stderr,
+        )
+        return 2
     kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
     today = datetime.now(UTC).date()
     config = load_evaluation_config()
@@ -572,7 +571,7 @@ def _evaluate(args: argparse.Namespace) -> int:
         config,
         seed=config.replay_seed if args.seed is None else args.seed,
         generator_version=load_config().generator_version,
-        git_sha=args.git_sha or _git_sha(),
+        git_sha=git_sha,
         on=today,
         workers=args.workers,
     )
@@ -697,7 +696,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--kb", default=str(_REPO_KB_DIR), help="KB v1 directory (default: kb/)"
     )
     evaluation.add_argument(
-        "--git-sha", help="for the report (default: DELPHI_VERSION, else git's HEAD)"
+        "--git-sha", help="for the report (default: DELPHI_VERSION; required for eval)"
     )
     evaluation.add_argument("--out", help="default: docs/reports/evaluation-<profile>-<date>.md")
     evaluation.set_defaults(func=_evaluate)
