@@ -117,7 +117,7 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 |---|---|---|
 | GET `/chase/operations` | `view` | list, filters `status` |
 | POST `/chase/operations` | `chase:write` | `{complaint_id}` or `{payment_ids:[]}` → `ChaseView` |
-| GET `/chase/operations/{id}` | `view` | `ChaseView` `{graph: {nodes, edges}, candidates[], liens[], tickets[], metrics, golden_hour_ends_at}` |
+| GET `/chase/operations/{id}` | `view` | `ChaseView` `{graph: {nodes, edges}, candidates[], liens[], tickets[], metrics, golden_hour_ends_at, max_liens_per_round}` |
 | POST `/chase/operations/{id}/liens` | `chase:write` | `{candidate_ids: []}` → approve and place/ticket |
 | POST `/chase/operations/{id}/liens/{lien_id}/release` | `chase:write` | `{reason}` |
 | POST `/chase/operations/{id}/close` | `chase:write` | |

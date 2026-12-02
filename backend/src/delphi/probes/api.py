@@ -32,6 +32,9 @@ from delphi.probes.evidence import (
     FanInObs,
     GeoVelocityObs,
     PayeeRelationshipObs,
+    fastest_travel_kmh,
+    fifo_dwell,
+    great_circle_km,
     median_dwell,
 )
 from delphi.probes.passive import (
@@ -90,6 +93,9 @@ __all__ = [
     "SimPhoneRisk",
     "SimSessionTelemetry",
     "approved_variants",
+    "fastest_travel_kmh",
+    "fifo_dwell",
+    "great_circle_km",
     "median_dwell",
     "passive_executor",
     "passive_fetchers",

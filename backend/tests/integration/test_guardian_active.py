@@ -414,7 +414,7 @@ def test_a_cancel_landing_while_the_passive_results_apply_never_errors(
     payment = env.payment(480_000)
     svc = env.service(FixedPrior(GENUINE), CLEAN, explore=False)
     started = svc.start(payment, mode=SessionMode.LIVE, runner=Runner.API)
-    real_add = service_module.add_probe_run
+    real_add = service_module.add_probe_runs
     errors: list[BaseException] = []
     threads: list[threading.Thread] = []
 
@@ -425,13 +425,13 @@ def test_a_cancel_landing_while_the_passive_results_apply_never_errors(
             errors.append(exc)
 
     def add_then_let_the_cancel_in(*args: Any, **kwargs: Any) -> Any:
-        if not threads:  # the first passive result: the apply has read the session
+        if not threads:  # the passive results: the apply has read the session
             threads.append(threading.Thread(target=cancel))
             threads[0].start()
             time.sleep(CANCEL_WINDOW_S)  # the cancel commits now, unless it waits its turn
         return real_add(*args, **kwargs)
 
-    monkeypatch.setattr(service_module, "add_probe_run", add_then_let_the_cancel_in)
+    monkeypatch.setattr(service_module, "add_probe_runs", add_then_let_the_cancel_in)
     after = asyncio.run(svc.passive(started.id))  # raised "changed underneath" before #268
     threads[0].join(JOIN_S)
     assert not threads[0].is_alive() and not errors, errors
