@@ -23,7 +23,7 @@ and the numbers for the pitch.
 7. Compute the metrics (§4) from `sim_truth` (evaluation is allowed to read it), with 95%
    cluster-bootstrap CIs, resampling **customers** 1,000 times.
 8. Persist to `evaluations.metrics`. Render the report page and export
-   `docs/reports/evaluation-<date>.md` (committed by the owner).
+   `docs/reports/evaluation-<profile>-<date>.md` (committed by the owner).
 
 Runtime target: ≤ 30 minutes for `eval` on the home server (4 cores), ≤ 2 minutes for `test`.
 Engine work is parallelised with `multiprocessing` (4 workers). Results must not depend on the
@@ -61,8 +61,26 @@ sampled every 0.2 s during the replay.
   own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 
-Before batching, scoring the stream row by row took about 106 minutes. The CLI and job entry
-point that writes the report comes with #124.
+Before batching, scoring the stream row by row took about 106 minutes.
+
+**Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
+`docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
+never overwrites an `eval` report. It uses no database. The replay's seed is
+`evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
+the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
+one, since its report is committed (a `test` run says `unknown`). Not measured
+yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
+liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
+no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
+estimates whose CIs do not separate from the baseline's is called not conclusive, and the
+resolution target says when B1's median is unbounded, which makes it easy to meet.
+`--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
+least memory. `--profile test` runs in seconds, for checking the pipeline. Step 8's
+`evaluations.metrics` table and the `RUN_EVALUATION` job come with the evaluation page (#125).
+- **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
+  payment's labels are those its case gives when it is disposed (§3). The simulator's later
+  labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run
+  uses only the queue's labels.
 
 **Implementation (#123).**
 - **Stream** (`delphi.evaluation.stream`): the window's sessions in initiation order (ties by
@@ -119,7 +137,7 @@ point that writes the report comes with #124.
 | **B1** | Static rules (legacy) | DECLINE if the payee is LISTED_SUSPECT. HOLD (→ investigation) if amount ≥ ₹50,000 and the payee is new; or the device is new and amount ≥ ₹10,000; or channel `UPI_COLLECT_APPROVAL` and amount ≥ ₹25,000. Else RELEASE |
 | **B2** | Score + fixed friction | r = 1 − p0(GENUINE) from the same sensing prior. r < 0.20 → RELEASE; 0.20 ≤ r < 0.60 → OTP_STEP_UP, then RELEASE if PASSED, else HOLD; r ≥ 0.60 → HOLD |
 | **DELPHI** | This system | KB v1 (fixed during the run; no learning promotion inside the run, so the comparison stays fair) |
-| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1) | Shows why lookahead matters (ADR-0005) |
+| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1), in the Guardian and in the investigation of its holds | Shows why lookahead matters (ADR-0005) |
 | DELPHI-no-active (ablation) | Passive probes only | Shows the value of active probes |
 
 Wherever this table says HOLD, the decision recorded is `HOLD_FOR_REVIEW`. B1's DECLINE is
