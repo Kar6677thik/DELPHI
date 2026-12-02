@@ -17,6 +17,11 @@ test('E2E-S5: the admin runs an evaluation and the results show three policies',
   await page.goto('/evaluation');
   await expect(page.getByRole('heading', { name: 'Evaluation' })).toBeVisible();
 
+  // A run an earlier test left on the stack shows first: note its report link, so the results
+  // below are proved to be this run's (the link names the run shown).
+  const download = page.getByRole('link', { name: 'Download the report (markdown)' });
+  await expect(page.getByText(/^Loading/)).toHaveCount(0);
+  const before = (await download.count()) > 0 ? await download.getAttribute('href') : null;
   const run = page.getByRole('button', { name: 'Run an evaluation (test profile)' });
   await run.click();
   // Wait for this run, not one an earlier run left on the stack: the button says it is running
@@ -31,7 +36,10 @@ test('E2E-S5: the admin runs an evaluation and the results show three policies',
   const recall = results.getByRole('row', { name: /^Fraud recall \(count\)/ });
   await expect(recall.getByRole('cell')).toHaveCount(3);
   await expect(recall.getByRole('cell').first()).toHaveText(/^(\d+\.\d%|n\/a)/);
-  await expect(page.getByRole('link', { name: 'Download the report (markdown)' })).toBeVisible();
+  await expect(download).toBeVisible();
+  const after = await download.getAttribute('href');
+  expect(after).toMatch(/^\/api\/v1\/evaluations\/[0-9a-f-]{36}\/report$/);
+  expect(after).not.toBe(before);
 
   // The a11y scan runs before this test and sees the empty page: scan the results too (NFR-14).
   const scan = await new AxeBuilder({ page })

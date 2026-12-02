@@ -185,6 +185,36 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
     expect(picker).toHaveValue(RUN);
   });
 
+  it('says when the run’s job cannot be read, and reads it again on request (#331)', async () => {
+    setMockSession('admin');
+    let readable = false;
+    server.use(
+      http.get('/api/v1/evaluations', () =>
+        HttpResponse.json({ items: readable ? [summary(run(NEW_RUN))] : [], next_cursor: null }),
+      ),
+      http.post('/api/v1/evaluations', () => HttpResponse.json(job('QUEUED'), { status: 202 })),
+      http.get(`/api/v1/jobs/${JOB}`, ({ request }) =>
+        readable
+          ? HttpResponse.json(job('SUCCEEDED', { evaluation_id: NEW_RUN }))
+          : problem(404, 'Not Found', 'NOT_FOUND', 'No job with this id.', request.url),
+      ),
+      http.get(`/api/v1/evaluations/${NEW_RUN}`, () =>
+        HttpResponse.json(run(NEW_RUN, ['B1', 'B2', 'DELPHI'])),
+      ),
+    );
+    const { user } = renderApp('/evaluation');
+    await user.click(
+      await screen.findByRole('button', { name: 'Run an evaluation (test profile)' }),
+    );
+    expect(await screen.findByText("Could not read the job's progress")).toBeVisible();
+    // Its outcome is unknown, so no second run can be queued meanwhile.
+    expect(screen.getByRole('button', { name: 'Running the evaluation…' })).toBeDisabled();
+    readable = true;
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    expect(await screen.findByRole('table', { name: 'Results: B1, B2 and DELPHI' })).toBeVisible();
+    expect(screen.queryByText("Could not read the job's progress")).not.toBeInTheDocument();
+  });
+
   it('shows why a run could not start', async () => {
     setMockSession('admin');
     server.use(

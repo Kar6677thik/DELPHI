@@ -1,7 +1,7 @@
 import { useQueryClient } from '@tanstack/react-query';
 import { useEffect, useRef, useState } from 'react';
 
-import { isFinished, useJob } from '../api/demo';
+import { isFinished } from '../api/demo';
 import {
   EVALUATION_QUERY_KEY,
   type Estimate,
@@ -10,9 +10,11 @@ import {
   reportUrl,
   useEvaluation,
   useEvaluations,
+  useEvaluationJob,
   useRunEvaluation,
 } from '../api/evaluation';
 import { EvaluationCharts } from '../components/EvaluationCharts';
+import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
 import { formatPaise } from '../components/MoneyText';
@@ -208,7 +210,7 @@ function RunDetail({ id }: { id: string }) {
 function RunButton({ onDone }: { onDone: (evaluationId: string) => void }) {
   const run = useRunEvaluation();
   const [jobId, setJobId] = useState<string | null>(null);
-  const job = useJob(jobId);
+  const job = useEvaluationJob(jobId);
   const finished = job.data !== undefined && isFinished(job.data);
   const result = job.data?.status === 'SUCCEEDED' ? job.data.result : null;
   const evaluationId =
@@ -248,6 +250,9 @@ function RunButton({ onDone }: { onDone: (evaluationId: string) => void }) {
         {running ? 'Running the evaluation…' : 'Run an evaluation (test profile)'}
       </button>
       {run.isError && <ProblemAlert error={run.error} title="Could not start the evaluation" />}
+      {/* The run's outcome is unknown while its job can't be read: the button stays disabled,
+          so no second run is queued, and this says why. */}
+      <JobFollowAlert job={job} />
       {job.data?.status === 'FAILED' && (
         <p role="alert" className="text-[13px] text-negative">
           The evaluation failed: {job.data.error ?? 'no reason recorded'}.

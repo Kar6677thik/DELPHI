@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { apiFetch, getJson } from './client';
+import { isFinished, JOB_POLL_MS } from './demo';
 import type { components } from './schema';
 import type { JobView } from './types';
 
@@ -61,4 +62,22 @@ export function useRunEvaluation() {
 /** The markdown report's URL (docs/22 §6), served as `evaluation-<profile>-<date>.md`. */
 export function reportUrl(id: string): string {
   return `/api/v1/evaluations/${encodeURIComponent(id)}/report`;
+}
+
+/**
+ * The run's job, read every second until it ends. A read that keeps failing (after the query's
+ * own retries) stops the polling: the page shows why, with "Check again" (`JobFollowAlert`),
+ * rather than polling for good or saying nothing (#331 review).
+ */
+export function useEvaluationJob(jobId: string | null) {
+  return useQuery({
+    queryKey: [...EVALUATION_QUERY_KEY, 'job', jobId],
+    queryFn: () => getJson<JobView>(`/jobs/${encodeURIComponent(jobId ?? '')}`),
+    enabled: jobId !== null,
+    refetchInterval: (query) => {
+      if (query.state.status === 'error') return false;
+      const data = query.state.data;
+      return data && isFinished(data) ? false : JOB_POLL_MS;
+    },
+  });
 }
