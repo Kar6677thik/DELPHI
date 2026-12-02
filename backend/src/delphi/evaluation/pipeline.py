@@ -25,7 +25,7 @@ labels are the queue's.
 from __future__ import annotations
 
 from collections.abc import Callable, Collection, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, timedelta
 from uuid import UUID
 
@@ -74,6 +74,9 @@ class Evaluation:
     results: Mapping[str, Mapping[str, Estimate]]
 
 
+MYOPIC = "DELPHI-myopic"  # the ablation that plans with lookahead depth 1 (ADR-0005)
+
+
 def policies(
     kb: KnowledgeBase, config: GeneratorConfig, profile: CompiledProfile, sensing: HarnessSensing
 ) -> list[Policy]:
@@ -113,6 +116,8 @@ def investigation(
     the planner in SLA-then-expected-loss order for DELPHI and its ablations."""
     if policy in BASELINES:
         return checklist(case, kb, oracle, config.queue), fifo
+    if policy == MYOPIC:  # docs/22 §2: depth 1 in the investigation too, not only the Guardian
+        case = replace(case, lookahead_depth=1)
     return (
         navigator(case, kb, oracle, config.queue, seed=seed),
         by_sla_then_expected_loss(case, kb),

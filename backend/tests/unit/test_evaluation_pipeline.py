@@ -6,14 +6,16 @@ from __future__ import annotations
 import math
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from delphi.cli import main
 from delphi.engine import compile_profile
+from delphi.evaluation import pipeline as pipeline_module
 from delphi.evaluation.config import load_evaluation_config
 from delphi.evaluation.outcomes import FinalStatus
-from delphi.evaluation.pipeline import CASE, Evaluation, evaluate, evaluate_dataset
+from delphi.evaluation.pipeline import CASE, Evaluation, evaluate, evaluate_dataset, investigation
 from delphi.evaluation.queue import DISPOSITION_LABEL, QUEUED_DECISIONS, evidence_keys
 from delphi.kb.model import KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
@@ -129,3 +131,34 @@ def test_an_eval_report_must_name_its_commit(
     assert main(["evaluate", "--profile", "eval", "--out", str(out)]) == 2
     assert "--git-sha" in capsys.readouterr().err
     assert not out.exists()
+
+
+def test_the_myopic_ablation_plans_at_depth_one_in_the_investigation_too(
+    kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#329 review: DELPHI-myopic's case work plans at depth 1 too; DELPHI keeps the KB's."""
+    case = compile_profile(kb, CASE)
+    depths: dict[str, int] = {}
+
+    def recording(profile: Any, *args: Any, **kw: Any) -> Any:
+        depths[current] = profile.lookahead_depth
+        return lambda item: None
+
+    monkeypatch.setattr(pipeline_module, "navigator", recording)
+    config = load_evaluation_config()
+    for current in ("DELPHI", "DELPHI-myopic"):
+        investigation(current, case, kb, lambda p, k: "", config, seed=7)
+    assert depths == {"DELPHI": case.lookahead_depth, "DELPHI-myopic": 1}
+    assert case.lookahead_depth > 1
+
+
+def test_a_bad_worker_count_fails_only_the_evaluation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#329 review: DELPHI_EVAL_WORKERS is read by `evaluate` itself, so a bad value does not
+    break building the parser for every other command."""
+    monkeypatch.setenv("DELPHI_EVAL_WORKERS", "four")
+    assert main(["kb", "validate", str(Path(__file__).resolve().parents[3] / "kb")]) == 0
+    out = tmp_path / "evaluation.md"
+    assert main(["evaluate", "--profile", "test", "--out", str(out)]) == 2
+    assert "DELPHI_EVAL_WORKERS" in capsys.readouterr().err and not out.exists()

@@ -147,7 +147,7 @@ memory (doc 23 §4), runs only `test`.
 | **B1** | Static rules (legacy) | DECLINE if the payee is LISTED_SUSPECT. HOLD (→ investigation) if amount ≥ ₹50,000 and the payee is new; or the device is new and amount ≥ ₹10,000; or channel `UPI_COLLECT_APPROVAL` and amount ≥ ₹25,000. Else RELEASE |
 | **B2** | Score + fixed friction | r = 1 − p0(GENUINE) from the same sensing prior. r < 0.20 → RELEASE; 0.20 ≤ r < 0.60 → OTP_STEP_UP, then RELEASE if PASSED, else HOLD; r ≥ 0.60 → HOLD |
 | **DELPHI** | This system | KB v1 (fixed during the run; no learning promotion inside the run, so the comparison stays fair) |
-| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1) | Shows why lookahead matters (ADR-0005) |
+| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1), in the Guardian and in the investigation of its holds | Shows why lookahead matters (ADR-0005) |
 | DELPHI-no-active (ablation) | Passive probes only | Shows the value of active probes |
 
 Wherever this table says HOLD, the decision recorded is `HOLD_FOR_REVIEW`. B1's DECLINE is
