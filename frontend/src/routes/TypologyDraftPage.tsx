@@ -575,7 +575,9 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
   const followed = useFollowJob(backtest.data?.job_id);
   const status = followed.data?.status ?? backtest.data?.status;
   // A job that ended without replaying (the draft moved on, or no ACTIVE KB) says why.
-  const skipped = followed.data?.result?.skipped;
+  // Why a finished job left no new report: it skipped (the draft moved on, or no ACTIVE KB), or
+  // it replayed but its guarded write found the draft changed meanwhile (`written: false`).
+  const noReport = noReportReason(followed.data?.result ?? null);
   const report = draft.backtest_report as Report | null;
   const stale = report !== null && draft.backtested_revision !== draft.revision;
   const canRun =
@@ -607,11 +609,7 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
       </p>
       {backtest.isSuccess && (
         <p role="status" className="mt-3 text-[13px] text-soft">
-          {backtestMessage(
-            backtest.data.created,
-            status,
-            typeof skipped === 'string' ? skipped : null,
-          )}
+          {backtestMessage(backtest.data.created, status, noReport)}
         </p>
       )}
       {backtest.isError && (
@@ -689,13 +687,25 @@ function Stat({ label, value }: { label: string; value: string }) {
  * What the backtest button's answer means: a new run, or one of this revision already; and a
  * job that ended without replaying (`skipped`), which wrote no report.
  */
+/**
+ * Why a RUN_BACKTEST job that ended SUCCEEDED wrote no report, or null when it wrote one (or
+ * found one this revision already had, `already_backtested`).
+ */
+export function noReportReason(result: Record<string, unknown> | null): string | null {
+  if (result === null) return null;
+  if (typeof result.skipped === 'string') return `it did not run (${result.skipped})`;
+  if (result.written === false && result.already_backtested !== true)
+    return 'the draft changed while it replayed, so its report was not kept';
+  return null;
+}
+
 export function backtestMessage(
   created: boolean,
   status: string | undefined,
-  skipped: string | null = null,
+  noReport: string | null = null,
 ): string {
-  if (status === 'SUCCEEDED' && skipped !== null)
-    return `The backtest did not run (${skipped}), so there is no new report.`;
+  if (status === 'SUCCEEDED' && noReport !== null)
+    return `The backtest ended without a new report: ${noReport}.`;
   if (status === 'SUCCEEDED') return 'The backtest ended. Its report is below.';
   if (status === 'FAILED' || status === 'CANCELLED')
     return 'The backtest did not finish. Asking again starts a new one.';

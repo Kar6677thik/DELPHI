@@ -290,7 +290,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_LOG_LEVEL` | `INFO` | all | ConfigMap |
 | `DELPHI_HTTP_HOST` / `DELPHI_HTTP_PORT` | `0.0.0.0` / `8000` | api | — |
 | `DELPHI_METRICS_PORT` | `9000` | api, worker | — |
-| `DELPHI_DB_POOL_SIZE` | `5` | api, worker | — |
+| `DELPHI_DB_POOL_SIZE` | `5` | api, worker | Plus as many again in overflow. Keep the worker at 2 or more: a `RUN_BACKTEST` holds two connections while it replays (the transaction with lock 57 and its read snapshot, doc 11 §4), and the lease heartbeat needs one more |
 | `DELPHI_DB_CONNECT_TIMEOUT_S` | `5` | api, worker | — |
 | `DELPHI_READY_DB_TIMEOUT_MS` | `500` | api | doc 20 §3 |
 | `DELPHI_JOB_LEASE_S` / `DELPHI_JOB_RETRY_BACKOFF_S` / `DELPHI_JOB_MAX_ATTEMPTS` | `60` / `30` / `3` | worker | doc 04 §5.4 |

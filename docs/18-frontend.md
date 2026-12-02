@@ -77,7 +77,8 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
     issues; it replays the KB's `scout.lookback_days`). The answer says whether a new run started
     or one of this revision is already queued, running or done (`created`, `status`), and the
     run's job is followed until it ends (with the same "Check again" if it can't be read). A job
-    that ended without replaying (`result.skipped`) says so, and that there is no new report. A
+    that ended without a new report says why: it skipped (`result.skipped`), or it replayed but
+    found the draft changed before its guarded write (`written: false`). A
     save starts the section afresh, so an earlier revision's run status never shows. The
     report: items it now explains, labelled precision, genuine payments disturbed, the
     unexplained rate before and after, the decision changes and the limitation. A report for an

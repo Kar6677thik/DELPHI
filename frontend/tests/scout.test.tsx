@@ -6,6 +6,7 @@ import type { ClusterView, DraftView } from '../src/api/types';
 import {
   backtestMessage,
   confidencePresets,
+  noReportReason,
   normalise,
   readSpec,
 } from '../src/routes/TypologyDraftPage';
@@ -649,8 +650,24 @@ describe('the editor helpers', () => {
     expect(backtestMessage(false, 'SUCCEEDED')).toMatch(/report is below/);
     expect(backtestMessage(true, 'FAILED')).toMatch(/Asking again/);
     // A job that ended without replaying wrote no report, and says why.
-    expect(backtestMessage(true, 'SUCCEEDED', 'the draft is at revision 3 now')).toBe(
-      'The backtest did not run (the draft is at revision 3 now), so there is no new report.',
+    expect(backtestMessage(true, 'SUCCEEDED', 'it did not run (no ACTIVE KB version)')).toBe(
+      'The backtest ended without a new report: it did not run (no ACTIVE KB version).',
+    );
+  });
+
+  it('tells a backtest that wrote no report from one that did', () => {
+    expect(noReportReason(null)).toBeNull();
+    expect(noReportReason({ draft_id: 'd', revision: 2, written: true })).toBeNull();
+    // An earlier attempt of this revision wrote it: the report is there.
+    expect(
+      noReportReason({ draft_id: 'd', revision: 2, written: false, already_backtested: true }),
+    ).toBeNull();
+    // The guarded write found the draft changed during the replay (#309 review).
+    expect(noReportReason({ draft_id: 'd', revision: 2, written: false })).toMatch(
+      /draft changed while it replayed/,
+    );
+    expect(noReportReason({ skipped: 'the draft is at revision 3 now' })).toBe(
+      'it did not run (the draft is at revision 3 now)',
     );
   });
 });
