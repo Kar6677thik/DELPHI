@@ -72,9 +72,15 @@ Permission names refer to doc 19 §3.
   risk_by_decision: {...}, unexplained: bool, started_at, decided_at,
   probe_runs: [ { id, seq, probe_key, mode, status, selected_by, propensity, outcome,
                   posterior_before, posterior_after, info_yield_bits, voi_myopic_paise,
-                  net_value_paise, cost_paise, candidates: [...], started_at, completed_at } ],
+                  net_value_paise, cost_paise, candidates: [ProbeCandidateView], started_at,
+                  completed_at } ],
   baselines: { B1: decision, B2: decision }, case_id, dd_pack_complete, version }
 ```
+
+`ProbeCandidateView` is one row of a planning step's candidates table (doc 08 §6), as
+`probe_runs.candidates` stores it: `{source_key, eligible, ineligible_reason, cost_paise,
+voi_myopic_paise, net_value_paise, settle_pct, selected}`. `ineligible_reason` is one of the
+engine's `Ineligible` reasons, or null; money is integer paise (#198).
 
 `baselines` (doc 08 §6, doc 22 §2) are computed when the prior is built, from what the bank knew
 at initiation, and stored in `guardian_sessions.baseline_decisions`. B1 is `RELEASE`,
@@ -131,7 +137,7 @@ is not built yet.
 | GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
 | GET `/typology-drafts`, GET `/typology-drafts/{id}` | `view` | one `status` (default `CANDIDATE`, #255), most recently edited first, keyset paging → `{items, next_cursor}`; one draft has `ETag` and `issues` (what still breaks a KB rule) |
 | PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update; validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
-| POST `/typology-drafts/{id}/backtest` | `fde` | → job |
+| POST `/typology-drafts/{id}/backtest` | `fde` | `Idempotency-Key` → 202 `{job_id, created, status}` (`RUN_BACKTEST` for the draft's current revision; asking again returns that job, `created: false` with its `status`, unless it FAILED, was cancelled or was skipped, when a new attempt is queued). 404 unknown, 409 `INVALID_STATE_TRANSITION` unless DRAFT or BACKTESTED, 422 with `errors` while the draft breaks a KB rule. The report lands on the draft (`backtest_report`, status BACKTESTED) |
 | POST `/typology-drafts/{id}/shadow` | `fde` | requires BACKTESTED |
 | POST `/typology-drafts/{id}/promote` | `fde` | four-eyes; requires shadow count |
 | POST `/typology-drafts/{id}/reject` | `fde` | `{reason}` |

@@ -53,6 +53,13 @@ def test_times_to_out_is_fifo_with_the_opening_balance_first() -> None:
     assert out == pytest.approx([30.0, 60.0])
 
 
+def test_exactly_80_percent_out_is_out() -> None:
+    """#320 review: the boundary is compared in whole paise. 1,000 in, 800 out leaves exactly
+    200, which is 80% out at that move (a float `1 − 0.8` would miss it)."""
+    moves = [Move(at(0), 1000), Move(at(7), -800), Move(at(50), -200)]
+    assert times_to_out(0, moves, since_us=at(0), now_us=at(100)) == [7.0]
+
+
 def test_dwell_is_the_median_over_ln2_or_the_kb_fallback() -> None:
     assert dwell_minutes([10, 20, 60], 0.1, CHASE, 1.0) == pytest.approx(20 / math.log(2))
     assert dwell_minutes([10, 20, 60], 0.1, CHASE, 0.5) == pytest.approx(10 / math.log(2))

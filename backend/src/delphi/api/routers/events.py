@@ -20,6 +20,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Header, Query, Request
 from fastapi.responses import StreamingResponse
 
+from delphi.api.parsing import last_event_id
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.platform.errors import DelphiError, ProblemCode
@@ -59,11 +60,7 @@ def _topics(raw: str | None) -> frozenset[str]:
 
 
 def _last_event_id(raw: str | None) -> int | None:
-    if raw is None or raw == "":
-        return None
-    if not raw.isdigit():
-        raise DelphiError("Last-Event-ID must be an event id.", code=ProblemCode.VALIDATION_FAILED)
-    return int(raw)
+    return last_event_id(raw)
 
 
 @router.get(
