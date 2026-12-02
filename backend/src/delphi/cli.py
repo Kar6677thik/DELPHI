@@ -11,6 +11,7 @@ import argparse
 import json
 import logging
 import os
+import subprocess  # nosec B404 - `git rev-parse` only, for the report's commit
 import sys
 import threading
 from collections.abc import Callable, Sequence
@@ -544,7 +545,24 @@ def _llm_eval(args: argparse.Namespace) -> int:
 
 # docs/22 §1: the profiles with an evaluation window (`demo` has none).
 EVAL_PROFILES = ("test", "eval")
-EVAL_SEED = 7  # docs/22 §1: the replay's seed, as the `eval` profile's
+
+
+def _git_sha() -> str:
+    """The report's commit: `DELPHI_VERSION` (the image's), else this checkout's HEAD."""
+    version = os.environ.get("DELPHI_VERSION")
+    if version:
+        return version
+    try:
+        done = subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"],
+            capture_output=True,
+            text=True,
+            check=True,
+            timeout=10,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    return done.stdout.strip() or "unknown"
 
 
 def _evaluate(args: argparse.Namespace) -> int:
@@ -552,19 +570,22 @@ def _evaluate(args: argparse.Namespace) -> int:
     the dataset is generated, and the policies replayed, in this process."""
     kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
     today = datetime.now(UTC).date()
+    config = load_evaluation_config()
     run, report = evaluate(
         args.profile,
         kb,
         load_generator_config(),
         load_response_models(),
-        load_evaluation_config(),
-        seed=args.seed,
+        config,
+        seed=config.replay_seed if args.seed is None else args.seed,
         generator_version=load_config().generator_version,
-        git_sha=args.git_sha,
+        git_sha=args.git_sha or _git_sha(),
         on=today,
         workers=args.workers,
     )
-    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / f"evaluation-{today.isoformat()}.md"
+    # The profile is in the name, so a `test` run never overwrites an `eval` report.
+    name = f"evaluation-{args.profile}-{today.isoformat()}.md"
+    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / name
     out.write_text(report, encoding="utf-8")
     held = {name: sum(o.held_at is not None for o in rows) for name, rows in run.outcomes.items()}
     print(f"evaluate: {args.profile}; holds per policy {held}; report written to {out}")
@@ -670,7 +691,9 @@ def build_parser() -> argparse.ArgumentParser:
         "evaluate", help="run the evaluation in memory and write its report (docs/22)"
     )
     evaluation.add_argument("--profile", default="test", choices=EVAL_PROFILES)
-    evaluation.add_argument("--seed", type=int, default=EVAL_SEED, help="the replay's seed")
+    evaluation.add_argument(
+        "--seed", type=int, help="the replay's seed (default: evaluation/config.yaml)"
+    )
     evaluation.add_argument(
         "--workers",
         type=int,
@@ -681,9 +704,9 @@ def build_parser() -> argparse.ArgumentParser:
         "--kb", default=str(_REPO_KB_DIR), help="KB v1 directory (default: kb/)"
     )
     evaluation.add_argument(
-        "--git-sha", default=os.environ.get("DELPHI_VERSION", "dev"), help="for the report"
+        "--git-sha", help="for the report (default: DELPHI_VERSION, else git's HEAD)"
     )
-    evaluation.add_argument("--out", help="default: docs/reports/evaluation-<date>.md")
+    evaluation.add_argument("--out", help="default: docs/reports/evaluation-<profile>-<date>.md")
     evaluation.set_defaults(func=_evaluate)
 
     sub.add_parser(

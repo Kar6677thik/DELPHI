@@ -20,13 +20,25 @@ from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, Column, DateTime, MetaData, Table, Text, Uuid, select
+from sqlalchemy import (
+    BigInteger,
+    Column,
+    DateTime,
+    MetaData,
+    Table,
+    Text,
+    Uuid,
+    func,
+    select,
+    tuple_,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import Enqueued, JobStatus, JobType, enqueue
+from delphi.platform.locks import EVALUATION_REQUEST_LOCK_KEY
 from delphi.platform.tables import jobs
 
 metadata = MetaData(schema="delphi")
@@ -77,7 +89,9 @@ def request_evaluation(
     job. 422 for a profile with no evaluation window, one this deployment may not generate
     (``DELPHI_DATASET_PROFILES``: `eval` needs more memory than the home server has, docs/23
     §4), or an unknown policy; 409 ``JOB_ALREADY_RUNNING`` while an evaluation is queued or
-    running."""
+    running. The check and the enqueue hold a lock, so two requests at once cannot both pass
+    it."""
+    session.execute(select(func.pg_advisory_xact_lock(EVALUATION_REQUEST_LOCK_KEY)))
     known = session.execute(
         select(jobs.c.id).where(jobs.c.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
@@ -152,13 +166,47 @@ def _stored(row: Any) -> StoredEvaluation:
     )
 
 
-def list_evaluations(session: Session, *, limit: int) -> list[StoredEvaluation]:
-    """The newest runs first."""
+@dataclass(frozen=True, slots=True)
+class EvaluationSummaryRecord:
+    """A run without its metrics and report, for the list."""
+
+    id: UUID
+    job_id: UUID
+    profile: str
+    dataset_seed: int
+    policies: list[str]
+    seed: int
+    created_at: datetime
+
+
+def list_evaluations(
+    session: Session, *, limit: int, before: UUID | None = None
+) -> list[EvaluationSummaryRecord]:
+    """The newest runs first, after the run ``before`` (keyset paging on the
+    ``(created_at, id)`` index). The metrics and the report are not read."""
     e = evaluations.c
-    rows = session.execute(
-        select(evaluations).order_by(e.created_at.desc(), e.id.desc()).limit(limit)
+    query = (
+        select(e.id, e.job_id, e.profile, e.dataset_seed, e.policies, e.seed, e.created_at)
+        .order_by(e.created_at.desc(), e.id.desc())
+        .limit(limit)
     )
-    return [_stored(r) for r in rows]
+    if before is not None:
+        anchor = select(e.created_at, e.id).where(e.id == before).subquery()
+        query = query.where(
+            tuple_(e.created_at, e.id) < select(anchor.c.created_at, anchor.c.id).scalar_subquery()
+        )
+    return [
+        EvaluationSummaryRecord(
+            r.id,
+            r.job_id,
+            r.profile,
+            int(r.dataset_seed),
+            list(r.policies),
+            int(r.seed),
+            r.created_at,
+        )
+        for r in session.execute(query)
+    ]
 
 
 def get_evaluation(session: Session, evaluation_id: UUID) -> StoredEvaluation | None:

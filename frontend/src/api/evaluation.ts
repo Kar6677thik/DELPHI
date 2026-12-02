@@ -15,7 +15,7 @@ export type EvaluationRequest = Schemas['EvaluationRequest'];
 export type Estimate = Schemas['EstimateView'];
 export type EstimateNumber = Estimate['value'];
 
-/** Every evaluation query sits under this key, so a finished run refreshes them all. */
+/** Every evaluation query sits under this key: a request, and a finished run, refresh them all. */
 export const EVALUATION_QUERY_KEY = ['evaluations'] as const;
 
 /** The runs, newest first. */
@@ -58,7 +58,7 @@ export function useRunEvaluation() {
   });
 }
 
-/** The markdown report's URL (docs/22 §6), served as `evaluation-<date>.md`. */
+/** The markdown report's URL (docs/22 §6), served as `evaluation-<profile>-<date>.md`. */
 export function reportUrl(id: string): string {
   return `/api/v1/evaluations/${encodeURIComponent(id)}/report`;
 }

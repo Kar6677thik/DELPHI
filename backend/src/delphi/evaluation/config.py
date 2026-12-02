@@ -56,6 +56,7 @@ class EvaluationConfig(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     bootstrap: BootstrapConfig
+    replay_seed: int
     label_coverage_days: float = Field(gt=0)
     queue: QueueConfig
     targets: TargetsConfig

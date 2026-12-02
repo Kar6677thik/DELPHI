@@ -1,6 +1,6 @@
 import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { EvaluationView } from '../src/api/evaluation';
 import type { JobView } from '../src/api/types';
@@ -148,6 +148,41 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
     const table = await screen.findByRole('table', { name: 'Results: B1, B2 and DELPHI' });
     expect(within(table).getAllByRole('columnheader')).toHaveLength(4);
     expect(screen.queryByRole('table', { name: /ablations/ })).not.toBeInTheDocument();
+  });
+
+  it('keeps an older run the admin picks after a run finished (#331)', async () => {
+    setMockSession('admin');
+    let finished = false;
+    server.use(
+      http.get('/api/v1/evaluations', () =>
+        HttpResponse.json({
+          items: finished ? [summary(run(NEW_RUN)), summary(run())] : [summary(run())],
+          next_cursor: null,
+        }),
+      ),
+      http.post('/api/v1/evaluations', () => HttpResponse.json(job('QUEUED'), { status: 202 })),
+      http.get(`/api/v1/jobs/${JOB}`, () => {
+        finished = true;
+        return HttpResponse.json(job('SUCCEEDED', { evaluation_id: NEW_RUN }));
+      }),
+      http.get(`/api/v1/evaluations/${NEW_RUN}`, () =>
+        HttpResponse.json(run(NEW_RUN, ['B1', 'B2', 'DELPHI'])),
+      ),
+      http.get(`/api/v1/evaluations/${RUN}`, () => HttpResponse.json(run())),
+    );
+    const { user } = renderApp('/evaluation');
+    await user.click(
+      await screen.findByRole('button', { name: 'Run an evaluation (test profile)' }),
+    );
+    const picker = await screen.findByRole('combobox', { name: 'Run' });
+    await vi.waitFor(() => {
+      expect(picker).toHaveValue(NEW_RUN);
+    });
+    await user.selectOptions(picker, RUN);
+    // The older run has the ablations; it stays chosen through the re-renders that follow.
+    expect(await screen.findByRole('table', { name: /ablations/ })).toBeVisible();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(picker).toHaveValue(RUN);
   });
 
   it('shows why a run could not start', async () => {

@@ -992,7 +992,7 @@ export interface paths {
         };
         /**
          * Read Evaluations
-         * @description The runs, newest first.
+         * @description The runs, newest first, a page at a time (docs/16 §1).
          */
         get: operations["read_evaluations_api_v1_evaluations_get"];
         put?: never;
@@ -1038,7 +1038,8 @@ export interface paths {
         };
         /**
          * Read Report
-         * @description The run's markdown report (docs/22 §6), for `docs/reports/evaluation-<date>.md`.
+         * @description The run's markdown report (docs/22 §6), for
+         *     `docs/reports/evaluation-<profile>-<date>.md`.
          */
         get: operations["read_report_api_v1_evaluations__evaluation_id__report_get"];
         put?: never;
@@ -1794,6 +1795,8 @@ export interface components {
         EvaluationPage: {
             /** Items */
             items: components["schemas"]["EvaluationSummary"][];
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** EvaluationRequest */
         EvaluationRequest: {
@@ -4702,6 +4705,7 @@ export interface operations {
         parameters: {
             query?: {
                 limit?: number;
+                cursor?: string | null;
             };
             header?: never;
             path?: never;
