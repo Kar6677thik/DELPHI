@@ -12,10 +12,11 @@ import json
 import logging
 import os
 import sys
+import tempfile
 import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from uuid import UUID
 
@@ -31,6 +32,7 @@ from delphi.chase.candidates import Scored, StoredMuleScores
 from delphi.chase.jobs import register_chase_jobs
 from delphi.evaluation.config import load_evaluation_config
 from delphi.evaluation.harness import WORKERS as EVAL_WORKERS
+from delphi.evaluation.jobs import register_evaluation_jobs
 from delphi.evaluation.pipeline import evaluate
 from delphi.guardian.api import (
     LiveGuardian,
@@ -336,6 +338,12 @@ def worker_registry(
         retrace_max_per_run=settings.chase_retrace_max_per_run,
         candidates=chase_candidates_for(),
     )
+    register_evaluation_jobs(
+        registry,
+        sessions=platform.sessions,
+        clock=platform.clock,
+        git_sha=settings.version,
+    )
     llm = LlmService(
         platform.sessions,
         platform.clock,
@@ -578,8 +586,34 @@ def _evaluate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
     today = datetime.now(UTC).date()
+    # The profile is in the name, so a `test` run never overwrites an `eval` report.
+    name = f"evaluation-{args.profile}-{today.isoformat()}.md"
+    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / name
+    # Checked before the run, which can take half an hour: the report goes to a temporary file
+    # beside it, then replaces it whole, so a failure never leaves a truncated report.
+    try:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        handle, temporary = tempfile.mkstemp(prefix=f".{out.name}.", dir=out.parent)
+    except OSError as error:
+        print(f"evaluate: cannot write the report to {out}: {error}", file=sys.stderr)
+        return 2
+    os.close(handle)
+    pending = Path(temporary)
+    try:
+        report_path = _run_evaluation(args, git_sha, workers, today, pending)
+        os.replace(report_path, out)
+    finally:
+        pending.unlink(missing_ok=True)
+    print(f"evaluate: {args.profile}; report written to {out}")
+    return 0
+
+
+def _run_evaluation(
+    args: argparse.Namespace, git_sha: str, workers: int, today: date, pending: Path
+) -> Path:
+    """The run itself, its report written to ``pending``."""
+    kb = load_and_validate(Path(args.kb), CLASSIFIER_NAMES)
     config = load_evaluation_config()
     run, report = evaluate(
         args.profile,
@@ -593,13 +627,10 @@ def _evaluate(args: argparse.Namespace) -> int:
         on=today,
         workers=workers,
     )
-    # The profile is in the name, so a `test` run never overwrites an `eval` report.
-    name = f"evaluation-{args.profile}-{today.isoformat()}.md"
-    out = Path(args.out) if args.out else LLM_EVAL_REPORTS / name
-    out.write_text(report, encoding="utf-8")
+    pending.write_text(report, encoding="utf-8")
     held = {name: sum(o.held_at is not None for o in rows) for name, rows in run.outcomes.items()}
-    print(f"evaluate: {args.profile}; holds per policy {held}; report written to {out}")
-    return 0
+    print(f"evaluate: holds per policy {held}")
+    return pending
 
 
 # The schemas whose tables the restore check counts (docs/17).

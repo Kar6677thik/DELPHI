@@ -25,6 +25,7 @@ from delphi.api.routers import (
     chase,
     datasets,
     demo,
+    evaluations,
     events,
     guardian,
     jobs,
@@ -130,6 +131,7 @@ def create_app(
     app.include_router(scout.router)
     app.include_router(guardian.router)
     app.include_router(phone.router)
+    app.include_router(evaluations.router)
     app.include_router(metrics.router)
     # Last: the SPA catch-all must not shadow any API route.
     install_spa(app, resources.settings.static_dir)
