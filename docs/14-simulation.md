@@ -674,7 +674,8 @@ Details where the scripts are silent:
     everything on them (campaigns too, #107: `case_entities` go with their case, and the
     recompute's watermark stays, since later cases open after it), Chase operations (#113: their
     candidates, liens and tickets go with them), the Scout's runs, clusters, drafts and queue
-    dismissals (#117), labels, KB versions other than v1, and ground truth, each table by its
+    dismissals (#117), labels, the account-review sweep's failed candidates (#290), KB versions
+    other than v1, and ground truth, each table by its
     creation time (`created_at`, `at` for event logs, `started_at` for sessions). The platform's
     own tables stay: users and sign-in sessions, jobs (the reset's own among them), the audit
     chain (append-only, and the reset is audited in it), the outbox, idempotency keys, LLM

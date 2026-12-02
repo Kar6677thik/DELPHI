@@ -167,6 +167,10 @@ case_entities(case_id → cases ON DELETE CASCADE, entity, pk(case_id, entity))
 campaign_watermark(id = 1, at, case_id)   -- 0017 (#107): CAMPAIGN_RECOMPUTE's position; it
        -- takes touches at least DELPHI_CAMPAIGN_SETTLE_LAG_S old, by cases.opened_at,
        -- cases.disposed_at (idx) and evidence_records.requested_at (idx (requested_at, case_id))
+review_sweep_failures(account_id pk, attempts, last_error, next_attempt_at, created_at,
+                      updated_at)
+       -- migration 0023 (#290); a candidate of ACCOUNT_REVIEW_SWEEP whose review failed to
+       -- open, skipped until next_attempt_at; deleted when its review opens (doc 09 §1)
 labels(id, subject_type, subject_id, hypothesis_key, label_source, known_at, created_at,
        unique(subject_type, subject_id, label_source))   idx (subject_type, known_at)
        -- migration 0011 (#159); delphi.platform.labels; filled by LABEL_DELIVERY (doc 14 §8)
