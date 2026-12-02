@@ -10,6 +10,7 @@ import pytest
 from delphi.evaluation.config import load_evaluation_config
 from delphi.evaluation.metrics import Estimate
 from delphi.evaluation.report import (
+    NOT_MEASURED,
     Kind,
     Reproducibility,
     Verdict,
@@ -106,7 +107,29 @@ def test_a_ci_across_the_threshold_is_called_inconclusive() -> None:
 def test_b1_never_resolving_makes_any_finite_delphi_median_a_win() -> None:
     r = results()
     r["B1"]["hold_resolution_minutes_median"] = e(math.inf)
-    assert verdicts(r)["Median hold resolution time"] is Verdict.MET
+    median = {t.target: t for t in assess_targets(r, TARGETS)}["Median hold resolution time"]
+    assert median.verdict is Verdict.MET
+    assert "any finite median meets this target" in median.statement  # #329 review: vacuous
+
+
+def test_a_win_whose_cis_do_not_separate_from_the_baseline_is_inconclusive() -> None:
+    """#329 review: a relative target met on the point estimates, but not at the ends of the
+    two CIs, says it is not conclusive; one that holds at the ends does not."""
+    r = results(genuine_hold_rate=e(0.01, 0.005, 0.025))
+    r["B1"]["genuine_hold_rate"] = e(0.04, 0.03, 0.05)  # 0.025 > 50% of 0.03
+    held = {t.target: t for t in assess_targets(r, TARGETS)}["Genuine-hold rate"]
+    assert held.verdict is Verdict.MET and "do not separate" in held.statement
+    clear = {t.target: t for t in assess_targets(results(), TARGETS)}
+    assert all("do not separate" not in t.statement for t in clear.values())
+
+
+def test_due_diligence_without_packs_says_why() -> None:
+    """#329 review: the replay builds no DD packs, so the target is not measured, with a
+    reason, and the report lists it among the unmeasured metrics."""
+    assessed = {t.target: t for t in assess_targets(results(dd_pack_completeness=e(None)), TARGETS)}
+    dd = assessed["Due-diligence completeness"]
+    assert dd.verdict is Verdict.NOT_MEASURED and "no DD pack" in dd.statement
+    assert any(name == "Due-diligence completeness" for name, _ in NOT_MEASURED)
 
 
 def test_formatting() -> None:
