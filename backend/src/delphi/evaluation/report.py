@@ -59,10 +59,11 @@ ROWS: tuple[tuple[str, str, Kind], ...] = (
 NOT_MEASURED = (
     ("Golden-hour recovery ratio, tracing delay", "needs the Chase loop (#112, #113)"),
     ("Wrongful liens", "needs the Chase loop (#112, #113)"),
-    (
-        "Due-diligence completeness",
-        "the replay opens no cases, so there is no DD pack to check (docs/09 §7)",
-    ),
+)
+# Listed with them when the run leaves it undefined, as the replay does today.
+NO_DD_PACK = (
+    "Due-diligence completeness",
+    "the replay opens no cases, so there is no DD pack to check (docs/09 §7)",
 )
 _NO_DD_PACK = (
     "Not measured: the replay opens no cases, so there is no DD pack to check (docs/09 §7)."
@@ -223,12 +224,20 @@ def _genuine_hold(results: Results, targets: TargetsConfig) -> TargetResult:
     holds = f"DELPHI holds {fmt(d, Kind.SHARE)} of genuine payments, B1 {fmt(b, Kind.SHARE)}"
     money = f"DELPHI prevents {fmt(dp, Kind.RUPEES)} of fraud, B1 {fmt(bp, Kind.RUPEES)}"
     if lower and prevents:
+        # Both conditions must hold at the CI ends: fewer genuine holds, and at least B1's fraud
+        # prevented (DELPHI's lower end against B1's upper end).
         note = _paired_note(
             results,
             "genuine_hold_rate",
             B1,
             lambda dh, bl: dh <= (1 - reduction) * bl,
             lower_is_better=True,
+        ) or _paired_note(
+            results,
+            "fraud_prevented_paise",
+            B1,
+            lambda dl, bh: dl >= bh,
+            lower_is_better=False,
         )
         return _with(_result(target, threshold, True, f"{holds}; {money}"), note)
     why = []
@@ -379,7 +388,10 @@ def render_report(
             probe = key[len(INFO_YIELD) + 1 : -1]
             lines.append(f"| {probe} | {cell(results[DELPHI][key], Kind.NUMBER)} |")
     lines += ["", "Not measured in this run:", ""]
-    lines += [f"- {metric}: {why}." for metric, why in NOT_MEASURED]
+    unmeasured = list(NOT_MEASURED)
+    if _value(results, DELPHI, "dd_pack_completeness") is None:
+        unmeasured.append(NO_DD_PACK)
+    lines += [f"- {metric}: {why}." for metric, why in unmeasured]
     lines += ["", "## Pre-registered targets (docs/22 §5)", ""]
     lines += ["| Target | Threshold | Verdict |", "|---|---|---|"]
     assessed = assess_targets(results, targets)
