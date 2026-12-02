@@ -4269,6 +4269,10 @@
             "type": "array",
             "title": "Tickets"
           },
+          "max_liens_per_round": {
+            "type": "integer",
+            "title": "Max Liens Per Round"
+          },
           "version": {
             "type": "integer",
             "title": "Version"
@@ -4287,6 +4291,7 @@
           "candidates",
           "liens",
           "tickets",
+          "max_liens_per_round",
           "version"
         ],
         "title": "ChaseView",
