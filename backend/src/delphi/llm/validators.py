@@ -60,11 +60,7 @@ _URL = re.compile(
 # amount written with digit grouping (``4,80,000``) is not a phone number. Dates and clock times
 # are removed first (``_without_dates``), so "29.11.2026 (5.30 pm)" is not read as one number.
 _PHONE = re.compile(r"\+?\(?\d(?:[\s.()-]{0,3}\d){9,}")
-# A day/month/year date with a four-digit year, standing alone: not inside a longer run of
-# digit groups such as "+91-22-2345-6789"; and a clock time with am/pm ("5.30 pm").
-_CALENDAR_DATE = re.compile(
-    r"(?<![+\d./(-])(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d|[./-]\d)"
-)
+# A clock time with am/pm ("5.30 pm").
 _CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
 
 
@@ -77,7 +73,14 @@ _ISO_DATE_TOKEN = re.compile(
     r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
 )
 _CLOCK_TOKEN = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])")
-_DATE_TOKENS = (_ISO_DATE_TOKEN, _CLOCK_TOKEN, _CALENDAR_DATE, _CLOCK_AM_PM)
+# A day/month/year date with a four-digit year. Like the tokens above it only refuses to start
+# or end inside a digit group, so a bracket or other punctuation around it is fine
+# ("(29.11.2026 10:30)", #307 review); whether digits sit next to it ("+91-22-11-2026-12") is
+# ``_without_dates``'s call.
+_CALENDAR_TOKEN = re.compile(
+    r"(?<!\d)(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d)"
+)
+_DATE_TOKENS = (_ISO_DATE_TOKEN, _CLOCK_TOKEN, _CALENDAR_TOKEN, _CLOCK_AM_PM)
 # What groups a phone number's digits (``_PHONE``): up to three spaces, dots, dashes or brackets.
 _GROUPING = re.compile(r"[\s.()-]{1,3}")
 _DIGIT_BEFORE = re.compile(r"(?:\+|\d[\s.()-]{0,3})\Z")
