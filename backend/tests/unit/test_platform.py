@@ -8,6 +8,7 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from pydantic import ValidationError
 
 from delphi.cli import EXIT_CONFIG_ERROR, main
 from delphi.platform.clock import FixedClock
@@ -63,6 +64,14 @@ def test_settings_from_environment(clean_env: pytest.MonkeyPatch) -> None:
     assert settings.version == "0123abc"
     assert settings.effective_migrate_url == PG  # falls back to the app URL
     assert settings.migrations_dir.is_dir()
+
+
+def test_the_db_pool_holds_a_backtest_and_its_heartbeat() -> None:
+    """#309 review: a replay holds two connections (its locked transaction and its snapshot),
+    so a pool of one, which overflow doubles to two, would leave the heartbeat none."""
+    assert Settings(database_url=PG, db_pool_size=2).db_pool_size == 2
+    with pytest.raises(ValidationError):
+        Settings(database_url=PG, db_pool_size=1)
 
 
 def test_migrate_url_overrides_app_url() -> None:
