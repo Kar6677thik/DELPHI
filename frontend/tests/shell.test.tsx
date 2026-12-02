@@ -64,10 +64,12 @@ describe('app shell', () => {
 
   it('routes detail screens and unknown paths', async () => {
     setMockSession('viewer');
-    renderApp('/chase/0192-abc');
-    expect(await screen.findByRole('heading', { name: 'Chase' })).toBeInTheDocument();
+    renderApp('/scout/drafts/0192-abc');
+    expect(
+      await screen.findByRole('heading', { name: 'Typology draft editor' }),
+    ).toBeInTheDocument();
     // A screen still being built says what brings it.
-    expect(screen.getByText(/arrives with Jatayu/)).toBeInTheDocument();
+    expect(screen.getByText(/arrives with the Typology Scout/)).toBeInTheDocument();
   });
 
   it('signs out from the user menu', async () => {

@@ -91,6 +91,8 @@ class PolicyDecision:
     decided_at: datetime
     probes: tuple[ProbeRecord, ...] = ()
     argmax_hypothesis: str | None = None
+    # The session's final posterior, for a hold: the belief its case opens with (docs/22 §3).
+    belief: Mapping[str, float] | None = None
 
 
 Ask = Callable[[str], str]
@@ -98,7 +100,8 @@ Ask = Callable[[str], str]
 
 
 class Policy(Protocol):
-    name: str
+    @property
+    def name(self) -> str: ...  # read-only, so a frozen dataclass is a Policy too
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision: ...
 
@@ -299,7 +302,8 @@ class _Event:
     transfer: tuple[UUID, UUID, int] | None = field(compare=False, default=None)
 
 
-def _events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Event]:
+def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Event]:
+    """The window's events as a heap: the stream's payments and the scheduled transfers."""
     events = [_Event(i.payment.initiated_at, _PAYMENT, n, item=i) for n, i in enumerate(stream)]
     for n, s in enumerate(dataset.history.schedule):
         payload = s.payload
@@ -322,7 +326,7 @@ def replay(
     truth = stream_truth(dataset)
     bank = BankState.at_history_end(dataset)
     clock = VirtualClock(dataset.population.history_end)
-    events = _events(dataset, stream)
+    events = pending_events(dataset, stream)
     outcomes: list[PaymentOutcome] = []
     while events:
         event = heapq.heappop(events)
@@ -381,4 +385,5 @@ def _outcome(
         held_at=decided.decided_at if status is FinalStatus.HELD else None,
         probes=decided.probes,
         argmax_hypothesis=decided.argmax_hypothesis,
+        belief=decided.belief if status is FinalStatus.HELD else None,
     )

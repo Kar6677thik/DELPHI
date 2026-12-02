@@ -167,6 +167,10 @@ case_entities(case_id → cases ON DELETE CASCADE, entity, pk(case_id, entity))
 campaign_watermark(id = 1, at, case_id)   -- 0017 (#107): CAMPAIGN_RECOMPUTE's position; it
        -- takes touches at least DELPHI_CAMPAIGN_SETTLE_LAG_S old, by cases.opened_at,
        -- cases.disposed_at (idx) and evidence_records.requested_at (idx (requested_at, case_id))
+review_sweep_failures(account_id pk, attempts, last_error, next_attempt_at, created_at,
+                      updated_at)
+       -- migration 0023 (#290); a candidate of ACCOUNT_REVIEW_SWEEP whose review failed to
+       -- open, skipped until next_attempt_at; deleted when its review opens (doc 09 §1)
 labels(id, subject_type, subject_id, hypothesis_key, label_source, known_at, created_at,
        unique(subject_type, subject_id, label_source))   idx (subject_type, known_at)
        -- migration 0011 (#159); delphi.platform.labels; filled by LABEL_DELIVERY (doc 14 §8)
@@ -280,10 +284,10 @@ chain, 43 outbox publishing (doc 04 §5.5), 44 the bootstrap admin, 45 dataset r
 dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label delivery
 (#263), 50 the ACCOUNT_REVIEW sweep (doc 09 §1), 51 the demo reset, 53 the campaign recompute
 (doc 05 §5), 54 `MULE_SWEEP` (doc 13 §6); and class 52 for the two-key lien-account locks
-`(52, hashtext(account_id))` (doc 10 §5, FR-CHS-05); 55 `RUN_SCOUT` (doc 11 §2); 57
-`RUN_BACKTEST`'s replay (doc 11 §4). Verifying a window checks that its first entry links to the
-entry just before the window (or to the genesis hash), so a deleted or edited earlier entry is
-caught too. `GET
+`(52, hashtext(account_id))` (doc 10 §5, FR-CHS-05); 55 `RUN_SCOUT` (doc 11 §2); 56 a
+`CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4). Verifying a
+window checks that its first entry links to the entry just before the window (or to the genesis
+hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its
 subject. Audited actions: every state transition of every aggregate, logins (success and
 failure), role changes, KB promotions, rollbacks, lien approvals, police-alert sends and demo
