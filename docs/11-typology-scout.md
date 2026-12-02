@@ -201,7 +201,8 @@ draft.
   limits (after #263). That transaction is read-only and REPEATABLE READ, so every read sees one
   snapshot: a write that commits during the replay (an outreach label refreshed by
   `replace_label`, which deletes and re-inserts it) is wholly outside it, never half-seen.
-  The job's own transaction keeps the lock, the checks and the report's write (#309 review).
+  The job's own transaction keeps the lock, the checks and the report's write, under the same
+  `SET LOCAL` limits, so the write never waits without bound while it holds lock 57 (#309 review).
   Sessions are read in two branches, the unexplained ones and the rest, so each is served by one
   of `0020_scout`'s partial indexes on `decided_at`; cases without a stored prior are filtered
   out in SQL. Probe runs, evidence, payments, labels and queue dismissals are

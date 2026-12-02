@@ -398,6 +398,29 @@ def test_a_busy_backtest_raises_so_the_job_is_retried(
     assert job(_ctx(params))["written"] is True
 
 
+def test_the_report_is_written_under_the_statement_bounds(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#309 review: the replay reads from its own snapshot, and the job's transaction, which
+    holds lock 57 and writes the report, keeps the statement timeout and work_mem bounds."""
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    seen: dict[str, str] = {}
+    write = bt.record_backtest
+
+    def record(session: Any, *args: Any, **kwargs: Any) -> bool:
+        for setting in ("statement_timeout", "work_mem"):
+            seen[setting] = session.execute(text(f"SHOW {setting}")).scalar_one()
+        return write(session, *args, **kwargs)
+
+    monkeypatch.setattr(bt, "record_backtest", record)
+    params = {"draft_id": str(candidate), "revision": 2}
+    assert RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))["written"]
+    assert seen == {"statement_timeout": bt.STATEMENT_TIMEOUT, "work_mem": bt.WORK_MEM}
+
+
 def test_labels_follow_the_precedence_not_the_latest(env: Env) -> None:  # noqa: F811
     """docs/05 §8: an investigator's GENUINE outranks a registry listing known days later."""
     payment = env.payment()

@@ -436,6 +436,9 @@ class RunBacktestJob:
                 text("SELECT pg_try_advisory_xact_lock(:k)"), {"k": BACKTEST_LOCK_KEY}
             ).scalar_one():
                 raise BacktestBusyError("another backtest is replaying; this job is retried")
+            # The job's own statements are bounded too, not only the replay's snapshot: the report
+            # write must not wait without limit on the draft row while this holds lock 57.
+            _bound(session)
             # Under the lock, as committed now: another attempt of this revision (a retried
             # older one, #300 review) may have written its report while this one waited.
             d = typology_drafts.c
