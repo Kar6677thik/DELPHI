@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from delphi import cli as cli_module
 from delphi.cli import main
 from delphi.engine import compile_profile
 from delphi.evaluation import pipeline as pipeline_module
@@ -162,3 +163,35 @@ def test_a_bad_worker_count_fails_only_the_evaluation(
     out = tmp_path / "evaluation.md"
     assert main(["evaluate", "--profile", "test", "--out", str(out)]) == 2
     assert "DELPHI_EVAL_WORKERS" in capsys.readouterr().err and not out.exists()
+
+
+def test_an_unwritable_report_destination_fails_before_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#330: the destination is checked first, so a long run never fails at its very end."""
+    ran: list[bool] = []
+    monkeypatch.setattr(cli_module, "evaluate", lambda *a, **kw: ran.append(True))
+    blocker = tmp_path / "not-a-directory"
+    blocker.write_text("", encoding="utf-8")
+    out = blocker / "evaluation.md"  # its parent is a file
+    assert main(["evaluate", "--profile", "test", "--workers", "1", "--out", str(out)]) == 2
+    assert "cannot write the report" in capsys.readouterr().err
+    assert ran == []
+
+
+def test_a_failed_run_leaves_the_earlier_report_whole(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#330: the report replaces the old one only once it is written in full."""
+
+    def failing(*args: Any, **kw: Any) -> Any:
+        raise RuntimeError("interrupted")
+
+    monkeypatch.setattr(cli_module, "evaluate", failing)
+    out = tmp_path / "reports" / "evaluation.md"
+    out.parent.mkdir()
+    out.write_text("# The earlier report", encoding="utf-8")
+    with pytest.raises(RuntimeError):
+        main(["evaluate", "--profile", "test", "--workers", "1", "--out", str(out)])
+    assert out.read_text(encoding="utf-8") == "# The earlier report"
+    assert [p.name for p in out.parent.iterdir()] == ["evaluation.md"]  # no temporary left

@@ -65,7 +65,9 @@ Before batching, scoring the stream row by row took about 106 minutes.
 
 **Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
 `docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
-never overwrites an `eval` report. It uses no database. The replay's seed is
+never overwrites an `eval` report. It checks that it can write there before it starts (creating
+the directory, or refusing with exit 2), and the report replaces any earlier one only once it is
+written in full. It uses no database. The replay's seed is
 `evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
 the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
 one, since its report is committed (a `test` run says `unknown`). Not measured
