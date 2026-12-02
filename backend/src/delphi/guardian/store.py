@@ -244,7 +244,7 @@ def add_probe_runs(
     """The session's next probe runs, numbered in the order given after its last one, in the
     caller's transaction: one statement to lock the session row, so two writers never take the
     same numbers, and one to insert them all (#285). Each run is its columns, without ``id``,
-    ``session_id``, ``seq`` and ``started_at``."""
+    ``session_id`` and ``seq``; ``started_at`` defaults to now."""
     locked = session.execute(
         select(guardian_sessions.c.id).where(guardian_sessions.c.id == session_id).with_for_update()
     ).scalar_one_or_none()
@@ -268,11 +268,11 @@ def add_probe_runs(
             [
                 {
                     **dict.fromkeys(columns, null()),
+                    "started_at": now,
                     **run,
                     "id": _id(clock),
                     "session_id": session_id,
                     "seq": last + i,
-                    "started_at": now,
                 }
                 for i, run in enumerate(runs, start=1)
             ]

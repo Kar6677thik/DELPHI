@@ -365,6 +365,8 @@ class GuardianService:
             losses = ctx.losses()
             prior = ctx.belief
             belief = prior
+            # The runs start when their results are applied, before each one completes.
+            started = self._clock.now()
             runs: list[dict[str, Any]] = []
             for result in results:  # in KB source order (keys were taken in that order)
                 src = ctx.profile.sources[result.source_key]
@@ -372,6 +374,7 @@ class GuardianService:
                 values: dict[str, Any] = {
                     "probe_key": src.key,
                     "mode": ProbeMode.PASSIVE.value,
+                    "started_at": started,
                     "voi_myopic_paise": round(voi),
                     "net_value_paise": round(voi - src.cost_paise),
                     "cost_paise": round(src.cost_paise),
