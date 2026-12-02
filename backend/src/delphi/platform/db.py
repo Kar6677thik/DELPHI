@@ -33,10 +33,12 @@ def make_engine(
     ping_idle_s: float = 0.0,
 ) -> Engine:
     """An engine whose pool checks a connection before handing it out, if it has sat in the
-    pool for ``ping_idle_s`` or more (0: every time). A connection that fails the check is
-    replaced. One used more recently is handed out as it is (#285: a Guardian session checks
-    out about 36 connections, each check a round trip). If it died in the meantime, the
-    statement that finds out fails, and the pool then replaces every connection it held."""
+    pool for ``ping_idle_s`` or more (0: every time). A failed check means the server dropped
+    its connections, so, as SQLAlchemy's own pre-ping does, it invalidates every connection the
+    pool held, recently used ones too, and hands out a fresh one. One used more recently is
+    handed out as it is (#285: a Guardian session checks out about 36 connections, each check a
+    round trip). If the server dropped it and no idle check saw that first, the statement that
+    finds out fails, and the pool then replaces every connection it held."""
     engine = create_engine(
         sqlalchemy_url(url),
         pool_size=pool_size,
@@ -66,8 +68,9 @@ def _ping_when_idle(engine: Engine, idle_s: float) -> None:
         try:
             engine.dialect.do_ping(dbapi_connection)
         except Exception as error:
-            # The pool discards this connection and hands out another (a fresh one if needed).
-            raise exc.DisconnectionError(str(error)) from error
+            # The server dropped it, so likely every connection the pool holds: invalidate them
+            # all (connections used a moment ago skip their check) and hand out a fresh one.
+            raise exc.InvalidatePoolError(str(error)) from error
 
 
 def make_session_factory(engine: Engine) -> sessionmaker[Session]:
