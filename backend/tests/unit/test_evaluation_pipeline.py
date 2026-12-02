@@ -117,3 +117,15 @@ def test_the_cli_writes_the_report(tmp_path: Path) -> None:
     out = tmp_path / "evaluation.md"
     assert main(["evaluate", "--profile", "test", "--workers", "1", "--out", str(out)]) == 0
     assert out.read_text(encoding="utf-8").startswith("# Evaluation report, ")
+
+
+def test_an_eval_report_must_name_its_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """#329 review: an `eval` report is committed, so without --git-sha or DELPHI_VERSION the
+    run is refused before it starts (nothing is generated, nothing written)."""
+    monkeypatch.delenv("DELPHI_VERSION", raising=False)
+    out = tmp_path / "evaluation.md"
+    assert main(["evaluate", "--profile", "eval", "--out", str(out)]) == 2
+    assert "--git-sha" in capsys.readouterr().err
+    assert not out.exists()
