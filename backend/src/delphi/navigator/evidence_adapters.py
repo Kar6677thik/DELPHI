@@ -12,7 +12,6 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import pairwise
 from typing import Any
 from uuid import UUID
 
@@ -35,13 +34,13 @@ from delphi.probes.api import (
     FanInObs,
     GeoVelocityObs,
     PayeeRelationshipObs,
+    fastest_travel_kmh,
+    fifo_dwell,
     median_dwell,
 )
 from delphi.sim import api as bank
 
-EARTH_RADIUS_KM = 6371.0088
 _SECONDS_PER_HOUR = 3600
-_SECONDS_PER_MINUTE = 60
 EXECUTED = "EXECUTED"
 
 
@@ -170,33 +169,8 @@ def pass_through_dwell(s: Session, subject: EvidenceSubject, t: ClassifierThresh
     ).all()
     if not entries:
         return Fetched(DwellObs(()), _dwell_facts(DwellObs(())))
-    first = entries[0]
-    queue: list[list[Any]] = []  # [remaining, amount, credited_at, index or None]
-    opening = first.balance_after_paise - first.delta_paise
-    if opening > 0:
-        queue.append([opening, opening, None, None])
-    minutes: list[float | None] = []
-    refs: list[str] = []
-    for e in entries:
-        if e.delta_paise > 0:
-            queue.append([e.delta_paise, e.delta_paise, e.at, len(minutes)])
-            minutes.append(None)
-            refs.append(str(e.id))
-            continue
-        out = -e.delta_paise
-        while out > 0 and queue:
-            head = queue[0]
-            take = min(out, head[0])
-            head[0] -= take
-            out -= take
-            index = head[3]
-            gone = head[1] - head[0] >= DWELL_OUT_SHARE * head[1]
-            if index is not None and minutes[index] is None and gone:
-                minutes[index] = (e.at - head[2]).total_seconds() / _SECONDS_PER_MINUTE
-            if head[0] == 0:
-                queue.pop(0)
-    measured = tuple(m for m in minutes if m is not None)
-    obs = DwellObs(measured, still_dwelling=len(minutes) - len(measured))
+    obs = fifo_dwell(entries)
+    refs = [str(e.id) for e in entries if e.delta_paise > 0]
     return Fetched(obs, _dwell_facts(obs), refs)
 
 
@@ -271,13 +245,6 @@ def crm_contact_history(s: Session, subject: EvidenceSubject, t: ClassifierThres
     return Fetched(CrmObs(tuple(r.type for r in rows)), facts, [str(r.id) for r in reports])
 
 
-def _km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
-    p1, p2 = math.radians(lat1), math.radians(lat2)
-    dp, dl = p2 - p1, math.radians(lon2 - lon1)
-    a = math.sin(dp / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(dl / 2) ** 2
-    return 2 * EARTH_RADIUS_KM * math.asin(math.sqrt(a))
-
-
 def login_geo_velocity(s: Session, subject: EvidenceSubject, t: ClassifierThresholds) -> Fetched:
     """The fastest implied travel between consecutive logins in the last 24 h, and whether the
     last login at or before ``as_of`` (which may be older than the window) was from a city the
@@ -305,11 +272,7 @@ def login_geo_velocity(s: Session, subject: EvidenceSubject, t: ClassifierThresh
         .where(mine, le.at >= subject.as_of - GEO_VELOCITY_WINDOW, le.at <= subject.as_of)
         .order_by(le.at, le.id)
     ).all()
-    speed: float | None = None
-    for a, b in pairwise(recent):
-        hours = max((b.at - a.at).total_seconds(), 1.0) / _SECONDS_PER_HOUR  # at least 1 s
-        implied = _km(a.lat, a.lon, b.lat, b.lon) / hours
-        speed = implied if speed is None else max(speed, implied)
+    speed = fastest_travel_kmh(recent)
     impossible = speed is not None and speed > t.impossible_travel_kmh
     facts = {  # docs/15 §7: speed_kmh only when it is impossible travel
         "last_city": last.city,
