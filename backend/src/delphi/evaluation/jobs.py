@@ -71,7 +71,8 @@ class RunEvaluationJob:
         kb = stored.kb
         dataset = generate_dataset(generator, profile, kb=kb)
         dataset_seed = generator.profiles[profile].seed
-        ctx.report(_GENERATED)
+        if not ctx.report(_GENERATED):
+            return None  # the lease was lost: another worker owns the job now
         run = evaluate_dataset(
             dataset,
             kb,
@@ -82,7 +83,8 @@ class RunEvaluationJob:
             workers=IN_PROCESS,
             names=names,
         )
-        ctx.report(_EVALUATED)
+        if not ctx.report(_EVALUATED):
+            return None  # the lease was lost: store nothing
         now = self.clock.now()
         report = report_of(
             run,

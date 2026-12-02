@@ -57,7 +57,7 @@ sampled every 0.2 s during the replay.
   freeing them before the replay, and having the workers touch less of the history, is the
   follow-up.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
-  (`deploy/k8s/base/worker.yaml`), so evaluation never runs in it: it runs off-cluster or as its
+  (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 

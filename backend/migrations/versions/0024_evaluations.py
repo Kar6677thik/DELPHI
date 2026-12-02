@@ -1,7 +1,7 @@
 """Evaluation runs (docs/22 §1 step 8, docs/17, #125).
 
-Revision ID: 0023
-Revises: 0022
+Revision ID: 0024
+Revises: 0023
 Create Date: 2026-11-29
 
 `RUN_EVALUATION` generates a profile's dataset in memory and replays it through the policies
@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0023"
-down_revision = "0022"
+revision = "0024"
+down_revision = "0023"
 branch_labels = None
 depends_on = None
 
@@ -28,7 +28,7 @@ def upgrade() -> None:
         """
 CREATE TABLE delphi.evaluations (
   id          uuid PRIMARY KEY,
-  job_id      uuid NOT NULL UNIQUE,
+  job_id      uuid NOT NULL UNIQUE REFERENCES delphi.jobs (id),
   profile     text NOT NULL CHECK (profile IN ('test', 'eval')),
   dataset_seed bigint NOT NULL CHECK (dataset_seed >= 0),
   policies    jsonb NOT NULL,
