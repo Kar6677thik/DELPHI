@@ -23,7 +23,7 @@ and the numbers for the pitch.
 7. Compute the metrics (§4) from `sim_truth` (evaluation is allowed to read it), with 95%
    cluster-bootstrap CIs, resampling **customers** 1,000 times.
 8. Persist to `evaluations.metrics`. Render the report page and export
-   `docs/reports/evaluation-<date>.md` (committed by the owner).
+   `docs/reports/evaluation-<profile>-<date>.md` (committed by the owner).
 
 Runtime target: ≤ 30 minutes for `eval` on the home server (4 cores), ≤ 2 minutes for `test`.
 Engine work is parallelised with `multiprocessing` (4 workers). Results must not depend on the
@@ -64,7 +64,15 @@ sampled every 0.2 s during the replay.
 Before batching, scoring the stream row by row took about 106 minutes.
 
 **Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
-`docs/reports/evaluation-<date>.md` (`delphi.evaluation.pipeline`). It uses no database.
+`docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
+never overwrites an `eval` report. It uses no database. The replay's seed is
+`evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
+the report's commit is `DELPHI_VERSION`, else the checkout's `git rev-parse HEAD`. Not measured
+yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
+liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
+no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
+estimates whose CIs do not separate from the baseline's is called not conclusive, and the
+resolution target says when B1's median is unbounded, which makes it easy to meet.
 `--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
 least memory. `--profile test` runs in seconds, for checking the pipeline. Step 8's
 `evaluations.metrics` table and the `RUN_EVALUATION` job come with the evaluation page (#125).
