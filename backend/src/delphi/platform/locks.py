@@ -28,6 +28,7 @@ LIEN_ACCOUNT_LOCK_CLASS = 52
 SCOUT_RUN_LOCK_KEY = 55  # one RUN_SCOUT at a time (docs/11 §2)
 CHASE_RETRACE_LOCK_KEY = 56  # one CHASE_RETRACE re-trace batch at a time (docs/10 §5 step 5)
 BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)
+EVALUATION_REQUEST_LOCK_KEY = 58  # queuing RUN_EVALUATION: one evaluation at a time (docs/22)
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -45,4 +46,5 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "scout_run": SCOUT_RUN_LOCK_KEY,
     "chase_retrace": CHASE_RETRACE_LOCK_KEY,
     "backtest": BACKTEST_LOCK_KEY,
+    "evaluation_request": EVALUATION_REQUEST_LOCK_KEY,
 }

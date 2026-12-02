@@ -136,7 +136,7 @@ is not built yet.
 | POST `/scout/runs` | `fde` | → job |
 | GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
 | GET `/typology-drafts`, GET `/typology-drafts/{id}` | `view` | one `status` (default `CANDIDATE`, #255), most recently edited first, keyset paging → `{items, next_cursor}`; one draft has `ETag` and `issues` (what still breaks a KB rule) |
-| PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update; validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
+| PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update (`open_mass_share: null` puts the default back); validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
 | POST `/typology-drafts/{id}/backtest` | `fde` | `Idempotency-Key` → 202 `{job_id, created, status}` (`RUN_BACKTEST` for the draft's current revision; asking again returns that job, `created: false` with its `status`, unless it FAILED, was cancelled or was skipped, when a new attempt is queued). 404 unknown, 409 `INVALID_STATE_TRANSITION` unless DRAFT or BACKTESTED, 422 with `errors` while the draft breaks a KB rule. The report lands on the draft (`backtest_report`, status BACKTESTED) |
 | POST `/typology-drafts/{id}/shadow` | `fde` | requires BACKTESTED |
 | POST `/typology-drafts/{id}/promote` | `fde` | four-eyes; requires shadow count |
@@ -165,8 +165,9 @@ is not built yet.
 | GET `/learning/ope` | `view` | OPE table (doc 12 §3) |
 | GET `/learning/probe-yield` | `view` | daily yields and alerts |
 | GET `/learning/trace-analytics` | `view` | |
-| POST `/evaluations` | `admin` | `{dataset_id, policies: ["B1","B2","DELPHI"], seed}` → job |
-| GET `/evaluations`, `/evaluations/{id}` | `view` | metrics with CIs |
+| POST `/evaluations` | `admin` | `Idempotency-Key`; `{profile?, policies?, seed?}` → 202 with the `RUN_EVALUATION` job, which generates the profile's dataset in memory (doc 22 §1; the bank is not touched). `profile` is `test` (default) or `eval`, and must be one this deployment generates (`DELPHI_DATASET_PROFILES`, 422 otherwise); `policies` from `B1, B2, DELPHI, DELPHI-myopic, DELPHI-no-active` (default: all five); `seed`, the replay's, default 7. 409 `JOB_ALREADY_RUNNING` while one runs (the check holds a lock). The job's key is the user's own (#321) |
+| GET `/evaluations`, `/evaluations/{id}` | `view` | the runs, newest first, keyset-paged (`?limit&cursor`, `{items, next_cursor}`, §1; a summary each, without metrics or report); one run with every policy's metrics: `{value, low, high}` each, a number, `"inf"` for +∞ (an unresolved hold's resolution time) or null (undefined) |
+| GET `/evaluations/{id}/report` | `view` | the doc 22 §6 markdown, as `evaluation-<profile>-<date>.md` |
 | GET `/metrics/summary` | `view` | live KPIs (doc 22 §7) over `?hours=` (1–720, default 24): `{window_hours, as_of, guardian: {decided, decisions, median_session_seconds, active_probes_per_session, info_yield_bits, held, label_coverage_held, dd_pack_completeness}, cases: {open_cases, open_by_protocol, sla_breaches, disposed, median_hold_resolution_minutes}, golden_hour_ratio, alerts: [{code, message, count}], alerts_not_tracked}`. A figure with nothing to count is null. The open queue and the alerts are as of now |
 
 ### Admin and jobs

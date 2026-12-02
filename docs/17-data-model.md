@@ -224,7 +224,8 @@ model_artifacts(id, kind (PRIOR|ANOMALY|MULE), version, status (ACTIVE|RETIRED|F
                 -- migration 0007
 datasets(id, job_id unique → jobs, profile (test|demo|eval), seed, generator_version,
          status (READY), stats jsonb, seed_completed_at null, created_at)   -- migration 0005
-evaluations(id, job_id, dataset_id, policies jsonb, seed, metrics jsonb, created_at)
+evaluations(id, job_id unique, profile (test|eval), dataset_seed, policies jsonb, seed,
+            metrics jsonb, report text, created_at)   -- migration 0024; kept by the demo reset
 
 jobs(id, type, status (QUEUED|RUNNING|SUCCEEDED|FAILED|CANCELLED), params jsonb, result jsonb null,
      error text null, progress real, attempts int, max_attempts int default 3,

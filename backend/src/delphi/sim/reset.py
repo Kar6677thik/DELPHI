@@ -123,6 +123,7 @@ KEPT_TABLES: frozenset[str] = frozenset(
         "delphi.campaign_watermark",
         "delphi.auth_sessions",
         "delphi.datasets",
+        "delphi.evaluations",  # runs on the dataset, not demo data (#125)
         "delphi.idempotency_keys",
         "delphi.jobs",
         "delphi.llm_calls",
