@@ -48,3 +48,9 @@ export function duration(seconds: number | null | undefined): string {
   }
   return `${String(Math.floor(m / MINUTES_PER_HOUR))} h ${String(m % MINUTES_PER_HOUR).padStart(2, '0')} m`;
 }
+
+/** What a list's live region says after a page loads: "51 cases loaded, more to load." */
+export function loadedText(count: number, noun: string, more: boolean): string {
+  const counted = `${String(count)} ${noun}${count === 1 ? '' : 's'} loaded`;
+  return more ? `${counted}, more to load.` : `${counted}.`;
+}

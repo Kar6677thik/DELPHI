@@ -51,8 +51,22 @@ through the `bank` tables `delphi.sim.api` re-exports, up to `now − visibility
   (index `payment_id`). Each payee becomes reached at its credit's time, and the next round
   reads it. The rounds stop when nothing new is reached. A cash-out payment's payee is not
   followed. This gives exactly the result of scanning every entry since t0 (an integration test
-  compares both). On `demo`, tracing all 2,140 executed frauds at once reads 3,466 entries and
-  takes about 0.2 s (NFR-04: 5 s).
+  compares both).
+- **The read stops where the taint does** (#266). The rounds move forward in steps of about
+  2,000 entries of the accounts being followed, and the tracer is fed each step. An account the
+  tracer pruned (T below `min_trace_paise`) is not read again until new taint reaches it, so a
+  busy account the taint passes through is read while it holds taint, not for its whole
+  history. The step size changes how much is read, never the result, so it is a code constant,
+  not a KB number. A step's end takes at most that many entries per account (a lateral read
+  on the `(account_id, at)` index), and entries sharing one timestamp are never split across
+  steps. On `demo`, tracing all 2,663 executed frauds at once reads 4,294 entries and takes
+  about 0.6 s (NFR-04: 5 s).
+- **Bounded by the taint, not capped.** There is no limit on how many entries one trace may
+  load: an account that holds taint above the floor for its whole history is still read in
+  full. The request's statement timeout (#263) is the backstop.
+- **The entries are the trace's, not a history.** An account the taint left and later reached
+  again has a gap in the entries the loader returns. Anything that needs an account's full
+  history (such as #112's 30-day credits) reads it on its own.
 
 - **Balances come from the ledger:** B before a debit is `balance_after_paise + x`, so an account
   first reached mid-way is traced with its real balance; nothing is replayed from t0.
@@ -103,7 +117,8 @@ with the KB.
 **Implementation** (`delphi.chase.scoring`, #112): pure functions the chase operation (#113)
 calls with the moves, taint and mule scores it loads. The time-to-80%-out is FIFO over the
 account's money, with the balance it held before the 30-day window leaving first. A credit still
-not 80% out counts with the time it has stayed so far (censored at now, a lower bound). Observed
+not 80% out counts with the time it has stayed so far (censored at now, a lower bound). The 80%
+boundary is compared in whole paise (remaining · 5 ≤ amount), so exactly 80% out counts as out. Observed
 times are time-scaled like the fallbacks, as "(all × time_scale)" says. Expected values are
 rounded to the paisa. Ties in `net` are broken by ERV, then by account id, so the ranking is
 stable. The 30 days, the 80% and the 3-credit minimum are the definition above, not tunables.
@@ -139,8 +154,26 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores
   `chase_operations` and `chase_candidates` (migration 0018).
-- **Candidates** come through a `CandidateSource`. The default is the tracer's accounts above
-  `min_trace_inr`, unscored; #112's scoring plugs in there and fills the score columns.
+- **Candidates** come through a `CandidateSource`. `delphi api` sets `Scored`
+  (`delphi.chase.candidates`, #112), which fills the score columns and the rank of §4:
+  - `p_mule` from the mule scores `MULE_SWEEP` stored (doc 13 §6), computed before now, read
+    for every candidate in one statement on the operation's own connection. An account the
+    sweep has not scored yet is ranked with the doc 13 §6 fallback (logged) but stores no
+    `p_mule`, so the screen and the lien's reasons say it is not scored; nothing is scored on demand
+    inside a Chase request, so it never takes a second connection or reads a whole history;
+  - the headroom from the balance now less the account's active liens;
+  - the dwell time from the account's ledger over the last 30 days, as far as Chase can see it
+    (§2): `until = now − visibility_lag`, so the window ends there and a credit not yet out is
+    censored there. At most the latest 1,000 entries per account are read
+    (`DWELL_MAX_ENTRIES`), so a busy account's window starts at its 1,000th-latest entry; the
+    balance before the first entry read is the opening balance. For such an account the dwell
+    covers a shorter, recent span, which usually gives a shorter dwell (credits that left
+    slowly before it no longer count); if the latest 1,000 entries hold fewer than 3 counted
+    credits (say, all debits), the KB fallback dwell applies;
+  - an account at the home bank takes the internal latency, any other the external one.
+
+  Without one (tests, contract generation) the candidates are the tracer's accounts above
+  `min_trace_inr`, unscored.
 - **Approval:** `POST /chase/operations/{id}/liens` re-traces as of now. Each approved candidate's
   lien is `min(T_now, headroom)` (`lien_amount`): the headroom is the balance now less the
   account's active liens (PLACED and TICKET_SENT) from any operation, and less any lien set
