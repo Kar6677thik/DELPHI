@@ -3,17 +3,17 @@
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import Engine, select
+from sqlalchemy import Engine, select, text
 
 from delphi.api.app import create_app
 from delphi.api.idempotency import job_key
@@ -21,7 +21,9 @@ from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.canonical import content_sha256
 from delphi.kb.loader import load_and_validate
 from delphi.kb.question_variants import (
+    Batch,
     QuestionVariantsJob,
+    approve_batch,
     canonical_variant,
     question_variants,
 )
@@ -31,6 +33,7 @@ from delphi.llm.schemas import QuestionVariant, QuestionVariants, VariantOption
 from delphi.llm.service import LlmService
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
+from delphi.platform.jobs import Job, JobContext, JobQueue, JobType, enqueue
 from delphi.platform.settings import Settings
 from delphi.platform.tables import audit_log, jobs, users
 from delphi.platform.wiring import Platform
@@ -47,6 +50,7 @@ FDE = Principal(UUID(int=20), frozenset(Permission))
 BROWSER = {"X-Delphi-Csrf": "1", "Origin": "http://testserver"}
 URL = "/api/v1/question-bank"
 SOURCE = canonical_variant(KB_V1, PROBE)
+DRAFTING = frozenset({JobType.LLM_QUESTION_VARIANTS})
 
 
 def _draft(language: str, text: str) -> QuestionVariant:
@@ -89,14 +93,29 @@ class Env:
     engine: Engine
     clock: FixedClock
 
-    def job(self, llm: FakeLlm | None, languages: list[str], job_id: UUID | None = None) -> Any:
-        service = LlmService(self.platform.sessions, self.clock, llm, 1_000_000)
-        ctx = SimpleNamespace(
-            job=SimpleNamespace(
-                id=job_id or uuid4(), params={"probe_key": PROBE, "languages": languages}
+    @property
+    def queue(self) -> JobQueue:
+        return JobQueue(self.platform.sessions, self.clock)
+
+    def claim(self, languages: list[str]) -> JobContext:
+        """A drafting job, queued and claimed by worker ``w1``."""
+        params = {"probe_key": PROBE, "languages": languages}
+        with self.platform.sessions.begin() as s:
+            enqueue(
+                s,
+                self.clock,
+                JobType.LLM_QUESTION_VARIANTS,
+                idempotency_key=str(uuid4()),
+                params=params,
             )
-        )
-        return QuestionVariantsJob(self.platform.sessions, self.clock, service)(cast(Any, ctx))
+        job = self.queue.claim("w1", DRAFTING)
+        assert job is not None
+        return JobContext(job=job, queue=self.queue, worker_id="w1")
+
+    def job(self, llm: FakeLlm | None, languages: list[str], ctx: JobContext | None = None) -> Any:
+        service = LlmService(self.platform.sessions, self.clock, llm, 1_000_000)
+        handler = QuestionVariantsJob(self.platform.sessions, self.clock, service)
+        return handler(ctx or self.claim(languages))
 
     def pending(self) -> list[dict[str, Any]]:
         body = self.client.get(f"{URL}/variants", params={"status": "PENDING_REVIEW"}).json()
@@ -160,22 +179,45 @@ def _by_language(items: list[dict[str, Any]], *languages: str) -> list[dict[str,
 
 def test_the_job_drafts_one_pending_variant_per_language_asked_for(env: Env) -> None:
     llm = FakeLlm()
-    job_id = uuid4()
-    result = env.job(llm, ["te", "hi"], job_id)
+    ctx = env.claim(["te", "hi"])
+    result = env.job(llm, ["te", "hi"], ctx)
     assert result["drafted"] == 2
     rows = _rows(env)
     assert sorted((r.language, r.status, r.generated_by) for r in rows) == [
         ("hi", "PENDING_REVIEW", "LLM"),
         ("te", "PENDING_REVIEW", "LLM"),
     ]
-    assert all(r.llm_call_id is not None and r.job_id == job_id for r in rows)
+    assert all(r.llm_call_id is not None and r.job_id == ctx.job.id for r in rows)
     # The model was given the canonical English variant and the languages.
     [request] = llm.seen
     assert request.user_payload["text"] == SOURCE.text
     assert request.user_payload["languages"] == ["te", "hi"]
     # A retry of the same job finds what its earlier attempt committed.
-    assert env.job(FakeLlm(), ["te", "hi"], job_id)["drafted"] == 2
+    assert env.job(FakeLlm(), ["te", "hi"], ctx)["drafted"] == 2
     assert len(_rows(env)) == 2
+
+
+def test_an_attempt_that_lost_its_lease_drafts_nothing(env: Env) -> None:
+    """#307 review: the first attempt's lease runs out during its model call and a second
+    attempt claims the job. The first then writes nothing, so reviewers get one set of drafts:
+    the second attempt's."""
+    stale = env.claim(["te", "hi"])
+    taken: list[Job | None] = []
+
+    class TakenOver(FakeLlm):
+        def generate(self, request: LlmRequest) -> LlmResult:
+            config = env.queue.config
+            env.clock.advance(config.lease + config.retry_backoff + timedelta(seconds=1))
+            taken.append(env.queue.claim("w2", DRAFTING))
+            return super().generate(request)
+
+    assert env.job(TakenOver(), ["te", "hi"], stale) is None
+    assert _rows(env) == []
+    [job] = taken
+    assert job is not None and job.id == stale.job.id
+    holder = JobContext(job=job, queue=env.queue, worker_id="w2")
+    assert env.job(FakeLlm(), ["te", "hi"], holder)["drafted"] == 2
+    assert sorted(r.language for r in _rows(env)) == ["hi", "te"]
 
 
 def test_without_a_model_no_variant_is_drafted(env: Env) -> None:
@@ -306,6 +348,39 @@ def test_approve_batch_makes_a_candidate_holding_the_approved_variants(env: Env)
     done = env.client.get(f"{URL}/variants", params={"status": "APPROVED", "included": "true"})
     assert [v["id"] for v in done.json()["items"]] == [te["id"]]
     assert env.approve_batch().status_code == 409
+
+
+def test_approve_batch_takes_the_kb_versions_before_the_variants(env: Env) -> None:
+    """#307 review: the demo reset locks kb_versions, then question_variants. Approve batch
+    takes them in the same order, so while it waits for kb_versions it holds no variant: the
+    reset's next lock is granted at once, and the two can't deadlock."""
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    reset = env.engine.connect()
+    tx = reset.begin()
+    reset.execute(text("LOCK TABLE delphi.kb_versions IN EXCLUSIVE MODE"))
+    batches: list[Batch] = []
+
+    def batch() -> None:
+        with env.platform.sessions.begin() as s:
+            batches.append(
+                approve_batch(s, env.clock, user=FDE.user_id, classifiers=CLASSIFIER_NAMES)
+            )
+
+    worker = threading.Thread(target=batch)
+    worker.start()
+    try:
+        worker.join(timeout=2)
+        assert worker.is_alive()  # waiting for the reset's kb_versions lock
+        reset.execute(text("SET LOCAL lock_timeout = '2s'"))
+        reset.execute(text("LOCK TABLE delphi.question_variants IN EXCLUSIVE MODE"))
+        tx.commit()
+    finally:
+        reset.close()
+        worker.join(timeout=30)
+    [done] = batches
+    assert [str(i) for i in done.variant_ids] == [te["id"]]
 
 
 def test_pending_and_unpromoted_variants_are_never_served(env: Env) -> None:
