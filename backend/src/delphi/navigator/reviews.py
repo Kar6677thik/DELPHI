@@ -438,11 +438,13 @@ def open_complaint_reviews(
     limit: int,
     backoff: Backoff,
     demo_time: bool = False,
+    eligible_at: datetime | None = None,
 ) -> Swept:
     """docs/09 §1: try up to ``limit`` candidates, one for each home-bank account a complaint
     reported after ``since`` names, unless it has an open review, or a review opened after the
-    latest such complaint, or is backing off after a failed open. In the caller's transaction."""
-    now = clock.now()
+    latest such complaint, or is backing off after a failed open. Eligibility is judged at
+    ``eligible_at`` (default: now). In the caller's transaction."""
+    now = eligible_at if eligible_at is not None else clock.now()
     swept = Swept()
     for account_id, _reported_at in complaint_candidates(session, now, since=since, limit=limit):
         try_open(
@@ -508,9 +510,11 @@ def open_mule_reviews(
     limit: int,
     backoff: Backoff,
     demo_time: bool = False,
+    eligible_at: datetime | None = None,
 ) -> Swept:
     """docs/09 §1, the mule-scorer trigger: try up to ``limit`` suspects (above), with the
-    mule-scorer prior alone (no complaint to add). In the caller's transaction."""
+    mule-scorer prior alone (no complaint to add). Eligibility is judged at ``eligible_at``
+    (default: now). In the caller's transaction."""
     version = get_version(session, kb_version_id)
     if version is None:
         raise DelphiError(f"No KB version {kb_version_id}.", code=ProblemCode.VALIDATION_FAILED)
@@ -518,7 +522,7 @@ def open_mule_reviews(
     swept = Swept()
     for account_id in mule_candidates(
         session,
-        clock.now(),
+        eligible_at if eligible_at is not None else clock.now(),
         threshold=navigator.mule_sweep_threshold,
         window=timedelta(hours=navigator.mule_credit_window_h),
         limit=limit,
@@ -580,6 +584,11 @@ class AccountReviewSweepJob:
                 active = active_version(session)
                 if active is None:
                     return result(reason="no ACTIVE KB version")
+                # One eligibility time for both triggers (#307 review): with two clock reads, an
+                # account whose back-off ended, or whose complaint arrived, between them was
+                # skipped by the complaint pass and opened by the mule pass, without the
+                # complaint, and its open review then kept the complaint from being attached.
+                eligible_at = self.clock.now()
                 complaints = open_complaint_reviews(
                     session,
                     self.clock,
@@ -589,6 +598,7 @@ class AccountReviewSweepJob:
                     limit=room,
                     backoff=self.limits.backoff,
                     demo_time=self.demo_time,
+                    eligible_at=eligible_at,
                 )
                 left = room - len(complaints.tried)
                 mules = (
@@ -599,6 +609,7 @@ class AccountReviewSweepJob:
                         limit=left,
                         backoff=self.limits.backoff,
                         demo_time=self.demo_time,
+                        eligible_at=eligible_at,
                     )
                     if left > 0
                     else Swept()

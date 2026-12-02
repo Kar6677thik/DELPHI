@@ -4,7 +4,7 @@ LINKED_COMPLAINTS = ONE_OR_MORE, idempotent per account."""
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, cast
 from uuid import UUID, uuid4
 
@@ -515,3 +515,57 @@ def test_a_failing_suspect_backs_off_too(
     assert swept.failed == [bad]
     assert _failure(env, bad).attempts == 1
     assert _mule_sweep(env) == []  # backing off
+
+
+class _Ticking:
+    """A clock that moves on by ``step`` at every read, as the system clock does between reads."""
+
+    def __init__(self, start: datetime, step: timedelta) -> None:
+        self.t, self.step = start, step
+
+    def now(self) -> datetime:
+        t = self.t
+        self.t += self.step
+        return t
+
+
+def test_both_triggers_judge_eligibility_at_one_time(env: Env) -> None:  # noqa: F811
+    """#307 review: an account both triggers would pick, whose back-off ends between two clock
+    reads, is not opened by the mule pass without its complaint. Both passes use one time per
+    batch, so it waits, and the next run opens it from the complaint, with LINKED_COMPLAINTS."""
+    suspect = _account(env)
+    _complaint(env, suspect)
+    _score(env, suspect, 0.9)
+    _credit(env, suspect, 1_000_000, days_ago=0.1)
+    step = timedelta(seconds=30)
+    clock = _Ticking(env.clock.now(), step)
+    # The job's reads: `since` (start), then the batch's eligibility time (start + 30 s). With a
+    # read per pass, the mule pass judged at start + 60 s. The back-off ends in between.
+    with env.owner.begin() as conn:
+        conn.execute(
+            review_sweep_failures.insert().values(
+                account_id=suspect,
+                attempts=1,
+                last_error="RuntimeError: earlier",
+                next_attempt_at=clock.t + step + timedelta(seconds=15),
+                created_at=clock.t,
+                updated_at=clock.t,
+            )
+        )
+    job = AccountReviewSweepJob(
+        env.sessions,
+        clock,
+        p_mule_fallback=FALLBACK,
+        demo_time=False,
+        limits=SweepLimits(batch=25, max_per_run=100, complaint_lookback=LOOKBACK, backoff=BACKOFF),
+    )
+    assert job(cast(Any, _Ctx()))["opened"] == 0
+    assert _subjects(env) == set()
+    # The next run, past the back-off: the complaint pass opens it, with the complaint.
+    assert job(cast(Any, _Ctx()))["complaints"] == 1
+    with env.owner.connect() as conn:
+        case_id = conn.execute(
+            select(cases.c.id).where(cases.c.subject_account_id == suspect)
+        ).scalar_one()
+    with env.sessions() as s:
+        assert any(r.source_key == "LINKED_COMPLAINTS" for r in current_records(s, case_id))
