@@ -92,7 +92,8 @@ def _without_dates(text: str) -> str:
     a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026 (5.30 pm)"), and a
     unit is removed only when it stands alone: no digit within that grouping on either side. One
     that is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
-    its digits count toward a phone number (#307 review)."""
+    its digits count toward a phone number (#307 review); one whose only neighbour is on the
+    right, past a colon, keeps just its digits after that colon."""
     spans = sorted(m.span() for pattern in _DATE_TOKENS for m in pattern.finditer(text))
     units: list[list[int]] = []
     for start, end in spans:
@@ -103,10 +104,20 @@ def _without_dates(text: str) -> str:
     parts: list[str] = []
     last = 0
     for start, end in units:
-        if _DIGIT_BEFORE.search(text, max(0, start - 4), start) or _DIGIT_AFTER.match(text, end):
-            continue  # part of a longer digit run: its digits stay
+        if _DIGIT_BEFORE.search(text, max(0, start - 4), start):
+            continue  # a longer digit run on its left: all its digits stay
+        cut = end
+        if _DIGIT_AFTER.match(text, end):
+            # Digits on its right join only the unit's last group. A colon breaks a phone
+            # number's grouping, so after "10:30" that group is "30", and the date and hour
+            # before the colon stand apart ("29.11.2026 10:30 (2 attempts)", #307 review).
+            # Without a colon the run goes through the whole unit, which stays.
+            colon = text.rfind(":", start, end)
+            if colon == -1:
+                continue
+            cut = colon + 1
         parts += [text[last:start], " "]
-        last = end
+        last = cut
     parts.append(text[last:])
     return "".join(parts)
 
