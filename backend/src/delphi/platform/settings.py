@@ -134,11 +134,25 @@ class Settings(BaseSettings):
     # docs/08 §4), so reading `probe_runs` reveals no live code (#171). Secret `delphi-app`,
     # api only. Generate with `openssl rand -hex 32`.
     secret_key: SecretStr | None = Field(default=None, min_length=MIN_SECRET_KEY_LENGTH)
+    # Campaign recompute (docs/05 §5, #107), bounded after #263: touched cases per transaction,
+    # transactions per run, and the most cases one connected component may load.
+    campaign_batch: int = Field(default=50, ge=1, le=1_000)
+    campaign_batches_per_run: int = Field(default=20, ge=1, le=1_000)
+    campaign_max_component: int = Field(default=2_000, ge=10, le=5_000)
+    # How old a touch must be before the recompute takes it: longer than any transaction that
+    # opens, disposes or adds evidence to a case (#288), so a late commit is not skipped.
+    campaign_settle_lag_s: int = Field(default=120, ge=0, le=3_600)
     # The most queue items (and reference sessions) one RUN_SCOUT loads, the newest of the
     # lookback (docs/11 §2, bounded after #263; approved on #255).
     scout_max_items: int = Field(default=500, ge=10, le=20_000)
     # How long SCOUT_AUTO_TRIGGER waits after a RUN_SCOUT FAILED before it enqueues another (#255).
     scout_failure_backoff_min: int = Field(default=60, ge=1, le=24 * 60)
+    # The most sessions (and as many cases) one RUN_BACKTEST replays, the newest of the lookback
+    # (docs/11 §4, bounded after #263).
+    scout_backtest_max_items: int = Field(default=5_000, ge=10, le=50_000)
+    # RUN_BACKTEST's attempts. One backtest replays at a time (lock 57), and a busy lock is a failed
+    # attempt, so this outlasts another replay: 6 attempts wait 30+60+120+240+480 s (#300).
+    scout_backtest_max_attempts: int = Field(default=6, ge=1, le=10)
     # CFCFRMS tickets CHASE_RETRACE settles per run, oldest sent first (docs/10 §5, #263).
     chase_tickets_per_run: int = Field(default=200, ge=1, le=10_000)
     # The ACCOUNT_REVIEW sweep (docs/09 §1, #109), bounded after #263: reviews opened per
@@ -159,6 +173,10 @@ class Settings(BaseSettings):
     yield_drift_ratio: float = Field(default=0.7, gt=0, lt=1)
     yield_min_recent_count: int = Field(default=30, ge=1)
     yield_min_baseline_count: int = Field(default=30, ge=1)
+    # Off-policy evaluation of the first active probe (docs/12 §3).
+    ope_bootstrap_resamples: int = Field(default=1_000, ge=100, le=100_000)
+    ope_min_ess: float = Field(default=30.0, gt=0)
+    ope_min_support_coverage: float = Field(default=0.5, gt=0, le=1)
 
     http_host: str = "0.0.0.0"  # nosec B104: binds inside the pod only (docs/23 §4)
     http_port: Port = 8000

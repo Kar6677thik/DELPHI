@@ -28,6 +28,7 @@ import math
 from collections import deque
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
+from fractions import Fraction
 from statistics import median
 
 from delphi.kb.model import ChaseSection
@@ -39,7 +40,7 @@ MINUTES_PER_HOUR = 60
 
 # The dwell definition of docs/10 §4 (a definition, not a tunable).
 DWELL_WINDOW_DAYS = 30
-DWELL_OUT_FRACTION = 0.8
+DWELL_OUT_FRACTION = Fraction(4, 5)  # exact: the 80%-out boundary is compared in whole paise
 DWELL_MIN_CREDITS = 3
 MULE_LIKELY = 0.5
 
@@ -88,7 +89,7 @@ def times_to_out(
     *,
     since_us: int,
     now_us: int,
-    fraction: float = DWELL_OUT_FRACTION,
+    fraction: Fraction = DWELL_OUT_FRACTION,
 ) -> list[float]:
     """Minutes until ``fraction`` of each credit at or after ``since_us`` left the account.
 
@@ -117,7 +118,14 @@ def times_to_out(
             lot[1] -= taken
             left -= taken
             index = lot[3]
-            if index >= 0 and index not in out and lot[1] <= lot[2] * (1 - fraction):
+            # `fraction` of the credit is out once remaining ≤ amount·(1 − fraction), in
+            # integers: remaining·den ≤ amount·(den − num).
+            if (
+                index >= 0
+                and index not in out
+                and lot[1] * fraction.denominator
+                <= lot[2] * (fraction.denominator - fraction.numerator)
+            ):
                 out[index] = (move.at_us - lot[0]) / US_PER_MINUTE
             if lot[1] == 0:
                 lots.popleft()
