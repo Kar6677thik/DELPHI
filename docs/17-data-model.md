@@ -128,9 +128,9 @@ probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, se
            started_at, completed_at null, exploration_set jsonb null, unique(session_id, seq),
            unique(session_id, probe_key))
    partial unique (session_id) where status = 'AWAITING_CUSTOMER'   -- migration 0010
-   -- exploration_set (migration 0023, #319): the planner's E (doc 06 §10), a sorted array of
+   -- exploration_set (migration 0025, #319): the planner's E (doc 06 §10), a sorted array of
    -- source keys, on an ACTIVE run with a propensity, holding its own probe_key (a CHECK).
-   -- Runs before 0023 have NULL.
+   -- Runs before 0025 have NULL.
 
 cases(id, type, protocol, status, subject_payment_id null, subject_account_id null,
       guardian_session_id null, kb_version_id, prior_components jsonb, posterior jsonb,
