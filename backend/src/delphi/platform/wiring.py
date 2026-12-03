@@ -36,6 +36,7 @@ def build_platform(settings: Settings, *, process: str, clock: Clock | None = No
         pool_size=settings.db_pool_size,
         connect_timeout_s=settings.db_connect_timeout_s,
         application_name=f"delphi-{process}",
+        ping_idle_s=settings.db_ping_idle_s,
     )
     return Platform(
         settings=settings,
