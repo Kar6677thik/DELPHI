@@ -88,7 +88,7 @@ def test_nets_that_round_badly_store_the_planners_own_e(
             mode=ProbeMode.ACTIVE,
             selected_by=SelectedBy(selected_by.value),
             propensity=propensity,
-            exploration_set=pool,
+            details={"exploration_set": list(pool)},
         )
     stored = _stored(env, run.id)
     assert tuple(stored.exploration_set) == pool
@@ -120,7 +120,7 @@ def test_the_database_refuses_an_e_that_does_not_fit_the_run(
             mode=mode,
             selected_by=SelectedBy.GREEDY if mode is ProbeMode.ACTIVE else None,
             propensity=propensity,
-            exploration_set=(other,) if outside else (key,),
+            details={"exploration_set": [other] if outside else [key]},
         )
 
 
