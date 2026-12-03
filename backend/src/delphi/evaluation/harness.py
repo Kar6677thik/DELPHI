@@ -9,8 +9,10 @@ any number of workers; ``test_one_worker_and_four_give_the_same_outcomes`` check
 
 The dataset and the trained sensing are built once in the parent and handed to each worker by
 the pool's initializer. With ``fork`` (Linux, macOS) the workers inherit them without a copy at
-start; CPython's reference counts still touch the pages a worker reads, so walking the whole
-history copies part of them (the measured RSS is on #123). Where ``fork`` does not exist
+start. Before forking, the parent's objects are frozen (``gc.freeze``): the workers' cyclic
+collector then never scans them, and scanning writes to every object it visits, so without the
+freeze each worker copied most of the parent's pages (25 GiB PSS for 4 workers on `eval`,
+#302). Reference counts still touch the pages a worker reads. Where ``fork`` does not exist
 (Windows), ``spawn`` pickles them to each worker instead: correct, but slower and larger.
 
 The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
@@ -18,6 +20,7 @@ The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
 
 from __future__ import annotations
 
+import gc
 import multiprocessing
 from collections.abc import Sequence
 from concurrent.futures import ProcessPoolExecutor
@@ -77,13 +80,19 @@ def run_policies(
             _share(*shared)
             pairs = [_replay_one(i) for i in range(len(policies))]
         else:
-            with ProcessPoolExecutor(
-                max_workers=workers,
-                mp_context=multiprocessing.get_context(start_method()),
-                initializer=_share,
-                initargs=shared,
-            ) as pool:
-                pairs = list(pool.map(_replay_one, range(len(policies))))
+            # Collect first, so garbage isn't frozen with the rest; freeze until the workers end.
+            gc.collect()
+            gc.freeze()
+            try:
+                with ProcessPoolExecutor(
+                    max_workers=workers,
+                    mp_context=multiprocessing.get_context(start_method()),
+                    initializer=_share,
+                    initargs=shared,
+                ) as pool:
+                    pairs = list(pool.map(_replay_one, range(len(policies))))
+            finally:
+                gc.unfreeze()
     finally:
         _SHARED.clear()
     return RunResult(dict(pairs))
