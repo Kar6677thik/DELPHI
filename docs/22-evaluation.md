@@ -23,7 +23,7 @@ and the numbers for the pitch.
 7. Compute the metrics (§4) from `sim_truth` (evaluation is allowed to read it), with 95%
    cluster-bootstrap CIs, resampling **customers** 1,000 times.
 8. Persist to `evaluations.metrics`. Render the report page and export
-   `docs/reports/evaluation-<date>.md` (committed by the owner).
+   `docs/reports/evaluation-<profile>-<date>.md` (committed by the owner).
 
 Runtime target: ≤ 30 minutes for `eval` on the home server (4 cores), ≤ 2 minutes for `test`.
 Engine work is parallelised with `multiprocessing` (4 workers). Results must not depend on the
@@ -57,12 +57,42 @@ sampled every 0.2 s during the replay.
   freeing them before the replay, and having the workers touch less of the history, is the
   follow-up.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
-  (`deploy/k8s/base/worker.yaml`), so evaluation never runs in it: it runs off-cluster or as its
+  (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 
-Before batching, scoring the stream row by row took about 106 minutes. The CLI and job entry
-point that writes the report comes with #124.
+Before batching, scoring the stream row by row took about 106 minutes.
+
+**Running it (#124).** `delphi evaluate --profile eval` runs steps 1–7 in memory and writes
+`docs/reports/evaluation-<profile>-<date>.md` (`delphi.evaluation.pipeline`), so a `test` run
+never overwrites an `eval` report. It checks that it can write there before it starts (creating
+the directory, or refusing with exit 2), and the report replaces any earlier one only once it is
+written in full. It uses no database. The replay's seed is
+`evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
+the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
+one, since its report is committed (a `test` run says `unknown`). Not measured
+yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
+liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
+no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
+estimates whose CIs do not separate from the baseline's is called not conclusive, and the
+resolution target says when B1's median is unbounded, which makes it easy to meet.
+`--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
+least memory. `--profile test` runs in seconds, for checking the pipeline.
+
+**Step 8 (#125).** `POST /evaluations` queues `RUN_EVALUATION` on a profile
+(`delphi.evaluation.jobs`). As in step 1, the job generates the profile's dataset in memory (it
+never touches the bank, so it runs on any deployment whatever dataset the bank holds), runs the
+pipeline under KB v1 from the database, and stores one `evaluations` row: the profile and its
+seed, the policies, the replay's seed, every policy's metrics with their CIs, and the markdown
+report. A run fails rather than retries: it is deterministic. The job replays in the worker's
+own process: the worker has several threads, and forking replay workers from it could copy a
+lock another thread holds. `delphi evaluate` uses `DELPHI_EVAL_WORKERS`. `POST /evaluations` refuses a
+profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
+memory (doc 23 §4), runs only `test`.
+- **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
+  payment's labels are those its case gives when it is disposed (§3). The simulator's later
+  labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run
+  uses only the queue's labels.
 
 **Implementation (#123).**
 - **Stream** (`delphi.evaluation.stream`): the window's sessions in initiation order (ties by
@@ -119,7 +149,7 @@ point that writes the report comes with #124.
 | **B1** | Static rules (legacy) | DECLINE if the payee is LISTED_SUSPECT. HOLD (→ investigation) if amount ≥ ₹50,000 and the payee is new; or the device is new and amount ≥ ₹10,000; or channel `UPI_COLLECT_APPROVAL` and amount ≥ ₹25,000. Else RELEASE |
 | **B2** | Score + fixed friction | r = 1 − p0(GENUINE) from the same sensing prior. r < 0.20 → RELEASE; 0.20 ≤ r < 0.60 → OTP_STEP_UP, then RELEASE if PASSED, else HOLD; r ≥ 0.60 → HOLD |
 | **DELPHI** | This system | KB v1 (fixed during the run; no learning promotion inside the run, so the comparison stays fair) |
-| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1) | Shows why lookahead matters (ADR-0005) |
+| DELPHI-myopic (ablation) | Myopic VoI selection (k = 1), in the Guardian and in the investigation of its holds | Shows why lookahead matters (ADR-0005) |
 | DELPHI-no-active (ablation) | Passive probes only | Shows the value of active probes |
 
 Wherever this table says HOLD, the decision recorded is `HOLD_FOR_REVIEW`. B1's DECLINE is
@@ -156,6 +186,21 @@ in `evaluation/config.yaml`:
     DELPHI, the sensing prior for B1/B2;
   - evidence outcomes come from the harness's bank and response models, so they are the same
     under every policy (common random numbers).
+  - **which bank** (`delphi.evaluation.evidence`, #124): each policy has its own bank, and what
+    a policy stops changes what its bank later shows. Evidence is therefore read from one
+    **reference bank**: the history, then the window as it runs when nothing is stopped (every
+    stream payment executes when it is initiated, every scheduled transfer when it falls due,
+    if its payer can fund it). The facts are the docs/09 §4 ones, counted as of the payment's
+    initiation and classified by the same rules as the live adapters. A held payment's own
+    credit is left out of its evidence. Caveat: in the reference bank a fraud's earlier
+    payments went through, and that cuts both ways for the policy that stops more. A later
+    payment of the same fraud can show a prior relationship (`PAYEE_RELATIONSHIP`) that a
+    policy which stopped the earlier ones would not see, which counts against that policy. But
+    the mule's account shows the earlier credits and their forwarding (`INBOUND_FAN_IN`,
+    `PASS_THROUGH_DWELL`, `DEVICE_SHARING`), which a policy that stopped them would not see in
+    its own bank either, and that evidence exposes the mule, which counts for it. The net
+    direction is mixed, and the report says so;
+  - `CUSTOMER_OUTREACH_CALL` is drawn from the response model on the payment's own stream.
 - **The investigator's decision:** DELPHI's investigator overrules the recommendation from the
   payment's own stream, `keyed_rng(seed, "eval", payment_id, "investigator")`.
 - **Outcomes:**
@@ -226,11 +271,16 @@ stream. Tuning is only allowed on a separate `eval` seed (8), and every change m
 1. Headline results table: rows = metrics, columns = B1, B2, DELPHI (value [95% CI]); the
    ablations in a secondary table.
 2. Charts: genuine-hold rate vs fraud recall (one point per policy), hold resolution time
-   distribution, information yield per probe (bar), label coverage.
+   distribution, information yield per probe (bar), label coverage. The resolution time is
+   shown by its median and p90 per policy (the stored §4 metrics); a policy whose quantile is
+   ∞ (holds never resolved) gets no bar and is named under the chart. Every chart sits next to
+   a table with the same figures (docs/18, accessibility).
 3. Caveats box: synthetic data; oversampled fraud; the response models are perturbations of KB
    v1 (so the KB is "roughly right" by construction, and a real deployment must elicit); naive
    Bayes assumption.
-4. Reproducibility block: dataset id, generator version, seeds, KB version + hash, git SHA.
+4. Reproducibility block: dataset id, generator version, seeds, KB version + hash, git SHA. The
+   page shows the profile and the seeds; the full block is in the markdown export, which the
+   page downloads (#125).
 
 ## 7. Live KPIs (`GET /metrics/summary`, Overview page)
 

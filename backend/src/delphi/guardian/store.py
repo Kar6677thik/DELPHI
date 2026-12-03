@@ -9,7 +9,7 @@ migration's constraints for the docs/05 §2 invariants.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
@@ -216,37 +216,70 @@ def add_probe_run(
     status: ProbeRunStatus = ProbeRunStatus.PENDING,
     selected_by: SelectedBy | None = None,
     propensity: float | None = None,
-    exploration_set: tuple[str, ...] | None = None,
+    details: Mapping[str, Any] | None = None,
 ) -> ProbeRunRecord:
     """The session's next probe run (``seq`` = the last one's + 1), in the caller's transaction.
-    The session row is locked, so two runs never get the same number. ``exploration_set`` is the
-    planner's E (docs/06 §10), stored with the propensity it goes with."""
+    ``details`` are more of its columns (its candidates table, its values), written with it."""
+    [run] = add_probe_runs(
+        session,
+        clock,
+        session_id,
+        [
+            {
+                "probe_key": probe_key,
+                "mode": mode.value,
+                "status": status.value,
+                "selected_by": selected_by.value if selected_by is not None else None,
+                "propensity": propensity,
+                **(details or {}),
+            }
+        ],
+    )
+    return run
+
+
+def add_probe_runs(
+    session: Session, clock: Clock, session_id: UUID, runs: Sequence[Mapping[str, Any]]
+) -> list[ProbeRunRecord]:
+    """The session's next probe runs, numbered in the order given after its last one, in the
+    caller's transaction: one statement to lock the session row, so two writers never take the
+    same numbers, and one to insert them all (#285). Each run is its columns, without ``id``,
+    ``session_id`` and ``seq``; ``started_at`` defaults to now."""
     locked = session.execute(
         select(guardian_sessions.c.id).where(guardian_sessions.c.id == session_id).with_for_update()
     ).scalar_one_or_none()
     if locked is None:
         raise NotFoundError(f"No Guardian session {session_id}.")
-    last = session.execute(
-        select(func.max(probe_runs.c.seq)).where(probe_runs.c.session_id == session_id)
-    ).scalar_one()
-    run_id = _id(clock)
-    session.execute(
-        probe_runs.insert().values(
-            id=run_id,
-            session_id=session_id,
-            seq=(last or 0) + 1,
-            probe_key=probe_key,
-            mode=mode.value,
-            status=status.value,
-            selected_by=selected_by.value if selected_by is not None else None,
-            propensity=propensity,
-            # SQL NULL, not JSON null: the column's CHECK tells the two apart.
-            exploration_set=list(exploration_set) if exploration_set is not None else null(),
-            started_at=clock.now(),
-        )
+    if not runs:
+        return []
+    # Every row's subquery reads the snapshot from before the insert: the same last number.
+    last = (
+        select(func.coalesce(func.max(probe_runs.c.seq), 0))
+        .where(probe_runs.c.session_id == session_id)
+        .scalar_subquery()
     )
-    row = session.execute(select(probe_runs).where(probe_runs.c.id == run_id)).one()
-    return ProbeRunRecord.of(row)
+    now = clock.now()
+    # One VALUES list needs the same columns in every row: a column only some runs set is
+    # NULL in the others, as if they had left it out (SQL NULL, not JSON null).
+    columns = {c for run in runs for c in run}
+    rows = session.execute(
+        probe_runs.insert()
+        .values(
+            [
+                {
+                    **dict.fromkeys(columns, null()),
+                    "started_at": now,
+                    **run,
+                    "id": _id(clock),
+                    "session_id": session_id,
+                    "seq": last + i,
+                }
+                for i, run in enumerate(runs, start=1)
+            ]
+        )
+        .returning(*probe_runs.c)
+    ).all()
+    return sorted((ProbeRunRecord.of(r) for r in rows), key=lambda r: r.seq)
 
 
 def list_probe_runs(conn: Connection | Session, session_id: UUID) -> list[ProbeRunRecord]:

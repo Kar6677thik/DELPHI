@@ -13,7 +13,7 @@ start; CPython's reference counts still touch the pages a worker reads, so walki
 history copies part of them (the measured RSS is on #123). Where ``fork`` does not exist
 (Windows), ``spawn`` pickles them to each worker instead: correct, but slower and larger.
 
-The entry point (a CLI command and the evaluation job writing the report) comes with #124.
+The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
 """
 
 from __future__ import annotations

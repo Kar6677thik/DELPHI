@@ -205,4 +205,5 @@ class Delphi:
             view.initiated_at,
             probes,
             argmax_hypothesis=max(posterior, key=posterior.__getitem__),
+            belief=posterior,
         )
