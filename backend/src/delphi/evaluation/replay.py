@@ -17,8 +17,8 @@ only when the ``PaymentOutcome`` is written.
 from __future__ import annotations
 
 import heapq
-from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass, field
+from collections.abc import Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Protocol
 from uuid import UUID
@@ -122,6 +122,11 @@ class BankState:
     phone_risk: Mapping[UUID, str] = field(default_factory=dict)  # account → FRI category
     # payee account → (initiated_at, payer customer) of its released or executed payments
     paid_into: dict[UUID, list[tuple[datetime, UUID]]] = field(default_factory=dict)
+    # What a fork shares with the bank it came from and never changes: the pairs paid, and the
+    # payments into each payee, as of the history's end. ``paid`` and ``paid_into`` hold only
+    # what this copy added since (#302: a forked replay worker then copies none of the history).
+    paid_before: frozenset[tuple[UUID, UUID]] = frozenset()
+    paid_into_before: Mapping[UUID, Sequence[tuple[datetime, UUID]]] = field(default_factory=dict)
 
     @staticmethod
     def at_history_end(dataset: Dataset) -> BankState:
@@ -148,13 +153,40 @@ class BankState:
             paid_into=_paid_into(dataset, customer_of),
         )
 
+    def fork(self) -> BankState:
+        """A copy for one policy's replay. What it only reads is shared, not copied: the
+        history's paid pairs and payments into each payee become read-only bases, and the copy
+        keeps its own additions. Only the balances are copied (one entry per account)."""
+        # A copy with nothing of its own yet (a ReplayBase's bank) passes its bases on as they
+        # are: building new ones would walk, and so copy, every pair and payment again.
+        paid_before = self.paid_before | self.paid if self.paid else self.paid_before
+        paid_into_before = (
+            {**self.paid_into_before, **{k: tuple(v) for k, v in self.paid_into.items()}}
+            if self.paid_into
+            else self.paid_into_before
+        )
+        return replace(
+            self,
+            balances=dict(self.balances),
+            paid=set(),
+            paid_into={},
+            paid_before=paid_before,
+            paid_into_before=paid_into_before,
+        )
+
+    def _ever_paid(self, pair: tuple[UUID, UUID]) -> bool:
+        return pair in self.paid or pair in self.paid_before
+
+    def _paid_into_payee(self, payee: UUID) -> Iterable[tuple[datetime, UUID]]:
+        return (*self.paid_into_before.get(payee, ()), *self.paid_into.get(payee, ()))
+
     def view(self, item: StreamItem) -> PolicyView:
         p = item.payment
         at = p.initiated_at
         customer = self.customer_of[p.payer_account_id]
         added = [t for t in self.saved.get((customer, p.payee_account_id), ()) if t <= at]
         listed_at = self.listed.get(p.payee_account_id)
-        earlier = [e for e in self.paid_into.get(p.payee_account_id, ()) if e[0] < at]
+        earlier = [e for e in self._paid_into_payee(p.payee_account_id) if e[0] < at]
         first_seen = self.first_seen.get(p.device_id) if p.device_id is not None else None
         return PolicyView(
             payment_id=p.id,
@@ -169,7 +201,7 @@ class BankState:
             telemetry=item.telemetry,
             payee_listed=listed_at is not None and listed_at <= at,
             payee_added_at=added[0] if added else None,
-            payee_ever_paid=(p.payer_account_id, p.payee_account_id) in self.paid,
+            payee_ever_paid=self._ever_paid((p.payer_account_id, p.payee_account_id)),
             device_first_seen_at=first_seen
             if first_seen is not None and first_seen <= at
             else None,
@@ -317,19 +349,43 @@ def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Even
     return events
 
 
+@dataclass(frozen=True, slots=True)
+class ReplayBase:
+    """What every policy's replay starts from, built once (#302). Built in the parent before
+    the replay workers fork, it is shared by them: a worker that built its own walked the whole
+    history, and each step touched an object's reference count, so every worker copied the
+    pages the history sat on."""
+
+    history_end: datetime
+    truth: Mapping[UUID, PaymentTruth]
+    bank: BankState
+    events: tuple[_Event, ...]  # in the order the replay takes them
+
+    @staticmethod
+    def of(dataset: Dataset) -> ReplayBase:
+        stream = eval_stream(dataset)
+        # The replay only takes events, never adds one, so their sorted order is the heap's.
+        events = tuple(sorted(pending_events(dataset, stream)))
+        return ReplayBase(
+            dataset.population.history_end,
+            stream_truth(dataset),
+            BankState.at_history_end(dataset).fork(),
+            events,
+        )
+
+
 def replay(
-    dataset: Dataset, policy: Policy, *, seed: int, models: ResponseModels
+    dataset: Dataset | ReplayBase, policy: Policy, *, seed: int, models: ResponseModels
 ) -> tuple[PaymentOutcome, ...]:
     """Run ``policy`` over the evaluation stream; one ``PaymentOutcome`` per stream payment.
-    A hold stays HELD here: the investigation queue (#124) settles it."""
-    stream = eval_stream(dataset)
-    truth = stream_truth(dataset)
-    bank = BankState.at_history_end(dataset)
-    clock = VirtualClock(dataset.population.history_end)
-    events = pending_events(dataset, stream)
+    A hold stays HELD here: the investigation queue (#124) settles it. Given a ``ReplayBase``,
+    several policies replay from one, each on its own fork of its bank."""
+    base = dataset if isinstance(dataset, ReplayBase) else ReplayBase.of(dataset)
+    truth = base.truth
+    bank = base.bank.fork()
+    clock = VirtualClock(base.history_end)
     outcomes: list[PaymentOutcome] = []
-    while events:
-        event = heapq.heappop(events)
+    for event in base.events:
         if event.at > clock.now():
             clock.advance_to(event.at)
         if event.transfer is not None:

@@ -27,7 +27,7 @@ from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
 
 from delphi.evaluation.outcomes import PaymentOutcome
-from delphi.evaluation.replay import Policy, replay
+from delphi.evaluation.replay import Policy, ReplayBase, replay
 from delphi.sim.dataset import Dataset
 from delphi.sim.response_models import ResponseModels
 
@@ -42,19 +42,19 @@ class RunResult:
     outcomes: dict[str, tuple[PaymentOutcome, ...]]  # policy name → its outcomes
 
 
-def _share(dataset: Dataset, policies: list[Policy], models: ResponseModels, seed: int) -> None:
-    _SHARED.update(dataset=dataset, policies=policies, models=models, seed=seed)
+def _share(base: ReplayBase, policies: list[Policy], models: ResponseModels, seed: int) -> None:
+    _SHARED.update(base=base, policies=policies, models=models, seed=seed)
 
 
 def _replay_one(index: int) -> tuple[str, tuple[PaymentOutcome, ...]]:
-    dataset = _SHARED["dataset"]
+    base = _SHARED["base"]
     policies = _SHARED["policies"]
-    assert isinstance(dataset, Dataset) and isinstance(policies, list)
+    assert isinstance(base, ReplayBase) and isinstance(policies, list)
     policy: Policy = policies[index]
     models = _SHARED["models"]
     seed = _SHARED["seed"]
     assert isinstance(models, ResponseModels) and isinstance(seed, int)
-    return policy.name, replay(dataset, policy, seed=seed, models=models)
+    return policy.name, replay(base, policy, seed=seed, models=models)
 
 
 def start_method() -> str:
@@ -74,7 +74,8 @@ def run_policies(
     names = [p.name for p in policies]
     if len(set(names)) != len(names):
         raise ValueError("policy names must be unique")
-    shared = (dataset, list(policies), models, seed)
+    # Built here, once, before any worker forks: each worker reads it and copies none of it.
+    shared = (ReplayBase.of(dataset), list(policies), models, seed)
     try:
         if workers <= 1:
             _share(*shared)
