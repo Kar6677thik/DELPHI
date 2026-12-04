@@ -101,6 +101,9 @@ class Update:
     changes: tuple[RowChange, ...]  # every row that changed, largest KL first
     subjects: int
     observations: int
+    # (subject type, subject id, source) of every observation the update counted; one it
+    # skipped (no row for the hypothesis, an unknown outcome) is not here
+    accepted: tuple[tuple[str, UUID, str], ...] = ()
 
 
 def split_holdout(
@@ -146,6 +149,7 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
     counts: dict[tuple[str, str], np.ndarray] = {}
     added: dict[tuple[str, str], int] = defaultdict(int)
     used = 0
+    accepted: list[tuple[str, UUID, str]] = []
     for subject in train:
         h = subject.hypothesis
         if h == UNEXPLAINED or h not in kb.hypotheses:
@@ -162,6 +166,7 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
                 counts[key][src.outcomes.index(outcome)] += params.weight(subject.label_source)
             added[key] += 1
             used += 1
+            accepted.append((subject.subject_type, subject.subject_id, source))
     hypotheses = dict(kb.hypotheses)
     changes: list[RowChange] = []
     for (source, h), c in counts.items():
@@ -191,7 +196,13 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
     subjects = sum(
         1 for s in train if s.hypothesis in kb.hypotheses and s.hypothesis != UNEXPLAINED
     )
-    return Update(kb.model_copy(update={"hypotheses": hypotheses}), tuple(changes), subjects, used)
+    return Update(
+        kb.model_copy(update={"hypotheses": hypotheses}),
+        tuple(changes),
+        subjects,
+        used,
+        tuple(accepted),
+    )
 
 
 def log_loss(
