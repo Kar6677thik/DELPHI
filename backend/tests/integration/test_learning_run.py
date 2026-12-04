@@ -314,7 +314,12 @@ def test_a_retried_job_returns_its_run(env: Env) -> None:  # noqa: F811
         ).job_id
     first = _run(env, job_id=job)
     again = _run(env, job_id=job)
-    assert again == first
+    # The stored report comes back from JSON (lists, not tuples): compare what identifies it.
+    assert (again["learning_run_id"], again["candidate_kb_version_id"]) == (
+        first["learning_run_id"],
+        first["candidate_kb_version_id"],
+    )
+    assert again["subjects"] == first["subjects"] == 4
     with env.owner.connect() as conn:
         runs = conn.execute(select(func.count()).select_from(learning_runs)).scalar_one()
     assert runs == 1
