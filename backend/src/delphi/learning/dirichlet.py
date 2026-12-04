@@ -5,11 +5,13 @@ outcome o) where a has a row for h*::
 
     α_new[a][h*][o] = decay · α_old[a][h*][o] + w
 
-then the row's total is capped at ``max_ess`` and every α floored, together: an α below the floor
-is set to it and the rest of the total is shared among the others in proportion, repeated until
-none is below. The floor is docs/12's 0.01, raised to the KB's probability floor times the row's
-total where that is higher (``PROB_FLOOR``). So the row's ESS stays at most ``max_ess`` and no
-probability falls below the floor: the validator accepts every learned row.
+then the row's total is held in the validator's [2, ``max_ess``] and every α floored, together:
+an α below the floor is set to it and the rest of the total is shared among the others in
+proportion, repeated until none is below. The floor is docs/12's 0.01, raised to the KB's
+probability floor times the row's total where that is higher (``PROB_FLOOR``). So the row's ESS
+stays within the validator's bounds and no probability falls below the floor: the validator
+accepts every learned row. The knobs are checked when ``LearningParams`` is built, so a bad one
+fails loudly instead.
 
 The held-out log loss scores the last ``holdout_share`` of the labelled subjects by time, which
 the update never sees: the mean −ln P(h* | observations) under a KB, from each subject's stored
@@ -33,7 +35,7 @@ import numpy as np
 from delphi.engine import CompiledProfile, build_prior
 from delphi.engine.belief import update as bayes_update
 from delphi.kb.model import UNEXPLAINED, KnowledgeBase, LikelihoodRow
-from delphi.kb.validate import ALPHA_FLOOR, PROB_FLOOR
+from delphi.kb.validate import ALPHA_FLOOR, ESS_MAX, ESS_MIN, PROB_FLOOR
 
 _MARGIN = 1 + 1e-9  # the floor's margin: probs × ESS rounds back to at least the floor
 _TINY = 1e-300  # a log of exactly 0 is -inf: a belief that rules h* out costs this much
@@ -48,6 +50,18 @@ class LearningParams:
     holdout_share: float = 0.2
     # w per label source (docs/12 §2: 1.0 for all, configurable); a source not listed gets 1.0
     weights: Mapping[str, float] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        """A bad knob fails here, not as a candidate the KB validator refuses."""
+        if not 0 < self.decay <= 1:
+            raise ValueError(f"decay must be in (0, 1], not {self.decay}")
+        if not ESS_MIN <= self.max_ess <= ESS_MAX:
+            raise ValueError(f"max_ess must be in [{ESS_MIN}, {ESS_MAX}], not {self.max_ess}")
+        if not 0 <= self.holdout_share < 1:
+            raise ValueError(f"holdout_share must be in [0, 1), not {self.holdout_share}")
+        bad = {k: w for k, w in self.weights.items() if not w > 0}
+        if bad:
+            raise ValueError(f"label-source weights must be above 0: {bad}")
 
     def weight(self, label_source: str) -> float:
         return self.weights.get(label_source, 1.0)
@@ -96,12 +110,17 @@ def split_holdout(
     return ordered[:cut], ordered[cut:]
 
 
+def _total(alpha: np.ndarray, max_ess: float) -> float:
+    return min(max(float(alpha.sum()), ESS_MIN), max_ess)
+
+
 def _capped_and_floored(alpha: np.ndarray, max_ess: float) -> np.ndarray:
-    """``alpha`` with its total capped at ``max_ess`` and every entry at least the floor, the
-    total kept: floored entries are pinned and the others share what is left in proportion."""
-    total = min(float(alpha.sum()), max_ess)
+    """``alpha`` with its total held in the validator's [ESS_MIN, ``max_ess``] and every entry
+    at least the floor, the total kept: floored entries are pinned and the others share what is
+    left in proportion."""
+    total = _total(alpha, max_ess)
     floor = max(ALPHA_FLOOR, PROB_FLOOR * total) * _MARGIN
-    if floor * len(alpha) >= total:  # too little mass to share: a flat row
+    if floor * len(alpha) >= total:  # needs 200+ outcomes at the ESS floor: a flat row
         flat: np.ndarray = np.full(len(alpha), total / len(alpha))
         return flat
     pinned = np.zeros(len(alpha), dtype=bool)
@@ -144,7 +163,7 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
     for (source, h), c in counts.items():
         old = kb.hypotheses[h].likelihoods[source]
         raw = params.decay * np.asarray(old.alpha, dtype=np.float64) + c
-        ess = min(float(raw.sum()), params.max_ess)
+        ess = _total(raw, params.max_ess)
         alpha = _capped_and_floored(raw, params.max_ess)
         probs = alpha / ess
         row = LikelihoodRow(probs=tuple(float(p) for p in probs), ess=ess)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -108,6 +109,62 @@ def test_a_row_with_an_alpha_on_the_floor_stays_valid_at_and_past_the_cap(
     assert row.ess == pytest.approx(min(20.0 + added, 500.0)) and row.ess <= 500.0
     assert min(row.probs) >= PROB_FLOOR and min(row.alpha) >= 0.01
     assert validate_kb(done.kb, CLASSIFIER_NAMES) == []
+
+
+def _with_call_status(kb: KnowledgeBase, row: LikelihoodRow) -> KnowledgeBase:
+    genuine = kb.hypotheses["GENUINE"]
+    return kb.model_copy(
+        update={
+            "hypotheses": {
+                **kb.hypotheses,
+                "GENUINE": genuine.model_copy(
+                    update={"likelihoods": {**genuine.likelihoods, "CALL_STATUS": row}}
+                ),
+            }
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    ("row", "params", "weight"),
+    [
+        # ESS 2, decay 0.98 and one observation of weight 0.01: 1.97 before the clamp
+        (LikelihoodRow(probs=(0.5, 0.495, 0.005), ess=2.0), LearningParams(decay=0.98), 0.01),
+        # an extreme decay: 20 × 0.001 + 1 = 1.02 before the clamp
+        (LikelihoodRow(probs=(0.08, 0.12, 0.8), ess=20.0), LearningParams(decay=0.001), 1.0),
+    ],
+)
+def test_a_row_whose_total_falls_below_the_ess_minimum_stays_valid(
+    kb: KnowledgeBase, row: LikelihoodRow, params: LearningParams, weight: float
+) -> None:
+    kb = _with_call_status(kb, row)
+    params = LearningParams(decay=params.decay, weights={"DISPOSITION": weight})
+    done = update(
+        kb,
+        [subject("GENUINE", ("CALL_STATUS", "NOT_ON_CALL"), label_source="DISPOSITION")],
+        params,
+    )
+    learned = done.kb.hypotheses["GENUINE"].likelihoods["CALL_STATUS"]
+    assert learned.ess == pytest.approx(2.0)
+    assert min(learned.probs) >= PROB_FLOOR and min(learned.alpha) >= 0.01
+    assert validate_kb(done.kb, CLASSIFIER_NAMES) == []
+
+
+@pytest.mark.parametrize(
+    "knobs",
+    [
+        {"decay": 0.0},
+        {"decay": 1.5},
+        {"max_ess": 1.0},
+        {"max_ess": 501.0},
+        {"holdout_share": 1.0},
+        {"holdout_share": -0.1},
+        {"weights": {"DISPOSITION": 0.0}},
+    ],
+)
+def test_a_bad_knob_fails_loudly(knobs: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        LearningParams(**knobs)
 
 
 def test_unexplained_unknown_sources_and_outcomes_teach_nothing(kb: KnowledgeBase) -> None:
