@@ -20,6 +20,7 @@ from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.lifecycle import promote
 from delphi.kb.store import KbStatus, active_version, get_version, insert_version
 from delphi.platform.errors import DelphiError, ProblemCode
+from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
 from delphi.scout.api import shadow_draft, typology_drafts
@@ -330,6 +331,25 @@ def test_a_version_that_was_never_active_is_not_rolled_back(
     assert refused.status_code == 409 and "never ACTIVE" in refused.json()["detail"]
 
 
+def _waiting_on_lifecycle_lock(env: Env, timeout_s: float = 10.0) -> bool:  # noqa: F811
+    """Whether another connection waits on the lifecycle advisory lock, polled until
+    ``timeout_s``."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with env.owner.connect() as conn:
+            waiting = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                    " AND objid = :k AND NOT granted"
+                ),
+                {"k": KB_LIFECYCLE_LOCK_KEY},
+            ).scalar_one()
+        if waiting:
+            return True
+        time.sleep(0.05)
+    return False
+
+
 def test_a_reject_racing_a_shadow_waits_and_then_refuses(
     env: Env,  # noqa: F811
     as_user: Callable[[], TestClient],
@@ -352,9 +372,36 @@ def test_a_reject_racing_a_shadow_waits_and_then_refuses(
             )
         )
         racer.start()
-        time.sleep(0.5)  # the reject is now waiting on the lock
+        # Commit only once the reject is waiting on the lifecycle lock: without the route's
+        # lock it never waits, and this fails (#347 review).
+        assert _waiting_on_lifecycle_lock(env), "the reject did not wait for the lock"
         assert results == []
     racer.join(10)
     [answer] = results
     assert answer.status_code == 409 and "reject the draft" in answer.json()["detail"]
     assert editor.get(f"{KB}/{version_id}").json()["status"] == "SHADOW"
+
+
+def test_a_promotion_racing_a_shadow_waits_and_keeps_the_drafts_rule(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#347 review: a promotion of the version waits for the shadow creating it, then applies
+    the draft's four-eyes rule (the editor is refused), not the creator-only rule."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    user_id = editor.app.dependency_overrides[current_principal]().user_id  # type: ignore[attr-defined]
+    results: list[Any] = []
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        version_id = shadow_draft(s, env.clock, active, candidate, by=user_id).shadow_kb_version_id
+        racer = threading.Thread(
+            target=lambda: results.append(_post(editor, f"{KB}/{version_id}/promote"))
+        )
+        racer.start()
+        assert _waiting_on_lifecycle_lock(env), "the promotion did not wait for the lock"
+    racer.join(10)
+    [answer] = results
+    assert answer.status_code == 409 and answer.json()["code"] == "FOUR_EYES_REQUIRED"

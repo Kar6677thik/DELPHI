@@ -175,6 +175,9 @@ def promote_kb_version(version_id: int, request: Request, principal: Engineer) -
     `INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
+        # Before the draft lookup: a draft entering shadow meanwhile waits, so its version is
+        # always promoted under the draft's four-eyes rule, never the creator-only one.
+        lifecycle_lock(session)
         t = typology_drafts.c
         draft = session.execute(
             select(t.id).where(t.shadow_kb_version_id == version_id)
