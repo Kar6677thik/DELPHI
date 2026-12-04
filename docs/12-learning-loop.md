@@ -138,7 +138,11 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
 
 Doc 09 §5 metrics are computed by the `RUN_LEARNING` job and on page load (cached 60 s).
 Page load is `GET /learning/trace-analytics` (doc 16, #122): `trace_analytics` in the
-Navigator's facade, which owns the trace tables, cached per api process. `RUN_LEARNING` (#120)
-calls the same function.
+Navigator's facade, which owns the trace tables, cached per api process. One refresh runs at a
+time per process, whatever its window: a request that finds no fresh view waits for the refresh in
+progress, holding no database connection, and then reuses its view (or runs the next refresh).
+After `DELPHI_TRACE_ANALYTICS_WAIT_S` (10 s) it gets 429 `RATE_LIMITED` with `Retry-After`, so
+the analytics can't tie up the connections sign-in and cases need. `RUN_LEARNING` (#120) calls
+the same function.
 **Imitation learning from traces is out of scope** for the PoC (doc 01 §4). The traces are
 stored in a form that supports it later (ordered events with the shown ranks).
