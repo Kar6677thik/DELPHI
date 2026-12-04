@@ -141,9 +141,12 @@ Page load is `GET /learning/trace-analytics` (doc 16, #122): `trace_analytics` i
 Navigator's facade, which owns the trace tables, cached per api process. One refresh runs at a
 time per process, whatever its window. A request that finds no fresh view waits for the refresh
 in progress in the event loop, holding neither a worker thread nor a database connection, and then
-reuses its view (or runs the next refresh in a thread). After `DELPHI_TRACE_ANALYTICS_WAIT_S`
-(10 s) it gets 429 `RATE_LIMITED` with `Retry-After`. So the analytics can't tie up the workers or
-the connections that sign-in and cases need. `RUN_LEARNING` (#120) calls
-the same function.
+reuses its view (or runs the next refresh). After `DELPHI_TRACE_ANALYTICS_WAIT_S` (10 s) it gets
+429 `RATE_LIMITED` with `Retry-After`. Refreshes run on one dedicated thread, which releases the
+refresh lock when the refresh ends, even if its client has gone; a refresh cancelled before it
+starts releases the lock too. Each of a refresh's statements is cut off after
+`DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000), and a refresh cut off fails its request. So
+the analytics can't tie up the workers or the connections that sign-in and cases need. `RUN_LEARNING`
+(#120) calls the same function.
 **Imitation learning from traces is out of scope** for the PoC (doc 01 §4). The traces are
 stored in a form that supports it later (ordered events with the shown ranks).

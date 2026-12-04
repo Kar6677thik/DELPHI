@@ -16,7 +16,7 @@ import numpy as np
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, text
 
 from delphi.api.routers import learning
 from delphi.api.security import Principal
@@ -233,6 +233,21 @@ def test_an_empty_window_has_no_rates(env: Env) -> None:  # noqa: F811
     assert (result.stalls.cases, result.stalls.share) == (0, None)
     assert result.time_to_disposition == []
     assert result.uncertainty.records == 0 and result.uncertainty.bits_per_minute is None
+
+
+def test_each_statement_of_a_refresh_is_cut_off_after_the_timeout(env: Env) -> None:  # noqa: F811
+    with env.sessions() as s:
+        trace_analytics(
+            s,
+            since=T0,
+            until=T0 + timedelta(days=1),
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+            statement_timeout_ms=1234,
+        )
+        # SET LOCAL: for the rest of this transaction only.
+        assert s.execute(text("SHOW statement_timeout")).scalar_one() == "1234ms"
 
 
 def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
