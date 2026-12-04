@@ -1,0 +1,253 @@
+"""The KB version lifecycle after creation (docs/07 §1, docs/11 §5–6, #119).
+
+- **Shadow:** a SHADOW version is evaluated beside ACTIVE (docs/11 §5); its evaluations are
+  ``shadow_evaluations`` rows. At most one version is SHADOW (a partial unique index).
+- **Promote:** SHADOW → ACTIVE in one transaction: the previous ACTIVE becomes RETIRED, the
+  version records its approver, and both changes are audited. It needs the version's parent to
+  still be ACTIVE (``KB_STALE_PARENT``), enough shadow evaluations (``SHADOW_INSUFFICIENT``:
+  ``scout.shadow_min_sessions``, ``…_demo`` in DEMO), and an approver the caller allows
+  (``FOUR_EYES_REQUIRED``; the typology draft's editors for a draft, docs/11 §6).
+  CANDIDATE → ACTIVE directly is reserved for learning runs, question-bank approvals and
+  sensing-class updates (docs/07 §1), none of which exists yet, so a CANDIDATE is refused.
+- **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
+  becomes RETIRED.
+- **Reject:** a CANDIDATE or SHADOW version becomes REJECTED.
+
+Every function runs in the caller's transaction and locks the rows it changes first.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection
+from datetime import datetime
+from typing import Any
+from uuid import UUID
+
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    Column,
+    DateTime,
+    Integer,
+    MetaData,
+    Table,
+    Text,
+    func,
+    select,
+    update,
+)
+from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
+from sqlalchemy.orm import Session
+
+from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
+from delphi.platform.audit import ActorType, record
+from delphi.platform.clock import Clock
+from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+
+shadow_evaluations = Table(
+    "shadow_evaluations",
+    MetaData(schema="delphi"),
+    Column("id", BigInteger, primary_key=True),
+    Column("kb_version_id", Integer, nullable=False),
+    Column("subject_type", Text, nullable=False),
+    Column("subject_id", PG_UUID(as_uuid=True), nullable=False),
+    Column("posterior", JSONB, nullable=False),
+    Column("decision", Text, nullable=False),
+    Column("would_select_first", Text),
+    Column("agrees", Boolean, nullable=False),
+    Column("at", DateTime(timezone=True), nullable=False),
+)
+
+
+def count_shadow_evaluations(session: Session, version_id: int) -> int:
+    s = shadow_evaluations.c
+    return int(
+        session.execute(
+            select(func.count())
+            .select_from(shadow_evaluations)
+            .where(s.kb_version_id == version_id)
+        ).scalar_one()
+    )
+
+
+def shadow_minimum(active: StoredVersion, *, demo: bool) -> int:
+    """docs/11 §6: how many shadow evaluations a promotion needs (fewer in DEMO mode)."""
+    scout = active.kb.config.scout
+    return scout.shadow_min_sessions_demo if demo else scout.shadow_min_sessions
+
+
+def _locked(session: Session, version_id: int) -> Any:
+    k = kb_versions.c
+    row = session.execute(
+        select(k.id, k.status, k.parent_id, k.created_by, k.version)
+        .where(k.id == version_id)
+        .with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise NotFoundError(f"No KB version {version_id}.")
+    return row
+
+
+def _active(session: Session) -> Any:
+    k = kb_versions.c
+    row = session.execute(
+        select(k.id, k.version).where(k.status == KbStatus.ACTIVE.value).with_for_update()
+    ).one_or_none()
+    if row is None:
+        raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+    return row
+
+
+def _wrong_state(version_id: int, status: str, wanted: str) -> DelphiError:
+    return DelphiError(
+        f"KB version {version_id} is {status}; this needs {wanted}.",
+        code=ProblemCode.INVALID_STATE_TRANSITION,
+    )
+
+
+def _retire(session: Session, row: Any, now: datetime) -> None:
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == row.id)
+        .values(status=KbStatus.RETIRED.value, retired_at=now, version=row.version + 1)
+    )
+
+
+def promote(
+    session: Session,
+    clock: Clock,
+    version_id: int,
+    *,
+    by: UUID,
+    demo: bool,
+    not_by: Collection[UUID] = (),
+) -> StoredVersion:
+    """SHADOW → ACTIVE (docs/11 §6). ``not_by`` are the users who may not approve it."""
+    target = _locked(session, version_id)
+    status = KbStatus(target.status)
+    if status is KbStatus.CANDIDATE:
+        raise DelphiError(
+            f"KB version {version_id} is a CANDIDATE: shadow it first. Only learning runs, "
+            "question-bank approvals and sensing-class updates may go straight to ACTIVE "
+            "(docs/07 §1).",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if status is not KbStatus.SHADOW:
+        raise _wrong_state(version_id, status.value, "SHADOW")
+    if by in set(not_by):
+        raise DelphiError(
+            "Four-eyes: someone who has not edited this change must approve it.",
+            code=ProblemCode.FOUR_EYES_REQUIRED,
+        )
+    active = _active(session)
+    if target.parent_id != active.id:
+        raise DelphiError(
+            f"KB version {version_id} was built on version {target.parent_id}, but version "
+            f"{active.id} is ACTIVE now; recreate it on the current ACTIVE.",
+            code=ProblemCode.KB_STALE_PARENT,
+        )
+    stored_active = get_version(session, active.id)
+    assert stored_active is not None
+    needed = shadow_minimum(stored_active, demo=demo)
+    have = count_shadow_evaluations(session, version_id)
+    if have < needed:
+        raise DelphiError(
+            f"KB version {version_id} has {have} shadow evaluations; promotion needs {needed}.",
+            code=ProblemCode.SHADOW_INSUFFICIENT,
+        )
+    now = clock.now()
+    _retire(session, active, now)  # first: exactly one ACTIVE (a partial unique index)
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == version_id)
+        .values(
+            status=KbStatus.ACTIVE.value,
+            approved_by=by,
+            activated_at=now,
+            version=target.version + 1,
+        )
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="kb.version.promoted",
+        entity_type="kb_version",
+        entity_id=str(version_id),
+        payload={"retired": active.id, "shadow_evaluations": have, "required": needed},
+    )
+    promoted = get_version(session, version_id)
+    assert promoted is not None
+    return promoted
+
+
+def rollback(
+    session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str
+) -> StoredVersion:
+    """RETIRED → ACTIVE again (docs/07 §1), with a reason; the current ACTIVE is retired."""
+    if not reason.strip():
+        raise DelphiError("A rollback needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    target = _locked(session, version_id)
+    if KbStatus(target.status) is not KbStatus.RETIRED:
+        raise _wrong_state(version_id, target.status, "RETIRED")
+    active = _active(session)
+    now = clock.now()
+    _retire(session, active, now)
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == version_id)
+        .values(
+            status=KbStatus.ACTIVE.value,
+            activated_at=now,
+            retired_at=None,
+            rollback_reason=reason,
+            version=target.version + 1,
+        )
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="kb.version.rolled_back",
+        entity_type="kb_version",
+        entity_id=str(version_id),
+        payload={"retired": active.id, "reason": reason},
+    )
+    restored = get_version(session, version_id)
+    assert restored is not None
+    return restored
+
+
+def reject(
+    session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str | None = None
+) -> None:
+    """CANDIDATE or SHADOW → REJECTED (docs/07 §1)."""
+    target = _locked(session, version_id)
+    if KbStatus(target.status) not in (KbStatus.CANDIDATE, KbStatus.SHADOW):
+        raise _wrong_state(version_id, target.status, "CANDIDATE or SHADOW")
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == version_id)
+        .values(status=KbStatus.REJECTED.value, version=target.version + 1)
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="kb.version.rejected",
+        entity_type="kb_version",
+        entity_id=str(version_id),
+        payload={"reason": reason},
+    )
+
+
+def shadow_version(session: Session) -> int | None:
+    """The SHADOW version's id, if there is one (at most one, docs/07 §1)."""
+    k = kb_versions.c
+    return session.execute(
+        select(k.id).where(k.status == KbStatus.SHADOW.value)
+    ).scalar_one_or_none()

@@ -263,6 +263,16 @@ draft.
   queue.
 - Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason.
 
+**Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
+(`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
+`delphi.scout.drafts` the draft's (`shadow_draft`, `promote_draft`, `reject_draft`), each in one
+transaction with its audit entries. Entering shadow needs a backtest of the draft's current
+revision and no other version in shadow. Promotion checks, in order: the draft is IN_SHADOW, the
+approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`),
+and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
+`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too. Recording the
+evaluations on live sessions and case updates is part B, and the page buttons part C.
+
 ## 7. Demo story S-4 ("the reveal")
 
 The demo dataset's live window contains ~15 `UPI_COLLECT_REFUND` scam payments (doc 14 §6).

@@ -1,7 +1,9 @@
-"""KB versions, read-only (docs/16 §2 "Scout, typologies, KB", FR-KB-04, #15).
+"""KB versions (docs/16 §2 "Scout, typologies, KB", FR-KB-04, #15, #119).
 
-List, get, diff and export. Creating, shadowing, promoting, rejecting and rolling back versions
-arrive with the KB pages (#119).
+List, get, diff and export; promote a SHADOW version, roll a RETIRED one back, reject a
+CANDIDATE or SHADOW one (docs/07 §1, docs/11 §6). A typology draft's version is promoted as
+its draft is (four-eyes against the draft's editors). Creating and rebasing versions arrive with
+their producers (learning runs, #120).
 """
 
 from __future__ import annotations
@@ -12,13 +14,15 @@ from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 
 from delphi.api.parsing import CURSOR_ERRORS, DIGITS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.diff import DiffOp, diff_content
 from delphi.kb.export import export_zip
+from delphi.kb.lifecycle import promote, reject, rollback
 from delphi.kb.store import (
     KbStatus,
     StoredVersion,
@@ -28,7 +32,9 @@ from delphi.kb.store import (
     list_versions,
 )
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.settings import Environment
 from delphi.platform.wiring import Platform
+from delphi.scout.api import promote_draft, typology_drafts
 
 router = APIRouter(prefix=API_PREFIX, tags=["kb"])
 
@@ -36,6 +42,7 @@ DEFAULT_LIMIT = 50
 MAX_LIMIT = 200  # docs/16 §1
 
 Viewer = Annotated[Principal, Depends(require(Permission.VIEW))]
+Engineer = Annotated[Principal, Depends(require(Permission.FDE))]
 
 
 def _platform(request: Request) -> Platform:
@@ -132,9 +139,7 @@ def read_kb_versions(
     )
 
 
-@router.get("/kb/versions/{version_id}")
-def read_kb_version(version_id: int, request: Request, _principal: Viewer) -> KbVersionView:
-    v = _get(request, version_id)
+def _view(v: StoredVersion) -> KbVersionView:
     return KbVersionView(
         **KbVersionSummaryView.of(v).model_dump(),
         approved_by=v.approved_by,
@@ -142,6 +147,97 @@ def read_kb_version(version_id: int, request: Request, _principal: Viewer) -> Kb
         rollback_reason=v.rollback_reason,
         content=content_of(v.kb),
     )
+
+
+@router.get("/kb/versions/{version_id}")
+def read_kb_version(version_id: int, request: Request, _principal: Viewer) -> KbVersionView:
+    return _view(_get(request, version_id))
+
+
+class ReasonRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+class OptionalReasonRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=2000)
+
+
+def _is_demo(platform: Platform) -> bool:
+    return platform.settings.env is Environment.DEMO
+
+
+@router.post("/kb/versions/{version_id}/promote")
+def promote_kb_version(version_id: int, request: Request, principal: Engineer) -> KbVersionView:
+    """SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409
+    `KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below
+    `scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver
+    edited the typology draft it came from (or, for any other version, created it), and
+    `INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first)."""
+    platform = _platform(request)
+    with platform.sessions.begin() as session:
+        t = typology_drafts.c
+        draft = session.execute(
+            select(t.id).where(t.shadow_kb_version_id == version_id)
+        ).scalar_one_or_none()
+        if draft is not None:
+            promote_draft(
+                session,
+                platform.clock,
+                draft,
+                by=principal.user_id,
+                demo=_is_demo(platform),
+            )
+        else:
+            version = get_version(session, version_id)
+            if version is None:
+                raise NotFoundError("No KB version with this id.")
+            promote(
+                session,
+                platform.clock,
+                version_id,
+                by=principal.user_id,
+                demo=_is_demo(platform),
+                not_by=[version.created_by] if version.created_by is not None else [],
+            )
+        promoted = get_version(session, version_id)
+        assert promoted is not None
+        return _view(promoted)
+
+
+@router.post("/kb/versions/{version_id}/rollback")
+def rollback_kb_version(
+    version_id: int, body: ReasonRequest, request: Request, principal: Engineer
+) -> KbVersionView:
+    """RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired."""
+    platform = _platform(request)
+    with platform.sessions.begin() as session:
+        restored = rollback(
+            session, platform.clock, version_id, by=principal.user_id, reason=body.reason
+        )
+        return _view(restored)
+
+
+@router.post("/kb/versions/{version_id}/reject")
+def reject_kb_version(
+    version_id: int, body: OptionalReasonRequest, request: Request, principal: Engineer
+) -> KbVersionView:
+    """CANDIDATE or SHADOW → REJECTED (docs/07 §1). A typology draft's SHADOW version is
+    rejected with its draft (`POST /typology-drafts/{id}/reject`)."""
+    platform = _platform(request)
+    with platform.sessions.begin() as session:
+        t = typology_drafts.c
+        if (
+            session.execute(select(t.id).where(t.shadow_kb_version_id == version_id)).first()
+            is not None
+        ):
+            raise DelphiError(
+                "This version belongs to a typology draft in shadow: reject the draft.",
+                code=ProblemCode.INVALID_STATE_TRANSITION,
+            )
+        reject(session, platform.clock, version_id, by=principal.user_id, reason=body.reason)
+        rejected = get_version(session, version_id)
+        assert rejected is not None
+        return _view(rejected)
 
 
 @router.get("/kb/versions/{version_id}/diff")
