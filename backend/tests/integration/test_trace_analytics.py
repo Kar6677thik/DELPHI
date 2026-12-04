@@ -4,6 +4,7 @@ with its 60 s cache."""
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
@@ -270,20 +271,25 @@ def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
 
 
 class _WatchedLock:
-    """A lock that counts the requests that came to wait on it, so the test can let go once
-    they all wait."""
+    """A lock that notes the threads that tried to take it (each request's event loop), so the
+    test can let go once every request waits."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
         self._seen = threading.Condition()
-        self.waiting = 0
+        self.tried: set[int] = set()
+        self.from_a_worker = False
 
     def hold(self) -> None:
         self._lock.acquire()
 
     def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:  # a worker thread: waiting here would hold one
+            self.from_a_worker = True
         with self._seen:
-            self.waiting += 1
+            self.tried.add(threading.get_ident())
             self._seen.notify_all()
         return self._lock.acquire(blocking, timeout)
 
@@ -292,7 +298,7 @@ class _WatchedLock:
 
     def wait_for_waiters(self, n: int) -> bool:
         with self._seen:
-            return self._seen.wait_for(lambda: self.waiting >= n, timeout=10)
+            return self._seen.wait_for(lambda: len(self.tried) >= n, timeout=10)
 
 
 def test_one_refresh_at_a_time_and_a_bounded_wait(
@@ -330,9 +336,10 @@ def test_one_refresh_at_a_time_and_a_bounded_wait(
     assert busy.headers["Retry-After"] == "1"
     assert computed == []
 
-    # Two requests wait for it; when it ends, one computes and the other takes its view.
+    # Two requests wait for it, outside the worker threads; when it ends, one computes and the
+    # other takes its view.
     wait_at_most(10.0)
-    lock.waiting = 0
+    lock.tried.clear()
     with ThreadPoolExecutor(max_workers=2) as pool:
         waiting = [pool.submit(client.get, url) for _ in range(2)]
         assert lock.wait_for_waiters(2)
@@ -341,3 +348,4 @@ def test_one_refresh_at_a_time_and_a_bounded_wait(
     assert [r.status_code for r in responses] == [200, 200]
     assert responses[0].json() == responses[1].json()
     assert computed == [1]
+    assert not lock.from_a_worker  # every request waited in its event loop
