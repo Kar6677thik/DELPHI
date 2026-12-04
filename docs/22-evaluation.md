@@ -43,22 +43,37 @@ sampled every 0.2 s during the replay.
 | `test`, 1 | 1 s | 2 s | 1 s | 0.25 GiB (0.24) |
 | `test`, 4 | 1 s | 2 s | < 1 s | 1.04 GiB (0.36) |
 | `eval`, 1 | 537 s | 652 s | 1,739 s | 6.13 GiB (6.12) |
-| `eval`, 4 | | | not run | estimated about 9 GiB PSS |
+| `eval`, 4 | | | not run here | see below |
+
+**Measured (#302, a Kaggle CPU notebook: 4 cores, 31 GiB).** PSS summed over the parent and its
+workers, sampled every second; `eval` on 4 workers. Kaggle's cores are slower than the server's
+(generation 914 s here against 537 s above, about 1.6×).
+
+| Code | Generate | Train sensing, score the stream | Replay | Total | Peak PSS (stage) |
+|---|---|---|---|---|---|
+| `main` before #302 | 841 s | 958 s | 1,350 s | 57 min | 25.29 GiB (replay) |
+| + `gc.freeze` before the fork | 899 s | 1,051 s | 1,562 s | 64 min | 19.57 GiB (replay) |
+| + one shared `ReplayBase` | 914 s | 1,023 s | 1,479 s | 63 min | 18.80 GiB (replay) |
+
+Training peaks at 9.24 GiB and generation at 4.64 GiB in every row. The replay's workers still
+grow while they run (about 12 GiB at the start to 18.6 at the end): each touches the per-payment
+objects it reads (the stream items, the sensing inputs) and keeps its own outcomes, and touching
+an inherited object copies its page.
 
 - **Training peaks higher than the replay.** An earlier `eval` run peaked at 9.17 GiB during
   training (the in-memory bank frames, built from the dataset's records); the parent is back to
   6.13 GiB when the replay starts.
-- **4 workers on `eval`** were not run here: an earlier attempt was killed (exit 137). On `test`,
-  4 forked workers cost 1.5× the PSS of one (CPython's reference counts copy the pages a worker
-  reads), so `eval` would need about 9 GiB in the replay. Five policies on 4 workers take two
-  rounds, about 2/5 of the 1-worker replay (12 minutes), if the policies cost about the same.
-- **The budget is not met yet:** `eval` takes about 49 minutes on 1 worker (about 32 estimated on
-  4) against ≤ 30, and peaks at 9.17 GiB against 4.5 GiB. Building the frames column-wise and
-  freeing them before the replay, and having the workers touch less of the history, is the
-  follow-up.
+- **4 workers on `eval`** need about 19 GiB (the #302 table), not the 9 GiB once estimated from
+  `test`: a forked worker copies most of what it reads. Before the replay forks, the parent
+  freezes its objects (`gc.freeze`) and builds one `ReplayBase` (stream, truth, events and the
+  bank's history) that every policy's bank forks from, so the workers no longer walk the history.
+- **The runtime target is not met yet:** `eval` takes 63 minutes on Kaggle's 4 cores, about 40
+  minutes on the server's if the 1.6× holds, against ≤ 30. Generation (914 s) and training
+  (1,023 s) run on one core before the replay starts. The 4.5 GiB budget in step 1 is the
+  generation's, which peaks at 4.64 GiB PSS in these runs.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
   (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
-  own Job sized for it (about 10 GiB for `eval` today). `DELPHI_EVAL_WORKERS` (default 4) sets the
+  own Job sized for it (about 20 GiB for `eval` on 4 workers, #302). `DELPHI_EVAL_WORKERS` (default 4) sets the
   worker count; 1 trades time for memory.
 
 Before batching, scoring the stream row by row took about 106 minutes.
