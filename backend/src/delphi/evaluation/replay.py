@@ -161,7 +161,10 @@ class BankState:
         # are: building new ones would walk, and so copy, every pair and payment again.
         paid_before = self.paid_before | self.paid if self.paid else self.paid_before
         paid_into_before = (
-            {**self.paid_into_before, **{k: tuple(v) for k, v in self.paid_into.items()}}
+            {
+                **self.paid_into_before,
+                **{k: (*self.paid_into_before.get(k, ()), *v) for k, v in self.paid_into.items()},
+            }
             if self.paid_into
             else self.paid_into_before
         )
