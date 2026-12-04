@@ -31,7 +31,9 @@ decay = 1.0 by default (no forgetting); 0.98 available for drift experiments
 ```
 
 Then rescale: if Σ α_new[a][h*] > max_ess (500), multiply the row by 500 / Σ. The floor
-α ≥ 0.01 always applies.
+α ≥ 0.01 always applies, raised to `PROB_FLOOR` (1e-4, doc 07) × the row's total where that is
+higher: at an ESS of 500, α = 0.01 would be a probability of 2e-5, which the KB validator refuses
+(`delphi.learning.dirichlet`, #120).
 
 **Output:** a new KB version with status `CANDIDATE`, `change_summary` = "Learning run {id}:
 {n} labelled subjects, {m} observations", and an attached **diff report**:
