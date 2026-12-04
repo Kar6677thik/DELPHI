@@ -69,7 +69,7 @@ scout:
   lookback_days: 30
   auto_trigger_new_items: 10
   shadow_min_sessions: 200
-  shadow_min_sessions_demo: 10
+  shadow_min_sessions_demo: 10           # used when DELPHI_ENV=demo
 time:
   demo_time_scale: 0.0333333333
 elicitation:

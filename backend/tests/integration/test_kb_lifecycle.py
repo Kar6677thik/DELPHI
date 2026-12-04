@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import replace
 from typing import Any
 from uuid import UUID
 
@@ -18,6 +19,7 @@ from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.lifecycle import promote
 from delphi.kb.store import KbStatus, active_version, get_version, insert_version
 from delphi.platform.errors import DelphiError, ProblemCode
+from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
 from delphi.scout.api import typology_drafts
 
@@ -204,6 +206,111 @@ def test_a_candidate_is_not_promoted_directly_and_a_viewer_cannot_promote(
     )
     direct = _post(client, f"{KB}/{cand}/promote")
     assert direct.status_code == 409 and direct.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def _promotable_shadow(env: Env, created_by: UUID | None = None) -> int:  # noqa: F811
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        version_id = insert_version(
+            s,
+            env.clock,
+            active.kb,
+            status=KbStatus.SHADOW,
+            change_summary="manual",
+            parent_id=active.id,
+            created_by=created_by,
+        )
+    _evaluations(env, version_id, MINIMUM)
+    return version_id
+
+
+def test_the_kb_route_applies_the_drafts_four_eyes_rule(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#347 review: promoting a draft's version through /kb/versions still refuses its editor."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    own = _post(editor, f"{KB}/{version_id}/promote")
+    assert own.status_code == 409 and own.json()["code"] == "FOUR_EYES_REQUIRED"
+    other = _post(as_user(), f"{KB}/{version_id}/promote")
+    assert other.status_code == 200 and other.json()["status"] == "ACTIVE"
+    assert editor.get(f"{DRAFTS}/{candidate}").json()["status"] == "PROMOTED"
+
+
+def test_a_version_from_no_draft_is_not_promoted_by_its_creator(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+) -> None:
+    creator = as_user()
+    me = creator.app.dependency_overrides[current_principal]().user_id  # type: ignore[attr-defined]
+    version_id = _promotable_shadow(env, created_by=me)
+    own = _post(creator, f"{KB}/{version_id}/promote")
+    assert own.status_code == 409 and own.json()["code"] == "FOUR_EYES_REQUIRED"
+    assert _post(as_user(), f"{KB}/{version_id}/promote").status_code == 200
+
+
+def test_a_draft_built_on_a_retired_active_is_stale(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#347 review: the stale-parent rule through the drafts route."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    with env.sessions.begin() as s:  # another version became ACTIVE meanwhile
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE id = :a"),
+            {"a": env.kb_version_id},
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    stale = _post(as_user(), f"{DRAFTS}/{candidate}/promote")
+    assert stale.status_code == 409 and stale.json()["code"] == "KB_STALE_PARENT"
+
+
+def test_demo_needs_the_demo_minimum(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+) -> None:
+    """#347 review: under DELPHI_ENV=demo the minimum is scout.shadow_min_sessions_demo (10)."""
+    client = as_user()
+    platform = client.app.state.platform  # type: ignore[attr-defined]
+    client.app.state.platform = replace(  # type: ignore[attr-defined]
+        platform, settings=platform.settings.model_copy(update={"env": Environment.DEMO})
+    )
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        version_id = insert_version(
+            s, env.clock, active.kb, status=KbStatus.SHADOW, change_summary="x", parent_id=active.id
+        )
+    _evaluations(env, version_id, 9)
+    short = _post(client, f"{KB}/{version_id}/promote")
+    assert short.status_code == 409 and short.json()["code"] == "SHADOW_INSUFFICIENT"
+    _evaluations(env, version_id, 1)
+    assert _post(client, f"{KB}/{version_id}/promote").status_code == 200
+
+
+def test_only_a_retired_version_is_rolled_back(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+) -> None:
+    refused = _post(as_user(), f"{KB}/{env.kb_version_id}/rollback", {"reason": "why"})
+    assert refused.status_code == 409 and refused.json()["code"] == "INVALID_STATE_TRANSITION"
 
 
 def test_the_shadow_report_compares_the_shadow_with_active(
