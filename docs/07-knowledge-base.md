@@ -318,7 +318,7 @@ scout:
   lookback_days: 30
   auto_trigger_new_items: 10
   shadow_min_sessions: 200
-  shadow_min_sessions_demo: 10            # used when DELPHI_TIME_MODE=DEMO
+  shadow_min_sessions_demo: 10            # used when DELPHI_ENV=demo
   # cluster_selection_epsilon: 1.0       # docs/11 §2; a model default (#117), so KB v1 omits it and
                                           # keeps its hash; a later version may set it
   # f3_window_h: 24                      # docs/11 §2: the customer events read for an item's F3
@@ -336,7 +336,8 @@ multiplied by `demo_time_scale` when the single switch `DELPHI_TIME_MODE=DEMO` i
 `REAL`, the factor is 1). Under the evaluation's `VirtualClock`, the factor is also 1, and
 simulated customers answer after their sampled latency in virtual time, so nothing waits. Human
 interaction timeouts (`active_probe_response_timeout_s`, `session_max_duration_s`) are never
-scaled. `DELPHI_ENV` is only a label for logs.
+scaled. `DELPHI_ENV` labels the logs and selects the shadow minimum (`demo`:
+`scout.shadow_min_sessions_demo`, doc 11 §6); `DELPHI_TIME_MODE` is the separate time switch.
 
 Derived probe costs in KB v1 (₹): passive 0.05; OTP 32.50; BIOMETRIC 24.00; PURPOSE 26.00;
 each SPELL_BREAKER 157.50; COOLING_OFF 450.00; COLLECT_INTENT_CHECK 25.00.
