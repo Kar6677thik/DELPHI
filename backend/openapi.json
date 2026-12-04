@@ -3214,6 +3214,100 @@
         }
       }
     },
+    "/api/v1/learning/runs": {
+      "post": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Start Learning Run",
+        "description": "Queue `RUN_LEARNING` (202 with the job): a CANDIDATE KB version and its diff report from\nthe labelled sessions and cases not yet learned from (docs/12 §2). 409\n`JOB_ALREADY_RUNNING` while one is queued or running.",
+        "operationId": "start_learning_run_api_v1_learning_runs_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/learning/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Learning Run",
+        "description": "A run with its diff report: rows changed (old and new mean, KL, observations), the\nheld-out log loss under the parent and the candidate, and the selection-bias note.",
+        "operationId": "read_learning_run_api_v1_learning_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningRunView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -6649,6 +6743,62 @@
           "content"
         ],
         "title": "KbVersionView"
+      },
+      "LearningRunView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "parent_kb_version_id": {
+            "type": "integer",
+            "title": "Parent Kb Version Id"
+          },
+          "candidate_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Kb Version Id"
+          },
+          "report": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Report"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "parent_kb_version_id",
+          "candidate_kb_version_id",
+          "report",
+          "created_at"
+        ],
+        "title": "LearningRunView"
       },
       "LienView": {
         "properties": {

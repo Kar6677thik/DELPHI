@@ -6,7 +6,7 @@ first, keyset-paged on ``(started_at, id)``. Nothing here changes a session.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -251,7 +251,11 @@ class DecidedSession:
 
 
 def decided_sessions_with_prior(
-    conn: Connection | Session, *, since: datetime, limit: int
+    conn: Connection | Session,
+    *,
+    since: datetime,
+    limit: int,
+    kb_version_ids: Collection[int] | None = None,
 ) -> list[DecidedSession]:
     """The newest ``limit`` sessions decided since ``since`` that stored ``p_model`` and the
     anomaly percentile. Two branches, the unexplained ones and the rest, so each is served by
@@ -270,6 +274,8 @@ def decided_sessions_with_prior(
                 g.decided_at >= since,
                 g.p_model.is_not(None),
                 g.anomaly_percentile.is_not(None),
+                # A learning run reads only the sessions of ACTIVE's lineage (docs/12 §2).
+                true() if kb_version_ids is None else g.kb_version_id.in_(list(kb_version_ids)),
             )
             .order_by(g.decided_at.desc(), g.id.desc())
             .limit(limit)

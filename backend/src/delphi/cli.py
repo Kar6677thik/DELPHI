@@ -48,6 +48,8 @@ from delphi.kb.issues import KbValidationError
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version, ensure_kb_v1
+from delphi.learning.dirichlet import LearningParams
+from delphi.learning.jobs import register_learning_jobs
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
@@ -343,6 +345,17 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         git_sha=settings.version,
+    )
+    register_learning_jobs(
+        registry,
+        sessions=platform.sessions,
+        clock=platform.clock,
+        params=LearningParams(
+            decay=settings.learning_decay,
+            max_ess=settings.learning_max_ess,
+            holdout_share=settings.learning_holdout_share,
+        ),
+        max_subjects=settings.learning_max_subjects,
     )
     llm = LlmService(
         platform.sessions,

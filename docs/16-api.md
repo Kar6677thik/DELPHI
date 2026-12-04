@@ -159,8 +159,8 @@ is not built yet.
 
 | Method & path | Perm | Notes |
 |---|---|---|
-| POST `/learning/runs` | `fde` | → job → CANDIDATE KB + diff report |
-| GET `/learning/runs/{id}` | `view` | |
+| POST `/learning/runs` | `fde` | `Idempotency-Key` → 202 with the `RUN_LEARNING` job → CANDIDATE KB + diff report (none when there is nothing new to learn). 409 `JOB_ALREADY_RUNNING` while one is queued or running |
+| GET `/learning/runs/{id}` | `view` | `{id, job_id, parent_kb_version_id, candidate_kb_version_id, report, created_at}`; the report has the subjects and observations, the held-out log loss under parent and candidate, every changed row (old and new mean, KL in bits, observations added) with the top 20, the parameters and the selection-bias note |
 | GET `/learning/ope` | `view` | OPE table (doc 12 §3) |
 | GET `/learning/probe-yield` | `view` | daily yields and alerts |
 | GET `/learning/trace-analytics` | `view` | |

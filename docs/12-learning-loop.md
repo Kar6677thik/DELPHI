@@ -48,6 +48,18 @@ higher: at an ESS of 500, α = 0.01 would be a probability of 2e-5, which the KB
 runs; shadow is optional. Guard: promotion is blocked if the held-out log loss is worse than the
 parent's by more than 0.02 nats, unless the promoter adds an override reason.
 
+**Implementation (#120).** `delphi.learning.dirichlet` holds the update and the log loss;
+`delphi.learning.run` the job (`RUN_LEARNING`, `POST /learning/runs`). It reads the decided
+sessions and the cases of ACTIVE's lineage that stored their prior (up to
+`DELPHI_LEARNING_MAX_SUBJECTS`), each with its label by docs/05 §8's precedence (a session's and
+a payment case's subject is the payment, an account review's the account). Observations already
+in `learning_contributions` are skipped, so a rerun counts nothing twice; the held-out subjects
+are not recorded, so a later run can learn from them. A payment case's evidence counts under
+the case and its session's probes under the session; a payment case is not scored in the
+hold-out (its belief opens from its session's posterior under another profile). A run with
+nothing new stores its report and no version. `learning_runs` and `learning_contributions` are
+migration 0025 (#120); the promotion guard is still to come.
+
 **Selection-bias note (shown in the diff report):** likelihoods are conditional on h, so the
 probe-selection policy does not bias them. *Which* subjects get labels does depend on the
 decisions taken. Label coverage on held decisions (§4) is what keeps that bias small.
