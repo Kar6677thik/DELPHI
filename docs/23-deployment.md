@@ -292,6 +292,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_METRICS_PORT` | `9000` | api, worker | — |
 | `DELPHI_DB_POOL_SIZE` | `5` | api, worker | 2 to 50, plus as many again in overflow. At least 2 because a `RUN_BACKTEST` holds two connections while it replays (the transaction with lock 57 and its read snapshot, doc 11 §4), and the lease heartbeat needs one more |
 | `DELPHI_DB_CONNECT_TIMEOUT_S` | `5` | api, worker | — |
+| `DELPHI_DB_PING_IDLE_S` | `5` | api, worker | A pooled connection idle this long is checked before use; `0` checks every checkout. One used more recently isn't: if the database restarted in between, the statement that finds out fails, and the pool then replaces all its connections (#285) |
 | `DELPHI_READY_DB_TIMEOUT_MS` | `500` | api | doc 20 §3 |
 | `DELPHI_JOB_LEASE_S` / `DELPHI_JOB_RETRY_BACKOFF_S` / `DELPHI_JOB_MAX_ATTEMPTS` | `60` / `30` / `3` | worker | doc 04 §5.4 |
 | `DELPHI_WORKER_DEFAULT_CONCURRENCY` / `DELPHI_WORKER_FAST_CONCURRENCY` | `2` / `1` | worker | doc 04 §5.4 |
