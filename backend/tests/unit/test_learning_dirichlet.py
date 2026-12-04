@@ -8,7 +8,7 @@ from uuid import uuid4
 import pytest
 
 from delphi.engine import compile_profile
-from delphi.kb.model import KnowledgeBase
+from delphi.kb.model import KnowledgeBase, LikelihoodRow
 from delphi.kb.validate import PROB_FLOOR, validate_kb
 from delphi.learning.dirichlet import (
     LabelledSubject,
@@ -81,6 +81,33 @@ def test_a_row_past_the_ess_cap_is_rescaled_and_floored(kb: KnowledgeBase) -> No
     assert min(row.probs) >= PROB_FLOOR and min(row.alpha) >= 0.01
     assert sum(row.probs) == pytest.approx(1.0)
     assert validate_kb(done.kb, CLASSIFIER_NAMES) == []  # the candidate is a valid KB
+
+
+@pytest.mark.parametrize("added", [479, 480, 481, 600, 5_000])
+def test_a_row_with_an_alpha_on_the_floor_stays_valid_at_and_past_the_cap(
+    kb: KnowledgeBase, added: int
+) -> None:
+    """α = (10, 9.99, 0.01) plus ``added`` observations of the second outcome: 20 + 480 is
+    exactly the cap. Flooring after rescaling once pushed such a row's ESS past 500."""
+    genuine = kb.hypotheses["GENUINE"]
+    on_floor = LikelihoodRow(probs=(10 / 20, 9.99 / 20, 0.01 / 20), ess=20.0)
+    kb = kb.model_copy(
+        update={
+            "hypotheses": {
+                **kb.hypotheses,
+                "GENUINE": genuine.model_copy(
+                    update={"likelihoods": {**genuine.likelihoods, "CALL_STATUS": on_floor}}
+                ),
+            }
+        }
+    )
+    outcome = kb.sources["CALL_STATUS"].outcomes[1]
+    many = [subject("GENUINE", ("CALL_STATUS", outcome)) for _ in range(added)]
+    done = update(kb, many, LearningParams(max_ess=500.0))
+    row = done.kb.hypotheses["GENUINE"].likelihoods["CALL_STATUS"]
+    assert row.ess == pytest.approx(min(20.0 + added, 500.0)) and row.ess <= 500.0
+    assert min(row.probs) >= PROB_FLOOR and min(row.alpha) >= 0.01
+    assert validate_kb(done.kb, CLASSIFIER_NAMES) == []
 
 
 def test_unexplained_unknown_sources_and_outcomes_teach_nothing(kb: KnowledgeBase) -> None:
