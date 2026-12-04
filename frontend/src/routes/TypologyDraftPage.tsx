@@ -3,7 +3,14 @@ import { Link, useParams } from 'react-router';
 
 import { ApiError } from '../api/client';
 import { useKbContent, useKbVersions } from '../api/kb';
-import { useBacktest, useDraft, useFollowJob, useSaveDraft } from '../api/scout';
+import {
+  type DraftAction,
+  useBacktest,
+  useDraft,
+  useDraftAction,
+  useFollowJob,
+  useSaveDraft,
+} from '../api/scout';
 import type { DraftIssue, DraftPatch, DraftView, LikelihoodRow } from '../api/types';
 import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
@@ -435,6 +442,7 @@ function Editor({ draft }: { draft: DraftView }) {
       {/* Keyed on the revision: a save starts the section afresh, so an earlier revision's
           backtest status never shows beside this revision's button (#309 review). */}
       <Backtest key={draft.revision} draft={draft} lookbackDays={kb.lookbackDays} />
+      <Lifecycle draft={draft} />
     </>
   );
 }
@@ -719,4 +727,106 @@ export function backtestMessage(
   return status === 'RUNNING'
     ? 'This revision is being backtested already. The report appears here when it ends.'
     : 'A backtest of this revision is queued already. The report appears here when it ends.';
+}
+
+/** Where the draft stands on the way to ACTIVE (docs/11 §5–6), in words. */
+export function lifecycleNote(draft: DraftView): string {
+  const version = draft.shadow_kb_version_id;
+  switch (draft.status) {
+    case 'IN_SHADOW':
+      return `In shadow as KB version ${String(version)}: every new session is also evaluated under it, without changing any decision. Promotion needs enough shadow evaluations and an approver who has never edited this draft.`;
+    case 'PROMOTED':
+      return `Promoted: KB version ${String(version)} is the one in use.`;
+    case 'REJECTED':
+      return `Rejected: ${draft.rejected_reason ?? 'no reason recorded'}.`;
+    case 'SUPERSEDED':
+      return 'A later Scout run replaced this candidate.';
+    default:
+      return draft.status === 'BACKTESTED' && draft.backtested_revision === draft.revision
+        ? 'Backtested. In shadow, it is evaluated beside the knowledge base in use on live sessions, without changing any decision.'
+        : 'A draft enters shadow once its current revision is backtested.';
+  }
+}
+
+const REJECTABLE = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW']);
+const ACTION_FAILED: Record<DraftAction, string> = {
+  shadow: 'Could not put the draft in shadow',
+  promote: 'Could not promote the draft',
+  reject: 'Could not reject the draft',
+};
+
+function Lifecycle({ draft }: { draft: DraftView }) {
+  const act = useDraftAction(draft.id);
+  const [reason, setReason] = useState('');
+  const canShadow = draft.status === 'BACKTESTED' && draft.backtested_revision === draft.revision;
+  const failed = act.variables?.action;
+  return (
+    <section aria-labelledby="lifecycle-title" className="mt-8 rounded-md bg-surface p-6">
+      <h2 id="lifecycle-title" className="text-[20px] text-muted">
+        Shadow and promotion
+      </h2>
+      <p className="mt-1 max-w-[80ch] text-[13px] text-soft">
+        {lifecycleNote(draft)}
+        {draft.shadow_kb_version_id !== null && (
+          <>
+            {' '}
+            <Link
+              to={`/kb?v=${String(draft.shadow_kb_version_id)}`}
+              className="text-accent underline-offset-2 hover:underline"
+            >
+              See KB version {draft.shadow_kb_version_id}
+            </Link>
+          </>
+        )}
+      </p>
+      <RoleGate permission="fde">
+        {(canShadow || draft.status === 'IN_SHADOW') && (
+          <div className="mt-4">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={act.isPending}
+              onClick={() => {
+                act.mutate({ action: canShadow ? 'shadow' : 'promote' });
+              }}
+            >
+              {canShadow
+                ? `Put revision ${String(draft.revision)} in shadow`
+                : 'Promote to the KB in use'}
+            </button>
+          </div>
+        )}
+        {REJECTABLE.has(draft.status) && (
+          <div className="mt-4 flex flex-wrap items-end gap-3">
+            <label className="text-[12px] text-muted">
+              Reason for rejecting
+              <input
+                value={reason}
+                maxLength={2000}
+                onChange={(e) => {
+                  setReason(e.target.value);
+                }}
+                className="mt-1 block w-[36ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
+              />
+            </label>
+            <button
+              type="button"
+              className={SECONDARY}
+              disabled={act.isPending || reason.trim() === ''}
+              onClick={() => {
+                act.mutate({ action: 'reject', reason: reason.trim() });
+              }}
+            >
+              Reject the draft
+            </button>
+          </div>
+        )}
+      </RoleGate>
+      {act.isError && failed !== undefined && (
+        <div className="mt-3 max-w-xl">
+          <ProblemAlert error={act.error} title={ACTION_FAILED[failed]} />
+        </div>
+      )}
+    </section>
+  );
 }

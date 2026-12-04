@@ -11,10 +11,12 @@ import {
   useKbContent,
   useKbDiff,
   useKbVersions,
+  useRollback,
 } from '../api/kb';
 import type { KbStatus, KbVersionPage, KbVersionView } from '../api/types';
 import { forDark } from '../components/HypothesisBar';
 import { ProblemAlert } from '../components/ProblemAlert';
+import { RoleGate } from '../components/RoleGate';
 import { humanise, keyText } from '../lib/format';
 
 /**
@@ -132,6 +134,11 @@ export function KbPage() {
         <div className="min-w-0 space-y-6">
           {kb.data ? (
             <>
+              {kb.data.version.status === 'RETIRED' && (
+                <RoleGate permission="fde">
+                  <Rollback key={kb.data.version.id} versionId={kb.data.version.id} />
+                </RoleGate>
+              )}
               <Explanations version={kb.data.version} content={kb.data.content} />
               <Signals key={kb.data.version.id} content={kb.data.content} />
               {kb.data.version.parent_id !== null && <Changes version={kb.data.version} />}
@@ -535,6 +542,48 @@ function Changes({ version }: { version: KbVersionView }) {
             </li>
           ))}
         </ul>
+      )}
+    </Card>
+  );
+}
+
+/** docs/07 §1: an engineer can bring a retired version back into use, with a reason. */
+function Rollback({ versionId }: { versionId: number }) {
+  const rollback = useRollback(versionId);
+  const [reason, setReason] = useState('');
+  return (
+    <Card
+      id="kb-rollback"
+      title="Roll back"
+      note={`Make v${String(versionId)} the version in use again. The one in use now is retired; every later session uses v${String(versionId)}.`}
+    >
+      <div className="flex flex-wrap items-end gap-3">
+        <label className="text-[12px] text-muted">
+          Reason
+          <input
+            value={reason}
+            maxLength={2000}
+            onChange={(e) => {
+              setReason(e.target.value);
+            }}
+            className="mt-1 block w-[40ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
+          />
+        </label>
+        <button
+          type="button"
+          disabled={rollback.isPending || reason.trim() === ''}
+          onClick={() => {
+            rollback.mutate(reason.trim());
+          }}
+          className="rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
+        >
+          Roll back to v{versionId}
+        </button>
+      </div>
+      {rollback.isError && (
+        <div className="mt-3 max-w-xl">
+          <ProblemAlert error={rollback.error} title="Could not roll back" />
+        </div>
       )}
     </Card>
   );
