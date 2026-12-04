@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
@@ -198,5 +198,60 @@ describe('/kb', () => {
     expect(
       within(changes).getByText('hypotheses.GENUINE.likelihoods.CALL_STATUS.ess'),
     ).toBeVisible();
+  });
+});
+
+describe('rolling a version back (#119)', () => {
+  it('offers an engineer a rollback of a retired version, with a reason', async () => {
+    setMockSession('fde');
+    let body: unknown = null;
+    server.use(
+      http.get('/api/v1/kb/versions', () =>
+        HttpResponse.json({
+          items: [version(2, 'ACTIVE', 1), version(1, 'RETIRED', null)],
+          next_cursor: null,
+        }),
+      ),
+      http.get('/api/v1/kb/versions/:id', ({ params }) => {
+        const id = Number(params.id);
+        return HttpResponse.json({
+          ...version(id, id === 1 ? 'RETIRED' : 'ACTIVE', id === 1 ? null : 1),
+          approved_by: null,
+          retired_at: null,
+          rollback_reason: null,
+          content: CONTENT,
+        });
+      }),
+      http.get('/api/v1/kb/versions/:id/diff', () =>
+        HttpResponse.json({ version_id: 2, against_id: 1, changes: [] }),
+      ),
+      http.post('/api/v1/kb/versions/:id/rollback', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json({
+          ...version(1, 'ACTIVE', null),
+          approved_by: null,
+          retired_at: null,
+          rollback_reason: 'misattributions',
+          content: CONTENT,
+        });
+      }),
+    );
+    const { user } = renderApp('/kb?v=1');
+    const card = await screen.findByRole('region', { name: 'Roll back' });
+    const button = within(card).getByRole('button', { name: 'Roll back to v1' });
+    expect(button).toBeDisabled();
+    await user.type(within(card).getByLabelText('Reason'), 'misattributions');
+    await user.click(button);
+    await waitFor(() => {
+      expect(body).toEqual({ reason: 'misattributions' });
+    });
+  });
+
+  it('offers no rollback of the version in use, nor to a viewer', async () => {
+    setMockSession('viewer');
+    serveKb();
+    renderApp('/kb');
+    await screen.findByRole('heading', { name: 'What DELPHI can believe' });
+    expect(screen.queryByRole('region', { name: 'Roll back' })).not.toBeInTheDocument();
   });
 });

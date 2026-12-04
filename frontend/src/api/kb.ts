@@ -1,6 +1,6 @@
-import { useQuery } from '@tanstack/react-query';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { getJson } from './client';
+import { apiFetch, getJson } from './client';
 import type { KbDiffView, KbVersionPage, KbVersionView } from './types';
 
 /**
@@ -163,5 +163,23 @@ export function useKbDiff(versionId: number | undefined, parentId: number | null
     enabled: versionId !== undefined && parentId !== null && parentId !== undefined,
     staleTime: Infinity,
     queryFn: () => getJson<KbDiffView>(`/kb/versions/${String(versionId)}/diff`),
+  });
+}
+
+/** `POST /kb/versions/{id}/rollback`: a RETIRED version is ACTIVE again (docs/07 §1). */
+export function useRollback(versionId: number) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async (reason: string) => {
+      const response = await apiFetch(`/kb/versions/${String(versionId)}/rollback`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reason }),
+      });
+      return (await response.json()) as KbVersionView;
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: ['kb'] });
+    },
   });
 }

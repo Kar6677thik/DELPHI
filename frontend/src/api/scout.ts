@@ -142,3 +142,31 @@ export function useSaveDraft(id: string) {
 export function useBacktest(id: string) {
   return useScoutMutation(() => postJob<BacktestRequested>(`/typology-drafts/${id}/backtest`));
 }
+
+/** What a draft's lifecycle actions do (docs/11 §5–6). */
+export type DraftAction = 'shadow' | 'promote' | 'reject';
+
+/**
+ * `POST /typology-drafts/{id}/{shadow|promote|reject}`: the draft as it now stands. Shadow and
+ * promotion change the KB versions too, so their queries refresh with the Scout's.
+ */
+export function useDraftAction(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ action, reason }: { action: DraftAction; reason?: string }) => {
+      const response = await apiFetch(`/typology-drafts/${id}/${action}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: action === 'reject' ? JSON.stringify({ reason }) : undefined,
+      });
+      return (await response.json()) as DraftView;
+    },
+    onSuccess: (draft) => {
+      client.setQueryData([...SCOUT_QUERY_KEY, 'draft', id], draft);
+    },
+    onSettled: () => {
+      void client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY });
+      void client.invalidateQueries({ queryKey: ['kb'] });
+    },
+  });
+}

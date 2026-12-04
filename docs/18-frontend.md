@@ -99,8 +99,15 @@ with a caption and a `role="img"` label that states its values; the charts take 
   - Only CANDIDATE, DRAFT and BACKTESTED drafts can be edited. `scout.cluster.created` refreshes
     both pages; a job either page started refreshes them when it ends. Not every `job.updated`
     does (a `SIM_TICK` runs every few seconds).
+  - **Shadow and promotion** (#119, doc 11 §5–6), below the backtest: where the draft stands
+    in words; "Put revision N in shadow" for a draft backtested at its current revision;
+    "Promote to the KB in use" while it is in shadow, with the server's reason when refused
+    (four-eyes, too few shadow evaluations, a stale parent); a link to its KB version; and
+    "Reject the draft", enabled once a reason is typed. Actions are `fde` only.
   - Not yet on the page: enabling a disabled source (the API takes `enabled_sources`), the loss
-    block, F3 stages and contexts, and shadow progress with promote/reject (#119).
+    block, F3 stages and contexts, and the shadow's progress (its evaluation count and report).
+- `/kb`: a RETIRED version shows a "Roll back" card (`fde`): a reason, then "Roll back to vN"
+  (`POST /kb/versions/{id}/rollback`).
 
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
 countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_breached`),
