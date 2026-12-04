@@ -251,3 +251,63 @@ def shadow_version(session: Session) -> int | None:
     return session.execute(
         select(k.id).where(k.status == KbStatus.SHADOW.value)
     ).scalar_one_or_none()
+
+
+def shadow_report(session: Session, version_id: int, *, disagreements: int = 50) -> dict[str, Any]:
+    """docs/11 §5's shadow report for one SHADOW (or since promoted) version: the decision
+    agreement rate with ACTIVE, the latest disagreements, and how many evaluations the new
+    typology explains (its hypothesis the most probable). Sources enabled only in the shadow
+    were never asked while it was in shadow, so their effect is not in these figures."""
+    version = get_version(session, version_id)
+    if version is None:
+        raise NotFoundError(f"No KB version {version_id}.")
+    parent = get_version(session, version.parent_id) if version.parent_id is not None else None
+    before = set(parent.kb.hypotheses) if parent is not None else set()
+    new = sorted(set(version.kb.hypotheses) - before)
+    shadow_only = sorted(
+        key
+        for key, src in version.kb.sources.items()
+        if src.enabled
+        and parent is not None
+        and key in parent.kb.sources
+        and not parent.kb.sources[key].enabled
+    )
+    s = shadow_evaluations.c
+    rows = session.execute(
+        select(
+            s.subject_type,
+            s.subject_id,
+            s.posterior,
+            s.decision,
+            s.would_select_first,
+            s.agrees,
+            s.at,
+        )
+        .where(s.kb_version_id == version_id)
+        .order_by(s.at.desc(), s.id.desc())
+    ).all()
+    agreeing = sum(1 for r in rows if r.agrees)
+    attributed = sum(
+        1 for r in rows if r.posterior and max(r.posterior, key=r.posterior.get) in new
+    )
+    return {
+        "kb_version_id": version_id,
+        "status": version.status.value,
+        "evaluations": len(rows),
+        "agreeing": agreeing,
+        "agreement_rate": agreeing / len(rows) if rows else None,
+        "new_hypotheses": new,
+        "attributed_to_new": attributed,
+        "disagreements": [
+            {
+                "subject_type": r.subject_type,
+                "subject_id": str(r.subject_id),
+                "shadow_decision": r.decision,
+                "would_select_first": r.would_select_first,
+                "at": r.at.isoformat(),
+            }
+            for r in rows
+            if not r.agrees
+        ][:disagreements],
+        "shadow_only_sources": shadow_only,
+    }

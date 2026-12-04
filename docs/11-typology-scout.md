@@ -278,8 +278,11 @@ session's stored `p_model` and `q` under the shadow profile, each completed prob
 updates it in order (a source or outcome the shadow lacks is skipped), its decision is
 d*(posterior), and `would_select_first` is its greedy plan after the passive phase (`null` if it
 would stop). `agrees` compares its decision with ACTIVE's. It runs in a savepoint inside the
-decision's transaction and never blocks it. Evaluating cases on their updates, and the shadow
-report, are still to come; the page buttons are part C.
+decision's transaction and never blocks it. `GET /typology-drafts/{id}/shadow-report` gives the
+report (`kb.lifecycle.shadow_report`): the agreement rate, the latest disagreements, how many
+evaluations the new typology explains (its hypothesis the most probable), and the sources
+enabled only in the shadow. Evaluating cases on their updates is still to come; the page buttons
+are part C.
 
 ## 7. Demo story S-4 ("the reveal")
 

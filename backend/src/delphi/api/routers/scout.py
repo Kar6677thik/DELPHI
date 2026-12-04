@@ -32,6 +32,7 @@ from delphi.api.parsing import (
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
+from delphi.kb.lifecycle import shadow_report
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
@@ -556,3 +557,41 @@ def reject_typology_draft(
         )
         view = _draft_view(row, _kb(session))
     return _with_etag(view)
+
+
+class ShadowDisagreementView(BaseModel):
+    subject_type: str
+    subject_id: UUID
+    shadow_decision: str
+    would_select_first: str | None
+    at: datetime
+
+
+class ShadowReportView(BaseModel):
+    kb_version_id: int
+    status: str
+    evaluations: int
+    agreeing: int
+    agreement_rate: float | None
+    new_hypotheses: list[str]
+    attributed_to_new: int  # evaluations whose most probable hypothesis is a new one
+    disagreements: list[ShadowDisagreementView]  # the latest 50
+    # Enabled only in the shadow: never asked while it was in shadow (docs/11 §5).
+    shadow_only_sources: list[str]
+
+
+@router.get("/typology-drafts/{draft_id}/shadow-report")
+def read_shadow_report(
+    draft_id: UUID,
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+) -> ShadowReportView:
+    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+    an unknown draft, 409 for one that never entered shadow."""
+    with _platform(request).sessions() as session:
+        row = get_draft(session, draft_id)
+        if row.shadow_kb_version_id is None:
+            raise DelphiError(
+                "This draft has not been in shadow.", code=ProblemCode.INVALID_STATE_TRANSITION
+            )
+        return ShadowReportView.model_validate(shadow_report(session, row.shadow_kb_version_id))

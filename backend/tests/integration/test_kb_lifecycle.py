@@ -5,6 +5,7 @@ minimum, the stale-parent rule), and a RETIRED version can be rolled back."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from typing import Any
 from uuid import UUID
@@ -203,3 +204,40 @@ def test_a_candidate_is_not_promoted_directly_and_a_viewer_cannot_promote(
     )
     direct = _post(client, f"{KB}/{cand}/promote")
     assert direct.status_code == 409 and direct.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_the_shadow_report_compares_the_shadow_with_active(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """docs/11 §5: agreement with ACTIVE, the disagreements, and what the new typology explains."""
+    editor = as_user()
+    assert editor.get(f"{DRAFTS}/{candidate}/shadow-report").status_code == 409  # not in shadow
+    _backtested(env, editor, candidate)
+    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    new = {"APP_COLLECT_REFUND": 0.7, "GENUINE": 0.3}
+    old = {"APP_COLLECT_REFUND": 0.1, "GENUINE": 0.9}
+    with env.owner.begin() as conn:
+        for posterior, decision, agrees in (
+            (new, "HOLD_FOR_REVIEW", False),
+            (old, "RELEASE", True),
+            (old, "RELEASE", True),
+            (new, "PROTECTIVE_HOLD", True),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.shadow_evaluations (kb_version_id, subject_type,"
+                    " subject_id, posterior, decision, agrees, at)"
+                    " VALUES (:v, 'GUARDIAN_SESSION', gen_random_uuid(), CAST(:p AS jsonb), :d,"
+                    " :a, now())"
+                ),
+                {"v": version_id, "p": json.dumps(posterior), "d": decision, "a": agrees},
+            )
+    report = editor.get(f"{DRAFTS}/{candidate}/shadow-report")
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert (body["evaluations"], body["agreeing"], body["agreement_rate"]) == (4, 3, 0.75)
+    assert body["new_hypotheses"] == ["APP_COLLECT_REFUND"] and body["attributed_to_new"] == 2
+    [disagreement] = body["disagreements"]
+    assert disagreement["shadow_decision"] == "HOLD_FOR_REVIEW"
