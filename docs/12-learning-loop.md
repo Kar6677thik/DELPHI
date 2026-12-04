@@ -30,12 +30,13 @@ w = 1.0  (all label sources; configurable per label_source)
 decay = 1.0 by default (no forgetting); 0.98 available for drift experiments
 ```
 
-Then cap and floor the row together. Its total is S = min(Σ α_new[a][h*], max_ess (500)). The
+Then cap and floor the row together. Its total is S = Σ α_new[a][h*] held in the validator's
+ESS bounds [2, max_ess (500)]. The
 floor is α ≥ 0.01, raised to `PROB_FLOOR` (1e-4, doc 07) × S where that is higher: at an ESS of
 500, α = 0.01 would be a probability of 2e-5, which the KB validator refuses. An α below the floor
 is set to it, and the other α share what is left of S in proportion to their values, repeated
-until none is below. So a learned row's ESS never exceeds max_ess and every probability is on or
-above the floor; flooring after rescaling would push the total past the cap
+until none is below. So a learned row's ESS stays within [2, max_ess] (an extreme decay or a tiny
+label weight cannot shrink it below 2) and every probability is on or above the floor; flooring after rescaling would push the total past the cap
 (`delphi.learning.dirichlet`, #120).
 
 **Output:** a new KB version with status `CANDIDATE`, `change_summary` = "Learning run {id}:
