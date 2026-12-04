@@ -44,6 +44,7 @@ from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 
 shadow_evaluations = Table(
     "shadow_evaluations",
@@ -58,6 +59,13 @@ shadow_evaluations = Table(
     Column("agrees", Boolean, nullable=False),
     Column("at", DateTime(timezone=True), nullable=False),
 )
+
+
+def lifecycle_lock(session: Session) -> None:
+    """One lifecycle change at a time (docs/07 §1), taken before any state is read: two
+    shadows at once would otherwise meet the one-SHADOW unique index as an error, and a
+    promotion racing a rollback could find no ACTIVE version."""
+    session.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
 
 
 def count_shadow_evaluations(session: Session, version_id: int) -> int:
@@ -124,6 +132,7 @@ def promote(
     not_by: Collection[UUID] = (),
 ) -> StoredVersion:
     """SHADOW → ACTIVE (docs/11 §6). ``not_by`` are the users who may not approve it."""
+    lifecycle_lock(session)
     target = _locked(session, version_id)
     status = KbStatus(target.status)
     if status is KbStatus.CANDIDATE:
@@ -189,6 +198,7 @@ def rollback(
     """RETIRED → ACTIVE again (docs/07 §1), with a reason; the current ACTIVE is retired."""
     if not reason.strip():
         raise DelphiError("A rollback needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    lifecycle_lock(session)
     target = _locked(session, version_id)
     if KbStatus(target.status) is not KbStatus.RETIRED:
         raise _wrong_state(version_id, target.status, "RETIRED")

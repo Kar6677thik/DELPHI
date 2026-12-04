@@ -174,8 +174,10 @@ review_sweep_failures(account_id pk, attempts, last_error, next_attempt_at, crea
 labels(id, subject_type, subject_id, hypothesis_key, label_source, known_at, created_at,
        unique(subject_type, subject_id, label_source))   idx (subject_type, known_at)
        -- migration 0011 (#159); delphi.platform.labels; filled by LABEL_DELIVERY (doc 14 §8)
-       -- subject_id has no foreign key: the subject is a payment or an account (polymorphic),
-       -- the one exception to "foreign keys are always declared" (§1)
+       -- subject_id has no foreign key: the subject is a payment or an account (polymorphic).
+       -- The exceptions to "foreign keys are always declared" (§1) are these polymorphic ids:
+       -- label_schedule.subject_id, labels.subject_id, scout_queue_dismissals.subject_id and
+       -- shadow_evaluations.subject_id
 
 chase_operations(id, complaint_id null, source_payment_ids uuid[], status, reported_at,
                  reported_loss_paise, kb_version_id, golden_hour_ends_at, last_traced_at,
@@ -203,6 +205,8 @@ scout_queue_dismissals(subject_type (GUARDIAN_SESSION|CASE), subject_id, reason,
                        dismissed_at, primary key(subject_type, subject_id))   -- #117, docs/11 §1
 shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, posterior jsonb,
                    decision, would_select_first null, agrees bool, at)
+                   -- migration 0025 (#119); subject_id is a Guardian session or a case
+                   -- (polymorphic, no foreign key, §1)
 
 learning_runs(id, job_id, parent_kb_version_id, candidate_kb_version_id, report jsonb, created_at)
 learning_contributions(subject_type, subject_id, source_key, learning_run_id,
@@ -286,7 +290,9 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 (#263), 50 the ACCOUNT_REVIEW sweep (doc 09 §1), 51 the demo reset, 53 the campaign recompute
 (doc 05 §5), 54 `MULE_SWEEP` (doc 13 §6); and class 52 for the two-key lien-account locks
 `(52, hashtext(account_id))` (doc 10 §5, FR-CHS-05); 55 `RUN_SCOUT` (doc 11 §2); 56 a
-`CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4). Verifying a
+`CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4); 58 queuing
+`RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
+§1, #119). Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its

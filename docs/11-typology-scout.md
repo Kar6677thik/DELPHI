@@ -252,7 +252,8 @@ draft.
 
 ## 6. Promotion (`PROMOTED`) — four-eyes
 
-- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 in DEMO mode**).
+- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 when
+  `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`).
 - Requires an approver with role FDE_ENGINEER or ADMIN who has **never edited any revision** of
   the draft (`typology_drafts.editors`).
 - Requires the shadow KB version's `parent_id` to still be the current ACTIVE (stale-parent
