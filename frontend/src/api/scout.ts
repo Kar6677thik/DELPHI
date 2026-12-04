@@ -1,14 +1,12 @@
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { useEffect } from 'react';
 
 import { apiFetch, getJson } from './client';
-import { isFinished, JOB_POLL_MS } from './demo';
+import { useFollowedJob } from './jobs';
 import type {
   BacktestRequested,
   ClusterPage,
   DraftPatch,
   DraftView,
-  JobView,
   RunRequested,
   ScoutQueue,
 } from './types';
@@ -65,24 +63,7 @@ export function useDraft(id: string) {
  * Only the page's own jobs do that, not every `job.updated` (a SIM_TICK every few seconds).
  */
 export function useFollowJob(jobId: string | null | undefined) {
-  const client = useQueryClient();
-  const job = useQuery({
-    queryKey: ['scout-job', jobId],
-    queryFn: () => getJson<JobView>(`/jobs/${encodeURIComponent(jobId ?? '')}`),
-    enabled: Boolean(jobId),
-    refetchInterval: (query) => {
-      // Stop on an error too (after the query's own retries), rather than polling for good; the
-      // page shows the error with "Check again" (JobFollowAlert), and a read that works resumes.
-      if (query.state.status === 'error') return false;
-      const data = query.state.data;
-      return data && isFinished(data) ? false : JOB_POLL_MS;
-    },
-  });
-  const finished = job.data !== undefined && isFinished(job.data);
-  useEffect(() => {
-    if (finished) void client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY });
-  }, [finished, client]);
-  return job;
+  return useFollowedJob(jobId, SCOUT_QUERY_KEY);
 }
 
 async function postJob<T>(path: string): Promise<T> {
