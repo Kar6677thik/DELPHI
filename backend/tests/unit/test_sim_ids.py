@@ -36,3 +36,20 @@ def test_a_new_kind_never_shifts_existing_ids() -> None:
     before = IdStream(1, "payment").take(10)
     IdStream(1, "brand_new_kind").take(1000)
     assert IdStream(1, "payment").take(10) == before
+
+
+def test_ids_drawn_ahead_are_the_ids_drawn_one_by_one() -> None:
+    """#302: the stream draws ids a chunk at a time; they are the bytes one draw per id gave,
+    across refills and mixed with take()."""
+    import uuid as _uuid
+
+    from delphi.sim.ids import IdStream
+    from delphi.sim.rng import keyed_rng
+
+    reference = keyed_rng(7, "id", "payment")
+    expected = [_uuid.UUID(bytes=reference.bytes(16), version=4) for _ in range(1_000)]
+    stream = IdStream(7, "payment")
+    got = (
+        [stream.next() for _ in range(300)] + stream.take(400) + [stream.next() for _ in range(300)]
+    )
+    assert got == expected
