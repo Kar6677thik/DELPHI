@@ -132,6 +132,7 @@ def prior_data(
     settings: SensingConfig,
     *,
     cutoff: datetime,
+    offline: OfflineHistories | None = None,
 ) -> PriorData:
     """``load_prior_data``'s core, from the observed labels, the customers' payments (id,
     initiation) and the bank frames: the database path and the evaluation harness's in-memory
@@ -147,7 +148,9 @@ def prior_data(
     )
     codes, known = encode_labels([labels[i] for i in ids], settings.prior.classes)
     names = prior_feature_names(settings.features)
-    offline = OfflineHistories(frames, settings.features)
+    # A caller that scores more payments over the same frames passes its own (#302: building
+    # it is a pass over every payment).
+    offline = offline or OfflineHistories(frames, settings.features)
 
     def part(code: int) -> tuple[Split, tuple[str, ...]]:
         mask = (split == code) & known

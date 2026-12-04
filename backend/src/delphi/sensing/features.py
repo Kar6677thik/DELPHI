@@ -168,11 +168,18 @@ def circular_median(hours: NDArray[np.float64]) -> float:
     The hours are rotated so the cut is at 0, the ordinary median is taken, and the result is
     rotated back. [23.5, 23.7, 0.5, 0.6] gives about 0.1, not the linear median's 12.
     """
-    ordered = np.sort(np.asarray(hours, dtype=np.float64) % _HOURS_PER_DAY)
-    gaps = np.diff(ordered, append=ordered[0] + _HOURS_PER_DAY)  # the last one wraps around
-    cut = ordered[(int(np.argmax(gaps)) + 1) % len(ordered)]
-    rotated = (ordered - cut) % _HOURS_PER_DAY
-    return float((np.median(rotated) + cut) % _HOURS_PER_DAY)
+    # In plain Python: it runs once per payment on a few dozen hours, where NumPy's per-call
+    # overhead was most of its cost (#302). Each step is the same float operation as before.
+    ordered = sorted(float(h) % _HOURS_PER_DAY for h in np.asarray(hours, dtype=np.float64))
+    n = len(ordered)
+    gaps = [ordered[i + 1] - ordered[i] for i in range(n - 1)]
+    gaps.append(ordered[0] + _HOURS_PER_DAY - ordered[-1])  # the last one wraps around
+    widest = max(range(n), key=gaps.__getitem__)  # the first of equal gaps, as argmax
+    cut = ordered[(widest + 1) % n]
+    rotated = sorted((h - cut) % _HOURS_PER_DAY for h in ordered)
+    middle = n // 2
+    median = rotated[middle] if n % 2 else (rotated[middle - 1] + rotated[middle]) / 2
+    return (median + cut) % _HOURS_PER_DAY
 
 
 def _since(at_us: IntArray, start_us: int, end: int) -> slice:
