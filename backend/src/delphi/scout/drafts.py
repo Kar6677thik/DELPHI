@@ -43,7 +43,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from delphi.kb.issues import Issue
-from delphi.kb.lifecycle import promote, reject, shadow_version
+from delphi.kb.lifecycle import lifecycle_lock, promote, reject, shadow_version
 from delphi.kb.model import (
     Context,
     F3Stage,
@@ -388,6 +388,7 @@ def shadow_draft(
     """docs/11 §5: a BACKTESTED draft enters shadow. ACTIVE + the draft becomes a SHADOW KB
     version (parent: ACTIVE), and the draft is IN_SHADOW. The backtest must be of the current
     revision; at most one version is in shadow at a time (docs/07 §1)."""
+    lifecycle_lock(session)
     row = _row(session, draft_id, lock=True)
     if DraftStatus(row.status) is not DraftStatus.BACKTESTED:
         raise DelphiError(
@@ -444,6 +445,7 @@ def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, d
     edited any revision of it (four-eyes, even for an ADMIN), once it has enough shadow
     evaluations and its parent is still ACTIVE. The draft is PROMOTED, so its cluster's items
     leave the unexplained queue (docs/11 §1)."""
+    lifecycle_lock(session)  # before the draft is read; `promote` takes it again (re-entrant)
     row = _row(session, draft_id, lock=True)
     if DraftStatus(row.status) is not DraftStatus.IN_SHADOW or row.shadow_kb_version_id is None:
         raise DelphiError(

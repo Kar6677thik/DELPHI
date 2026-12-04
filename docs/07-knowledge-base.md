@@ -318,7 +318,7 @@ scout:
   lookback_days: 30
   auto_trigger_new_items: 10
   shadow_min_sessions: 200
-  shadow_min_sessions_demo: 10            # used when DELPHI_TIME_MODE=DEMO
+  shadow_min_sessions_demo: 10            # used when DELPHI_ENV=demo
   # cluster_selection_epsilon: 1.0       # docs/11 §2; a model default (#117), so KB v1 omits it and
                                           # keeps its hash; a later version may set it
   # f3_window_h: 24                      # docs/11 §2: the customer events read for an item's F3

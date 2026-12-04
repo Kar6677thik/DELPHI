@@ -30,6 +30,7 @@ CREATE TABLE delphi.shadow_evaluations (
   id                 bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
   kb_version_id      integer NOT NULL REFERENCES delphi.kb_versions (id),
   subject_type       text NOT NULL CHECK (subject_type IN ('GUARDIAN_SESSION', 'CASE')),
+  -- no foreign key: a Guardian session or a case (polymorphic, docs/17 §1)
   subject_id         uuid NOT NULL,
   posterior          jsonb NOT NULL,
   decision           text NOT NULL,
