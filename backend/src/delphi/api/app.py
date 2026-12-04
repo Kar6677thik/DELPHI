@@ -33,6 +33,7 @@ from delphi.api.routers import (
     metrics,
     phone,
     platform,
+    question_bank,
     scout,
     sensing,
     status,
@@ -47,6 +48,30 @@ from delphi.platform.rate_limit import TokenBuckets
 from delphi.platform.wiring import Platform
 
 log = get_logger(__name__)
+
+
+# Every router the app serves, in the order they are included.
+_ROUTERS = (
+    platform,
+    status,
+    auth,
+    events,
+    jobs,
+    admin,
+    datasets,
+    demo,
+    kb,
+    question_bank,
+    sensing,
+    cases,
+    campaigns,
+    chase,
+    scout,
+    guardian,
+    phone,
+    evaluations,
+    metrics,
+)
 
 
 def create_app(
@@ -115,24 +140,8 @@ def create_app(
     )
     app.add_middleware(WebSecurityMiddleware, public_origin=s.public_origin)
     app.add_middleware(RequestContextMiddleware)
-    app.include_router(platform.router)
-    app.include_router(status.router)
-    app.include_router(auth.router)
-    app.include_router(events.router)
-    app.include_router(jobs.router)
-    app.include_router(admin.router)
-    app.include_router(datasets.router)
-    app.include_router(demo.router)
-    app.include_router(kb.router)
-    app.include_router(sensing.router)
-    app.include_router(cases.router)
-    app.include_router(campaigns.router)
-    app.include_router(chase.router)
-    app.include_router(scout.router)
-    app.include_router(guardian.router)
-    app.include_router(phone.router)
-    app.include_router(evaluations.router)
-    app.include_router(metrics.router)
+    for module in _ROUTERS:  # in this order
+        app.include_router(module.router)
     # Last: the SPA catch-all must not shadow any API route.
     install_spa(app, resources.settings.static_dir)
     return app
