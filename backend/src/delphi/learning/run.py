@@ -40,8 +40,10 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    and_,
     any_,
     bindparam,
+    exists,
     func,
     select,
     text,
@@ -117,6 +119,19 @@ learning_contributions = Table(
     Column("subject_type", Text, primary_key=True),
     Column("subject_id", PG_UUID(as_uuid=True), primary_key=True),
     Column("source_key", Text, primary_key=True),
+    Column(
+        "learning_run_id", PG_UUID(as_uuid=True), ForeignKey(learning_runs.c.id), nullable=False
+    ),
+)
+
+# A subject a run read but could not learn from under this ACTIVE (its label names a hypothesis
+# the KB lacks, or none of its observations has a row): not read again until ACTIVE changes.
+learning_skips = Table(
+    "learning_skips",
+    _meta,
+    Column("subject_type", Text, primary_key=True),
+    Column("subject_id", PG_UUID(as_uuid=True), primary_key=True),
+    Column("active_kb_version_id", Integer, primary_key=True),
     Column(
         "learning_run_id", PG_UUID(as_uuid=True), ForeignKey(learning_runs.c.id), nullable=False
     ),
@@ -199,14 +214,17 @@ def lineage(session: Session, active: StoredVersion) -> list[int]:
 
 
 def base_version(session: Session, active: StoredVersion) -> StoredVersion:
-    """What a run learns on top of: the newest learning candidate still CANDIDATE whose parent
-    is ACTIVE, else ACTIVE. A rejected candidate's learning is dropped, and so is that of a
-    candidate whose parent stopped being ACTIVE (docs/12 §2)."""
+    """What a run learns on top of: the newest learning candidate still CANDIDATE or SHADOW
+    whose parent is ACTIVE, else ACTIVE. A rejected candidate's learning is dropped, and so is
+    that of a candidate whose parent stopped being ACTIVE (docs/12 §2)."""
     lr, k = learning_runs.c, kb_versions.c
     newest = session.execute(
         select(lr.candidate_kb_version_id)
         .join(kb_versions, k.id == lr.candidate_kb_version_id)
-        .where(k.status == KbStatus.CANDIDATE.value, k.parent_id == active.id)
+        .where(
+            k.status.in_((KbStatus.CANDIDATE.value, KbStatus.SHADOW.value)),
+            k.parent_id == active.id,
+        )
         .order_by(lr.created_at.desc(), lr.id.desc())
         .limit(1)
     ).scalar_one_or_none()
@@ -215,10 +233,10 @@ def base_version(session: Session, active: StoredVersion) -> StoredVersion:
 
 
 def _labels(
-    session: Session, subjects: Iterable[tuple[str, UUID]]
+    session: Session, subjects: Iterable[tuple[str, UUID]], *, known_by: datetime
 ) -> dict[tuple[str, UUID], tuple[str, str]]:
-    """Each subject's (hypothesis, label source) by docs/05 §8's precedence. UNEXPLAINED is
-    never a label (docs/12 §2)."""
+    """Each subject's (hypothesis, label source) by docs/05 §8's precedence, among its labels
+    known by ``known_by``. UNEXPLAINED is never a label (docs/12 §2)."""
     rank = {source: i for i, source in enumerate(label_precedence())}
     lb = labels.c
     by_type: dict[str, list[UUID]] = {}
@@ -234,6 +252,7 @@ def _labels(
                     lb.subject_id
                     == any_(bindparam("ids", chunk, type_=ARRAY(PG_UUID(as_uuid=True)))),
                     lb.hypothesis_key != UNEXPLAINED,
+                    lb.known_at <= known_by,
                 )
             )
             for r in rows:
@@ -271,16 +290,42 @@ def _read_oldest_first(
     return rows
 
 
-def gather(session: Session, versions: Sequence[int], *, max_subjects: int) -> list[Gathered]:
-    """The sessions and cases of ``versions`` a run can learn from, with their labels and
-    observations: up to ``max_subjects`` of each, oldest first."""
+def _unread(subject_type: str, active_id: int) -> Callable[[Any], Any]:
+    """Not learned from by any run, and not skipped under this ACTIVE."""
+    lc, ls = learning_contributions.c, learning_skips.c
+
+    def condition(subject_id: Any) -> Any:
+        return and_(
+            ~exists().where(lc.subject_type == subject_type, lc.subject_id == subject_id),
+            ~exists().where(
+                ls.subject_type == subject_type,
+                ls.subject_id == subject_id,
+                ls.active_kb_version_id == active_id,
+            ),
+        )
+
+    return condition
+
+
+def gather(
+    session: Session,
+    versions: Sequence[int],
+    *,
+    max_subjects: int,
+    known_by: datetime,
+) -> list[Gathered]:
+    """The sessions and cases of ``versions`` (ACTIVE first) a run can learn from, with their
+    labels known by ``known_by`` and their observations: up to ``max_subjects`` of each, oldest
+    first."""
+    active_id = versions[0]
     decided = _read_oldest_first(
         lambda after, limit: learnable_sessions(
             session,
             kb_version_ids=versions,
             after=after,
             limit=limit,
-            learned=learning_contributions,
+            known_by=known_by,
+            unread=_unread(GUARDIAN_SESSION, active_id),
         ),
         lambda s: s.decided_at,
         max_subjects,
@@ -291,7 +336,8 @@ def gather(session: Session, versions: Sequence[int], *, max_subjects: int) -> l
             kb_version_ids=versions,
             after=after,
             limit=limit,
-            learned=learning_contributions,
+            known_by=known_by,
+            unread=_unread(CASE, active_id),
         ),
         lambda c: c.opened_at,
         max_subjects,
@@ -302,6 +348,7 @@ def gather(session: Session, versions: Sequence[int], *, max_subjects: int) -> l
         session,
         [(PAYMENT, s.payment_id) for s in decided]
         + [k for c in case_rows if (k := _case_subject(c)) is not None],
+        known_by=known_by,
     )
     gathered: list[Gathered] = []
 
@@ -355,26 +402,24 @@ def gather(session: Session, versions: Sequence[int], *, max_subjects: int) -> l
     return gathered
 
 
-def record_contributions(
-    session: Session, run_id: UUID, rows: Sequence[tuple[str, UUID, str]]
-) -> None:
-    """(subject type, subject id, source) rows, ``WRITE_BATCH`` per INSERT."""
+def _insert_batched(session: Session, table: Table, rows: Sequence[dict[str, Any]]) -> None:
+    """``WRITE_BATCH`` rows per INSERT."""
     for i in range(0, len(rows), WRITE_BATCH):
-        session.execute(
-            insert(learning_contributions)
-            .values(
-                [
-                    {
-                        "subject_type": t,
-                        "subject_id": s,
-                        "source_key": src,
-                        "learning_run_id": run_id,
-                    }
-                    for t, s, src in rows[i : i + WRITE_BATCH]
-                ]
-            )
-            .on_conflict_do_nothing()
-        )
+        session.execute(insert(table).values(rows[i : i + WRITE_BATCH]).on_conflict_do_nothing())
+
+
+def _existing_run(session: Session, job_id: UUID) -> dict[str, Any] | None:
+    lr = learning_runs.c
+    row = session.execute(
+        select(lr.id, lr.candidate_kb_version_id, lr.report).where(lr.job_id == job_id)
+    ).one_or_none()
+    if row is None:
+        return None
+    return {
+        "learning_run_id": str(row.id),
+        "candidate_kb_version_id": row.candidate_kb_version_id,
+        **row.report,
+    }
 
 
 def _scorer(
@@ -406,18 +451,32 @@ def run_learning(
     """docs/12 §2 in the caller's transaction, one run at a time (``LEARNING_RUN_LOCK_KEY``).
     Returns the ``learning_runs`` row's id and its report; stores a CANDIDATE version only if
     anything new was learned. Raises ``VALIDATION_FAILED`` if the candidate fails
-    ``validate_kb``, so the transaction stores nothing."""
+    ``validate_kb``, so the transaction stores nothing. A job's run happens once: a retried job
+    returns the run it already stored."""
+    session.execute(select(func.pg_advisory_xact_lock(LEARNING_RUN_LOCK_KEY)))
+    # After the lock: the timeout bounds the run's statements, not the wait for the run before.
     session.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
     session.execute(text(f"SET LOCAL work_mem = '{WORK_MEM}'"))
-    session.execute(select(func.pg_advisory_xact_lock(LEARNING_RUN_LOCK_KEY)))
+    if job_id is not None and (done := _existing_run(session, job_id)) is not None:
+        return done
     active = active_version(session)
     if active is None:
         raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
     base = base_version(session, active)
-    gathered = gather(session, lineage(session, active), max_subjects=max_subjects)
+    now = clock.now()
+    gathered = gather(session, lineage(session, active), max_subjects=max_subjects, known_by=now)
     profile_key = {g.subject.subject_id: g.profile_key for g in gathered}
-    train, held = split_holdout([g.subject for g in gathered], params.holdout_share)
+    # A label naming a hypothesis ACTIVE lacks teaches nothing and scores nothing: it neither
+    # trains nor takes a held-out place.
+    usable = [g.subject for g in gathered if g.subject.hypothesis in active.kb.hypotheses]
+    train, held = split_holdout(usable, params.holdout_share)
     learned = update(base.kb, train, params)
+    contributed = sorted(set(learned.accepted))
+    taught = {(t, i) for t, i, _src in contributed}
+    held_ids = {(s.subject_type, s.subject_id) for s in held}
+    skipped = sorted(
+        {(g.subject.subject_type, g.subject.subject_id) for g in gathered} - taught - held_ids
+    )
     parent_loss = log_loss(held, _scorer(active.kb, profile_key))
     candidate_loss = log_loss(held, _scorer(learned.kb, profile_key))
     run_id = uuid7(unix_ms=int(clock.now().timestamp() * 1000))
@@ -425,6 +484,7 @@ def run_learning(
         "subjects": learned.subjects,
         "observations": learned.observations,
         "held_out": len(held),
+        "skipped": len(skipped),
         "held_out_log_loss": {"parent": parent_loss, "candidate": candidate_loss},
         "base_kb_version_id": base.id,
         "rows_changed": len(learned.changes),
@@ -469,12 +529,28 @@ def run_learning(
             created_at=clock.now(),
         )
     )
-    # Every trained subject is recorded, also one whose label names a hypothesis the KB lacks,
-    # so no run reads it again; the held-out ones are left for the next run.
-    record_contributions(
+    # Only what the update counted is recorded as learned. A subject it could not learn from is
+    # skipped under this ACTIVE, so the next runs move on; the held-out ones are left for them.
+    _insert_batched(
         session,
-        run_id,
-        sorted({(s.subject_type, s.subject_id, src) for s in train for src, _o in s.observations}),
+        learning_contributions,
+        [
+            {"subject_type": t, "subject_id": i, "source_key": src, "learning_run_id": run_id}
+            for t, i, src in contributed
+        ],
+    )
+    _insert_batched(
+        session,
+        learning_skips,
+        [
+            {
+                "subject_type": t,
+                "subject_id": i,
+                "active_kb_version_id": active.id,
+                "learning_run_id": run_id,
+            }
+            for t, i in skipped
+        ],
     )
     record(
         session,

@@ -56,17 +56,22 @@ parent's by more than 0.02 nats, unless the promoter adds an override reason.
 `delphi.learning.run` the job (`RUN_LEARNING`, `POST /learning/runs`).
 
 - **What a run reads.** The decided sessions and the cases of ACTIVE's lineage that stored their
-  prior, have a completed observation, have a label other than `UNEXPLAINED`, and that no earlier
-  run learned from. The filters run in SQL, oldest first in keyset batches, up to
+  prior, have a completed observation, have a label other than `UNEXPLAINED` known by the run's
+  time, and that no earlier run learned from or skipped under the current ACTIVE. The filters
+  run in SQL, oldest first in keyset batches, up to
   `DELPHI_LEARNING_MAX_SUBJECTS` sessions and as many cases per run, so each run moves on through
-  the backlog. Each subject takes its label by docs/05 §8's precedence (a session's and a payment
-  case's subject is the payment, an account review's the account).
-- **What a run records.** Every trained subject's (subject, source) pairs go in
-  `learning_contributions`, so no later run reads that subject again. This includes a subject
-  whose label names a hypothesis the KB lacks. The held-out subjects are not recorded, so the
-  next run learns from them.
+  the backlog. Each subject takes its label by docs/05 §8's precedence among the labels known by
+  then (a session's and a payment case's subject is the payment, an account review's the
+  account).
+- **What a run records.** Each observation the update counted goes in `learning_contributions`
+  as (subject, source), so no later run reads that subject again. An observation the update skips
+  (no row for the hypothesis, an unknown outcome) is not recorded as learned. A subject whose
+  label names a hypothesis ACTIVE lacks neither trains nor takes a held-out place. A subject that
+  taught nothing goes in `learning_skips` under the current ACTIVE, so later runs move on past it
+  and read it again only once ACTIVE changes (a new typology, say). The held-out subjects are
+  not recorded, so the next run learns from them.
 - **Runs accumulate.** A run updates the **base**: the newest learning candidate still
-  `CANDIDATE` whose parent is ACTIVE, or ACTIVE when there is none. So run 2 adds to run 1's
+  `CANDIDATE` or `SHADOW` whose parent is ACTIVE, or ACTIVE when there is none. So run 2 adds to run 1's
   learning, and promoting the newest candidate carries all of it. Every candidate's parent is
   ACTIVE, and the held-out loss compares it with ACTIVE.
 - **Cases.** A payment case's evidence counts under the case and its session's probes under the
@@ -75,13 +80,17 @@ parent's by more than 0.02 nats, unless the promoter adds an override reason.
 - **Nothing new.** A run with nothing new to learn stores its report and no version.
 - **Safety.** A candidate that fails `validate_kb` fails the run and stores nothing. The run takes
   advisory lock 61 and its request lock 60 (doc 17), and bounds each statement
-  (`statement_timeout`, `work_mem`). `learning_runs` and `learning_contributions` are migration
-  0026 (#120). The promotion guard is still to come.
+  (`statement_timeout`, `work_mem`, set after the run lock). A job stores at most one run
+  (`learning_runs.job_id` is unique): a retried job returns the run it already stored.
+  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120). The
+  promotion guard is still to come.
 
 **Known limits.**
 - **A later label is not re-learned.** A subject learned under a weak early label, such as the
   60-day no-complaint maturity label, keeps it: if a label of higher precedence arrives later,
   that subject is not learned again.
+- **A late observation is not learned.** "Already learned" is checked per subject: once a
+  subject has a contribution, an observation that arrives for it later is not read.
 - **Rejected learning is dropped.** Rejecting the newest candidate drops its own observations;
   the next run builds on the newest candidate still pending.
 - **Pending learning stops at a new ACTIVE.** When another version becomes ACTIVE (a typology

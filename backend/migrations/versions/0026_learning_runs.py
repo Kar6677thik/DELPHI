@@ -7,10 +7,11 @@ Create Date: 2026-12-04
 `RUN_LEARNING` stores one row per run: its parent (ACTIVE), its base (what it learned on top of)
 and CANDIDATE KB versions, and the diff report. `learning_contributions` records which
 (subject, source) observations a run learned from, so no later run reads that subject again
-(docs/12 §2: the job is idempotent); they go with their run.
+(docs/12 §2: the job is idempotent); `learning_skips` the subjects it read but could not learn
+from under that ACTIVE. Both go with their run.
 
 0001's default privileges give both application roles DML on the tables. Expand/contract
-(docs/17 §1): this migration only adds tables and an index.
+(docs/17 §1): this migration only adds tables and indexes.
 """
 
 from __future__ import annotations
@@ -28,7 +29,8 @@ def upgrade() -> None:
         """
 CREATE TABLE delphi.learning_runs (
   id                      uuid PRIMARY KEY,
-  job_id                  uuid REFERENCES delphi.jobs (id) ON DELETE SET NULL,
+  -- one run per job: a retried job returns the run it already stored
+  job_id                  uuid UNIQUE REFERENCES delphi.jobs (id) ON DELETE SET NULL,
   parent_kb_version_id    integer NOT NULL REFERENCES delphi.kb_versions (id),
   -- what the run learned on top of: ACTIVE, or the newest pending learning candidate
   base_kb_version_id      integer NOT NULL REFERENCES delphi.kb_versions (id),
@@ -46,10 +48,20 @@ CREATE TABLE delphi.learning_contributions (
 -- the cascade from a deleted run (the demo reset) finds its rows by this index
 CREATE INDEX learning_contributions_run_idx
   ON delphi.learning_contributions (learning_run_id);
+-- a subject a run read but could not learn from under this ACTIVE: not read again until it changes
+CREATE TABLE delphi.learning_skips (
+  subject_type         text NOT NULL CHECK (subject_type IN ('GUARDIAN_SESSION', 'CASE')),
+  subject_id           uuid NOT NULL,
+  active_kb_version_id integer NOT NULL REFERENCES delphi.kb_versions (id),
+  learning_run_id      uuid NOT NULL REFERENCES delphi.learning_runs (id) ON DELETE CASCADE,
+  PRIMARY KEY (subject_type, subject_id, active_kb_version_id)
+);
+CREATE INDEX learning_skips_run_idx ON delphi.learning_skips (learning_run_id);
 """
     )
 
 
 def downgrade() -> None:
+    op.execute("DROP TABLE delphi.learning_skips")
     op.execute("DROP TABLE delphi.learning_contributions")
     op.execute("DROP TABLE delphi.learning_runs")

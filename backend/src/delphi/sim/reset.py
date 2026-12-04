@@ -107,6 +107,7 @@ CASCADED_TABLES: frozenset[str] = frozenset(
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)
         "delphi.learning_contributions",  # with its learning run (#120)
+        "delphi.learning_skips",  # with its learning run (#120)
     }
 )
 # Locked against writers for the reset's transaction: the tables it deletes from, the ones that
