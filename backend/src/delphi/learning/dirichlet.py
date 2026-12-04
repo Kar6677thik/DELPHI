@@ -5,9 +5,11 @@ outcome o) where a has a row for h*::
 
     α_new[a][h*][o] = decay · α_old[a][h*][o] + w
 
-then a row whose total exceeds ``max_ess`` is rescaled to it, and every α is floored. The floor
-is docs/12's 0.01, raised to the KB's probability floor times the row's total where that is
-higher (``PROB_FLOOR``, so a 500-ESS row never holds a probability the validator refuses).
+then the row's total is capped at ``max_ess`` and every α floored, together: an α below the floor
+is set to it and the rest of the total is shared among the others in proportion, repeated until
+none is below. The floor is docs/12's 0.01, raised to the KB's probability floor times the row's
+total where that is higher (``PROB_FLOOR``). So the row's ESS stays at most ``max_ess`` and no
+probability falls below the floor: the validator accepts every learned row.
 
 The held-out log loss scores the last ``holdout_share`` of the labelled subjects by time, which
 the update never sees: the mean −ln P(h* | observations) under a KB, from each subject's stored
@@ -33,6 +35,7 @@ from delphi.engine.belief import update as bayes_update
 from delphi.kb.model import UNEXPLAINED, KnowledgeBase, LikelihoodRow
 from delphi.kb.validate import ALPHA_FLOOR, PROB_FLOOR
 
+_MARGIN = 1 + 1e-9  # the floor's margin: probs × ESS rounds back to at least the floor
 _TINY = 1e-300  # a log of exactly 0 is -inf: a belief that rules h* out costs this much
 
 
@@ -93,12 +96,23 @@ def split_holdout(
     return ordered[:cut], ordered[cut:]
 
 
-def _floored(alpha: np.ndarray) -> np.ndarray:
-    floor = max(ALPHA_FLOOR, PROB_FLOOR * float(alpha.sum()))
-    out = np.maximum(alpha, floor)
-    # Raising some alphas raises the total; one more pass keeps every probability on the floor.
-    floored: np.ndarray = np.maximum(out, max(ALPHA_FLOOR, PROB_FLOOR * float(out.sum())))
-    return floored
+def _capped_and_floored(alpha: np.ndarray, max_ess: float) -> np.ndarray:
+    """``alpha`` with its total capped at ``max_ess`` and every entry at least the floor, the
+    total kept: floored entries are pinned and the others share what is left in proportion."""
+    total = min(float(alpha.sum()), max_ess)
+    floor = max(ALPHA_FLOOR, PROB_FLOOR * total) * _MARGIN
+    if floor * len(alpha) >= total:  # too little mass to share: a flat row
+        flat: np.ndarray = np.full(len(alpha), total / len(alpha))
+        return flat
+    pinned = np.zeros(len(alpha), dtype=bool)
+    while True:
+        free = total - floor * int(pinned.sum())
+        rest = np.where(pinned, 0.0, alpha)
+        out = np.where(pinned, floor, rest * (free / float(rest.sum())))
+        low = ~pinned & (out < floor)
+        if not low.any():
+            return out
+        pinned |= low
 
 
 def _kl_bits(p: np.ndarray, q: np.ndarray) -> float:
@@ -129,12 +143,9 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
     changes: list[RowChange] = []
     for (source, h), c in counts.items():
         old = kb.hypotheses[h].likelihoods[source]
-        alpha = params.decay * np.asarray(old.alpha, dtype=np.float64) + c
-        total = float(alpha.sum())
-        if total > params.max_ess:
-            alpha *= params.max_ess / total
-        alpha = _floored(alpha)
-        ess = float(alpha.sum())
+        raw = params.decay * np.asarray(old.alpha, dtype=np.float64) + c
+        ess = min(float(raw.sum()), params.max_ess)
+        alpha = _capped_and_floored(raw, params.max_ess)
         probs = alpha / ess
         row = LikelihoodRow(probs=tuple(float(p) for p in probs), ess=ess)
         hyp = hypotheses[h]

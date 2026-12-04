@@ -277,3 +277,23 @@ def test_new_device_days_is_the_kbs(config: FeatureConfig, kb: KnowledgeBase) ->
 def test_times_must_be_aware() -> None:
     with pytest.raises(ValueError, match="timezone-aware"):
         to_us(datetime(2026, 7, 1))
+
+
+def _circular_median_numpy(hours: np.ndarray) -> float:
+    """The NumPy implementation circular_median had before #302, as the reference."""
+    ordered = np.sort(np.asarray(hours, dtype=np.float64) % 24.0)
+    gaps = np.diff(ordered, append=ordered[0] + 24.0)
+    cut = ordered[(int(np.argmax(gaps)) + 1) % len(ordered)]
+    rotated = (ordered - cut) % 24.0
+    return float((np.median(rotated) + cut) % 24.0)
+
+
+def test_circular_median_matches_the_numpy_version_exactly() -> None:
+    """#302: the plain-Python version gives the same float, bit for bit, on any input."""
+    rng = np.random.default_rng(302)
+    for n in (1, 2, 3, 4, 5, 8, 31, 64):
+        for _ in range(200):
+            hours = rng.uniform(0, 24, n)
+            if rng.random() < 0.3:  # ties and the wrap-around
+                hours = np.round(hours) % 24
+            assert circular_median(hours) == _circular_median_numpy(hours)
