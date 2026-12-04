@@ -32,6 +32,7 @@ from delphi.api.parsing import (
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
+from delphi.kb.lifecycle import lifecycle_lock
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
@@ -501,6 +502,9 @@ def shadow_typology_draft(
     platform = _platform(request)
     try:
         with platform.sessions.begin() as session:
+            # Before ACTIVE is read: a promotion or rollback meanwhile would leave the new
+            # SHADOW on a stale parent, holding the only shadow slot.
+            lifecycle_lock(session)
             active = active_version(session)
             if active is None:
                 raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
