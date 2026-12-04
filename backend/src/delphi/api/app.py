@@ -30,6 +30,7 @@ from delphi.api.routers import (
     guardian,
     jobs,
     kb,
+    learning,
     metrics,
     phone,
     platform,
@@ -115,24 +116,28 @@ def create_app(
     )
     app.add_middleware(WebSecurityMiddleware, public_origin=s.public_origin)
     app.add_middleware(RequestContextMiddleware)
-    app.include_router(platform.router)
-    app.include_router(status.router)
-    app.include_router(auth.router)
-    app.include_router(events.router)
-    app.include_router(jobs.router)
-    app.include_router(admin.router)
-    app.include_router(datasets.router)
-    app.include_router(demo.router)
-    app.include_router(kb.router)
-    app.include_router(sensing.router)
-    app.include_router(cases.router)
-    app.include_router(campaigns.router)
-    app.include_router(chase.router)
-    app.include_router(scout.router)
-    app.include_router(guardian.router)
-    app.include_router(phone.router)
-    app.include_router(evaluations.router)
-    app.include_router(metrics.router)
+    for module in (
+        platform,
+        status,
+        auth,
+        events,
+        jobs,
+        admin,
+        datasets,
+        demo,
+        kb,
+        sensing,
+        cases,
+        campaigns,
+        chase,
+        scout,
+        guardian,
+        phone,
+        evaluations,
+        metrics,
+        learning,
+    ):
+        app.include_router(module.router)
     # Last: the SPA catch-all must not shadow any API route.
     install_spa(app, resources.settings.static_dir)
     return app
