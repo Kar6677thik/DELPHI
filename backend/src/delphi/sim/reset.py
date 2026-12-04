@@ -60,6 +60,9 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
     # A learning run before its CANDIDATE version (#120); its contributions go with it.
     ("delphi.learning_runs", "created_at"),
+    # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
+    # version's evaluations of deleted sessions and cases are demo data too).
+    ("delphi.shadow_evaluations", "at"),
     # The Scout's (#117): drafts before their clusters, clusters before their runs.
     ("delphi.typology_drafts", "created_at"),
     ("delphi.scout_clusters", "created_at"),
