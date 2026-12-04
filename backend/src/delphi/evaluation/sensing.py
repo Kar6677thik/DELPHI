@@ -79,7 +79,9 @@ def train_and_score(
         if p.payer_account_id in customers and p.initiated_at < end
     ]
     frames = frames_from_records(dataset_records(dataset))
-    data = prior_data(labels, payments, frames, window, settings, cutoff=end)
+    # One pass over the frames serves training and the stream's scoring (#302).
+    offline = OfflineHistories(frames, settings.features)
+    data = prior_data(labels, payments, frames, window, settings, cutoff=end, offline=offline)
     model, _gate = train_prior(
         data.train,
         data.validation,
@@ -92,7 +94,7 @@ def train_and_score(
     anomaly = train_anomaly_matrix(genuine, data.feature_list, settings.anomaly)
     stream = [str(i.payment.id) for i in eval_stream(dataset)]
     names = list(prior_feature_names(settings.features))
-    features = OfflineHistories(frames, settings.features).features(tuple(stream))
+    features = offline.features(tuple(stream))
     # One matrix, scored in one call per model: row by row, the forest alone took ~26 ms a
     # payment, most of train_and_score's 106 min on `eval`'s 430k stream payments (#261). Each
     # row's result is the same.
