@@ -31,7 +31,7 @@ from datetime import datetime
 from uuid import UUID
 
 import numpy as np
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from delphi.engine import entropy_bits
@@ -110,7 +110,16 @@ def trace_analytics(
     stall_minutes: float,
     heatmap_positions: int,
     stall_list_limit: int,
+    statement_timeout_ms: int | None = None,
 ) -> TraceAnalytics:
+    """The analytics over ``[since, until)``. With ``statement_timeout_ms``, each statement of
+    the session's transaction is cut off after that long (``SET LOCAL``), so a slow one fails
+    the caller instead of loading the database others use."""
+    if statement_timeout_ms is not None:
+        session.execute(
+            text("SELECT set_config('statement_timeout', :t, true)"),
+            {"t": str(statement_timeout_ms)},
+        )
     t = trace_events.c
     investigator = and_(t.user_id.is_not(None), t.at >= since, t.at < until)
     requested = t.type == TraceType.EVIDENCE_REQUESTED.value

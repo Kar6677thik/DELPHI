@@ -4,12 +4,13 @@
 last ``days``. docs/12 §6 computes them on page load and caches them for 60 s
 (``trace_analytics_cache_s``), here per api process and per window.
 
-One refresh runs at a time per api process, whatever its window. A request that finds no fresh
-view waits for the refresh in progress in the event loop, holding neither a worker thread nor a
-database connection, then takes the view it cached or runs the next refresh in a thread. A
-request that waits longer than ``trace_analytics_wait_s`` gets 429 ``RATE_LIMITED`` with
-``Retry-After``. So the analytics can't tie up the workers or the connections that sign-in and
-cases need.
+One refresh runs at a time per api process, whatever its window, on a thread of its own (apart
+from the threads other routes use). A request that finds no fresh view waits for the refresh in
+progress in the event loop, holding neither a thread nor a database connection, then takes the
+view it cached or runs the next refresh. A request that waits longer than
+``trace_analytics_wait_s`` gets 429 ``RATE_LIMITED`` with ``Retry-After``, and each statement of a
+refresh is cut off after ``trace_analytics_statement_timeout_ms``. So the analytics can't tie up
+the threads or the database that sign-in and cases need.
 
 The learning runs (#120), the OPE table and the probe-yield chart arrive with their own endpoints.
 """
@@ -20,6 +21,7 @@ import asyncio
 import math
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -39,6 +41,8 @@ DEFAULT_DAYS = 30
 MAX_DAYS = 365
 DECIMALS = 6  # docs/16 §1: probabilities and rates
 LOCK_POLL_S = 0.05  # how often a waiting request tries the refresh lock again
+# The refreshes' own thread: one, as only one refresh runs at a time.
+_REFRESHER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="trace-analytics")
 
 
 def _round(x: float | None) -> float | None:
@@ -204,6 +208,7 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
                 stall_minutes=settings.trace_stall_minutes,
                 heatmap_positions=settings.trace_heatmap_positions,
                 stall_list_limit=settings.trace_stall_list_limit,
+                statement_timeout_ms=settings.trace_analytics_statement_timeout_ms,
             )
         view = _view(analytics, days=days, since=since, as_of=now)
         expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
@@ -211,6 +216,25 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
         return view
     finally:
         state.refreshing.release()
+
+
+async def _run_refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalyticsView:
+    """Hand the refresh, holding the lock, to its thread. The lock is released exactly once: by
+    ``_refresh`` once it runs, or here if it never starts (it can't be submitted, or its request
+    is cancelled while it waits in the queue)."""
+    submitted = False
+    try:
+        work = _REFRESHER.submit(_refresh, platform, state, days)
+        submitted = True
+    finally:
+        if not submitted:
+            state.refreshing.release()
+    try:
+        return await asyncio.wrap_future(work)
+    except asyncio.CancelledError:
+        if work.cancel():  # still queued: it will never run, so nothing else releases the lock
+            state.refreshing.release()
+        raise
 
 
 @router.get("/learning/trace-analytics")
@@ -225,6 +249,4 @@ async def read_trace_analytics(
     if cached is not None:
         return cached
     await _wait_to_refresh(state.refreshing, platform.settings.trace_analytics_wait_s)
-    # Nothing awaits between taking the lock and handing the refresh to its thread, which
-    # releases it.
-    return await asyncio.to_thread(_refresh, platform, state, days)
+    return await _run_refresh(platform, state, days)
