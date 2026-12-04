@@ -53,15 +53,18 @@ class LearningParams:
 
     def __post_init__(self) -> None:
         """A bad knob fails here, not as a candidate the KB validator refuses."""
+        for name in ("decay", "max_ess", "holdout_share"):
+            if not math.isfinite(getattr(self, name)):
+                raise ValueError(f"{name} must be finite, not {getattr(self, name)}")
         if not 0 < self.decay <= 1:
             raise ValueError(f"decay must be in (0, 1], not {self.decay}")
         if not ESS_MIN <= self.max_ess <= ESS_MAX:
             raise ValueError(f"max_ess must be in [{ESS_MIN}, {ESS_MAX}], not {self.max_ess}")
         if not 0 <= self.holdout_share < 1:
             raise ValueError(f"holdout_share must be in [0, 1), not {self.holdout_share}")
-        bad = {k: w for k, w in self.weights.items() if not w > 0}
+        bad = {k: w for k, w in self.weights.items() if not (math.isfinite(w) and w > 0)}
         if bad:
-            raise ValueError(f"label-source weights must be above 0: {bad}")
+            raise ValueError(f"label-source weights must be finite and above 0: {bad}")
 
     def weight(self, label_source: str) -> float:
         return self.weights.get(label_source, 1.0)
@@ -155,14 +158,18 @@ def update(kb: KnowledgeBase, train: Sequence[LabelledSubject], params: Learning
             key = (source, h)
             if key not in counts:
                 counts[key] = np.zeros(len(src.outcomes))
-            counts[key][src.outcomes.index(outcome)] += params.weight(subject.label_source)
+            with np.errstate(over="ignore"):  # an overflow is caught below, as a non-finite row
+                counts[key][src.outcomes.index(outcome)] += params.weight(subject.label_source)
             added[key] += 1
             used += 1
     hypotheses = dict(kb.hypotheses)
     changes: list[RowChange] = []
     for (source, h), c in counts.items():
         old = kb.hypotheses[h].likelihoods[source]
-        raw = params.decay * np.asarray(old.alpha, dtype=np.float64) + c
+        with np.errstate(over="ignore"):
+            raw = params.decay * np.asarray(old.alpha, dtype=np.float64) + c
+        if not np.isfinite(raw).all():
+            raise ValueError(f"the {source} row of {h} overflowed: lower the label weights")
         ess = _total(raw, params.max_ess)
         alpha = _capped_and_floored(raw, params.max_ess)
         probs = alpha / ess

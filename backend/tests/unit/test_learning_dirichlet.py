@@ -160,6 +160,9 @@ def test_a_row_whose_total_falls_below_the_ess_minimum_stays_valid(
         {"holdout_share": 1.0},
         {"holdout_share": -0.1},
         {"weights": {"DISPOSITION": 0.0}},
+        {"weights": {"DISPOSITION": float("inf")}},
+        {"weights": {"DISPOSITION": float("nan")}},
+        {"decay": float("nan")},
     ],
 )
 def test_a_bad_knob_fails_loudly(knobs: dict[str, Any]) -> None:
@@ -210,3 +213,14 @@ def test_a_subject_without_a_prior_is_not_scored(kb: KnowledgeBase) -> None:
     bare = LabelledSubject("CASE", uuid4(), "GENUINE", "DISPOSITION", T0, ())
     compiled = compile_profile(kb, "GUARDIAN_PAYMENT")
     assert log_loss([bare], lambda _s: compiled) is None
+
+
+def test_a_row_that_overflows_fails_loudly(kb: KnowledgeBase) -> None:
+    """Two finite weights of 1e308 add up to inf: the update refuses rather than store NaN."""
+    params = LearningParams(weights={"DISPOSITION": 1e308})
+    heavy = [
+        subject("GENUINE", ("CALL_STATUS", "NOT_ON_CALL"), label_source="DISPOSITION")
+        for _ in range(2)
+    ]
+    with pytest.raises(ValueError, match="overflowed"):
+        update(kb, heavy, params)
