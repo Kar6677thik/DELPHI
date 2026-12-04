@@ -192,6 +192,55 @@ def promote(
     return promoted
 
 
+def activate_candidate(
+    session: Session,
+    clock: Clock,
+    version_id: int,
+    *,
+    by: UUID,
+    audit: dict[str, Any],
+) -> StoredVersion:
+    """CANDIDATE → ACTIVE directly (docs/07 §1), for the producers allowed to skip shadow. The
+    caller checks that the version is one of theirs, and its guard; ``audit`` goes in the audit
+    entry. 409 ``KB_STALE_PARENT`` once its parent is no longer ACTIVE."""
+    lifecycle_lock(session)
+    target = _locked(session, version_id)
+    if KbStatus(target.status) is not KbStatus.CANDIDATE:
+        raise _wrong_state(version_id, target.status, "CANDIDATE")
+    active = _active(session)
+    if target.parent_id != active.id:
+        raise DelphiError(
+            f"KB version {version_id} was built on version {target.parent_id}, but version "
+            f"{active.id} is ACTIVE now; recreate it on the current ACTIVE.",
+            code=ProblemCode.KB_STALE_PARENT,
+        )
+    now = clock.now()
+    _retire(session, active, now)  # first: exactly one ACTIVE (a partial unique index)
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == version_id)
+        .values(
+            status=KbStatus.ACTIVE.value,
+            approved_by=by,
+            activated_at=now,
+            version=target.version + 1,
+        )
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="kb.version.promoted",
+        entity_type="kb_version",
+        entity_id=str(version_id),
+        payload={"retired": active.id, "from": KbStatus.CANDIDATE.value, **audit},
+    )
+    promoted = get_version(session, version_id)
+    assert promoted is not None
+    return promoted
+
+
 def rollback(
     session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str
 ) -> StoredVersion:

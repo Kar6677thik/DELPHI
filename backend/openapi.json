@@ -964,7 +964,7 @@
           "kb"
         ],
         "summary": "Promote Kb Version",
-        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409\n`KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below\n`scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver\nedited the typology draft it came from (or, for any other version, created it), and\n`INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first).",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE is shadowed first).",
         "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
         "parameters": [
           {
@@ -977,6 +977,23 @@
             }
           }
         ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PromoteRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
         "responses": {
           "200": {
             "description": "Successful Response",
@@ -8500,6 +8517,7 @@
           "FOUR_EYES_REQUIRED",
           "SHADOW_INSUFFICIENT",
           "KB_STALE_PARENT",
+          "LEARNING_GUARD",
           "JOB_ALREADY_RUNNING",
           "NOT_INITIALISED",
           "INTERNAL"
@@ -8528,6 +8546,24 @@
           "message"
         ],
         "title": "ProblemFieldError"
+      },
+      "PromoteRequest": {
+        "properties": {
+          "override_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Reason"
+          }
+        },
+        "type": "object",
+        "title": "PromoteRequest"
       },
       "QueueItemView": {
         "properties": {
