@@ -339,6 +339,71 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/kb/versions/{version_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Kb Version
+         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409
+         *     `KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below
+         *     `scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver
+         *     edited the typology draft it came from (or, for any other version, created it), and
+         *     `INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first).
+         */
+        post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kb/versions/{version_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rollback Kb Version
+         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.
+         */
+        post: operations["rollback_kb_version_api_v1_kb_versions__version_id__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kb/versions/{version_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Kb Version
+         * @description CANDIDATE or SHADOW → REJECTED (docs/07 §1). A typology draft's SHADOW version is
+         *     rejected with its draft (`POST /typology-drafts/{id}/reject`).
+         */
+        post: operations["reject_kb_version_api_v1_kb_versions__version_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/kb/versions/{version_id}/diff": {
         parameters: {
             query?: never;
@@ -825,6 +890,73 @@ export interface paths {
          *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.
          */
         post: operations["request_backtest_api_v1_typology_drafts__draft_id__backtest_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shadow Typology Draft
+         * @description docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
+         *     ACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,
+         *     or while another version is in shadow; 422 with `errors` if it breaks a KB rule.
+         */
+        post: operations["shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Typology Draft
+         * @description docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the
+         *     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
+         *     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
+         *     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
+         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW.
+         */
+        post: operations["promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Typology Draft
+         * @description Reject a draft with a reason; one in shadow takes its SHADOW version with it. 409 for a
+         *     draft already promoted, rejected or superseded.
+         */
+        post: operations["reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1767,6 +1899,12 @@ export interface components {
             } | null;
             /** Backtested Revision */
             backtested_revision: number | null;
+            /** Shadow Kb Version Id */
+            shadow_kb_version_id: number | null;
+            /** Approved By */
+            approved_by: string | null;
+            /** Rejected Reason */
+            rejected_reason: string | null;
             /**
              * Created At
              * Format: date-time
@@ -2386,6 +2524,11 @@ export interface components {
             /** Option Key */
             option_key: string;
         };
+        /** OptionalReasonRequest */
+        OptionalReasonRequest: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** OtpAnswer */
         OtpAnswer: {
             /** Otp */
@@ -2782,6 +2925,16 @@ export interface components {
             checks: {
                 [key: string]: components["schemas"]["CheckView"];
             };
+        };
+        /** ReasonRequest */
+        ReasonRequest: {
+            /** Reason */
+            reason: string;
+        };
+        /** RejectDraftRequest */
+        RejectDraftRequest: {
+            /** Reason */
+            reason: string;
         };
         /** ReleaseLien */
         ReleaseLien: {
@@ -3573,6 +3726,107 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    promote_kb_version_api_v1_kb_versions__version_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rollback_kb_version_api_v1_kb_versions__version_id__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_kb_version_api_v1_kb_versions__version_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OptionalReasonRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -4424,6 +4678,103 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BacktestRequested"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
