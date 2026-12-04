@@ -2,7 +2,8 @@
 
 Guardian calls ``open_case`` when it holds a payment (#94); the api reads cases, builds the
 console view and records dispositions (docs/16, #103), and stores the console's view events
-(docs/09 §5, #108).
+(docs/09 §5, #108), and computes the Learning page's trace analytics from them (docs/12 §6,
+#122).
 """
 
 from __future__ import annotations
@@ -62,6 +63,7 @@ from delphi.navigator.store import (
     sort_value,
     unexplained_reviews_query,
 )
+from delphi.navigator.trace_analytics import TraceAnalytics, trace_analytics
 from delphi.navigator.traces import (
     CLIENT_TYPES,
     MAX_TRACE_BATCH,
@@ -98,6 +100,7 @@ __all__ = [
     "InheritedTrail",
     "PoliceAlert",
     "Recommendation",
+    "TraceAnalytics",
     "TraceType",
     "act_on_alert",
     "belief_vector",
@@ -127,6 +130,7 @@ __all__ = [
     "request_simulated_outreach",
     "shared_entities",
     "sort_value",
+    "trace_analytics",
     "unexplained_reviews_query",
     "vulnerable_payer",
 ]

@@ -137,5 +137,8 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
 ## 6. Investigator trace analytics
 
 Doc 09 §5 metrics are computed by the `RUN_LEARNING` job and on page load (cached 60 s).
+Page load is `GET /learning/trace-analytics` (doc 16, #122): `trace_analytics` in the
+Navigator's facade, which owns the trace tables, cached per api process. `RUN_LEARNING` (#120)
+calls the same function.
 **Imitation learning from traces is out of scope** for the PoC (doc 01 §4). The traces are
 stored in a form that supports it later (ordered events with the shown ranks).

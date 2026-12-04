@@ -1,0 +1,263 @@
+"""Investigator trace analytics (docs/09 §5, docs/12 §6, FR-NAV-08, #122): a worked example of
+two cases with every figure computed by hand, the window, and `GET /learning/trace-analytics`
+with its 60 s cache."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4
+
+import numpy as np
+from fastapi.testclient import TestClient
+from sqlalchemy import select
+
+from delphi.api.security import Principal
+from delphi.engine import entropy_bits
+from delphi.kb.store import get_version
+from delphi.navigator.api import CaseRecord, get_case, trace_analytics
+from delphi.navigator.tables import evidence_records
+
+from .test_cases import (  # noqa: F401 - pytest fixtures
+    BROWSER,
+    T0,
+    _dispose,
+    _held_case,
+    env,
+    writer,
+)
+from .test_guardian_store import Env
+
+OUTREACH = "CUSTOMER_OUTREACH_CALL"  # needs a recorded outcome, so the example doesn't ask for it
+
+
+def _eligible(client: TestClient, case: CaseRecord) -> list[str]:
+    shown = client.get(f"/api/v1/cases/{case.id}").json()["next_best_evidence"]
+    return [r["source_key"] for r in shown if r["eligible"]]
+
+
+def _ask(client: TestClient, case: CaseRecord, *, top: bool) -> tuple[str, int]:
+    """Request the console's first eligible source (or a lower one); return it and its rank."""
+    ranked = _eligible(client, case)
+    choices = [k for k in ranked if k != OUTREACH]
+    source = choices[0] if top else choices[1]
+    response = client.post(
+        f"/api/v1/cases/{case.id}/evidence-requests",
+        json={"source_key": source},
+        headers={"Idempotency-Key": str(uuid4()), **BROWSER},
+    )
+    assert response.status_code == 200, response.text
+    return source, ranked.index(source) + 1
+
+
+def _view(client: TestClient, case: CaseRecord, e: Env) -> None:
+    response = client.post(
+        f"/api/v1/cases/{case.id}/trace-events",
+        json={"events": [{"type": "CASE_VIEWED", "at": e.clock.now().isoformat()}]},
+        headers=BROWSER,
+    )
+    assert response.status_code == 200, response.text
+
+
+def _close(client: TestClient, case: CaseRecord, e: Env) -> None:
+    current = get_case(e.sessions(), case.id)
+    assert current is not None
+    decision = client.get(f"/api/v1/cases/{case.id}").json()["recommended_decision"]
+    body = {
+        "decision": decision,
+        "typology": "APP_DIGITAL_ARREST" if decision == "CONFIRM_FRAUD" else None,
+        "confidence": 3,
+    }
+    response = _dispose(client, current, body)
+    assert response.status_code == 200, response.text
+
+
+def _expected_uncertainty(e: Env) -> tuple[int, float, float]:
+    """Σ entropy reduction and Σ expected minutes over the requested records, by hand."""
+    with e.sessions() as s:
+        kb = get_version(s, e.kb_version_id)
+        assert kb is not None
+        rows = s.execute(
+            select(
+                evidence_records.c.source_key,
+                evidence_records.c.posterior_before,
+                evidence_records.c.posterior_after,
+            ).where(evidence_records.c.requested_by.is_not(None))
+        ).all()
+
+    def h(p: dict[str, float]) -> float:
+        return entropy_bits(np.array(list(p.values()), dtype=np.float64))
+
+    bits = sum(h(before) - h(after) for _, before, after in rows)
+    minutes = sum(kb.kb.sources[key].expected_minutes or 0.0 for key, _, _ in rows)
+    return len(rows), bits, minutes
+
+
+def _story(e: Env, client: TestClient) -> dict[str, Any]:
+    """Two cases opened at T0 (the engine's CASE_OPENED has no user):
+
+    - A: at 0 a lower-ranked source, at 2 min the top one, at 13 min the top one again (its
+      third request), a view and the disposition. The 11 minutes between 2 and 13 are a stall.
+    - B: untouched for 13 minutes (queue time, not a stall), then the top source at 13 min and
+      at 16 min, and the disposition: 3 minutes apart, no stall.
+    """
+    a, b = _held_case(e, "HOLD_FOR_REVIEW"), _held_case(e, "HOLD_FOR_REVIEW")
+    asked: list[tuple[UUID, str, int]] = []
+
+    def ask(case: CaseRecord, *, top: bool) -> None:
+        source, rank = _ask(client, case, top=top)
+        asked.append((case.id, source, rank))
+
+    ask(a, top=False)
+    e.clock.advance(timedelta(minutes=2))
+    ask(a, top=True)
+    e.clock.advance(timedelta(minutes=11))
+    ask(a, top=True)
+    _view(client, a, e)
+    _close(client, a, e)
+    ask(b, top=True)
+    e.clock.advance(timedelta(minutes=3))
+    ask(b, top=True)
+    _close(client, b, e)
+    return {"a": a, "b": b, "asked": asked}
+
+
+def test_the_four_figures_on_a_worked_example(
+    env: Env,  # noqa: F811 - the imported fixture
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    client, _ = writer
+    story = _story(env, client)
+    a, b, asked = story["a"], story["b"], story["asked"]
+    ranks = [rank for _, _, rank in asked]
+    assert 0 < ranks.count(1) < len(ranks)  # the example has both kinds of request
+    now = env.clock.now()
+
+    with env.sessions() as s:
+        result = trace_analytics(
+            s,
+            since=T0 - timedelta(days=1),
+            until=now + timedelta(seconds=1),
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+        )
+
+    # Agreement: the share of requests for the console's first source.
+    assert result.agreement.requests == 5
+    assert result.agreement.top_ranked == ranks.count(1)
+    assert result.agreement.rate == ranks.count(1) / 5
+
+    # The order heatmap: each source at its place in its case.
+    expected: dict[tuple[str, int], int] = {}
+    for case_id in (a.id, b.id):
+        mine = [source for cid, source, _ in asked if cid == case_id]
+        for position, source in enumerate(mine, start=1):
+            expected[(source, position)] = expected.get((source, position), 0) + 1
+    assert {(c.source_key, c.position): c.requests for c in result.order_heatmap} == expected
+
+    # Stalls: A waited 11 minutes between two of its requests; B's 13 minutes in the queue
+    # before anyone touched it don't count.
+    assert (result.stalls.cases, result.stalls.stalled, result.stalls.share) == (2, 1, 0.5)
+    assert [(s.case_id, s.longest_gap_minutes) for s in result.stalls.longest] == [(a.id, 11.0)]
+
+    # Time to disposition: A after 13 minutes, B after 16: the median is 14.5.
+    assert [(d.case_type, d.disposed, d.median_minutes) for d in result.time_to_disposition] == [
+        ("PAYMENT_HOLD", 2, 14.5)
+    ]
+
+    # Uncertainty reduced per investigator minute.
+    records, bits, minutes = _expected_uncertainty(env)
+    u = result.uncertainty
+    assert u.records == records == 5
+    assert abs(u.entropy_reduced_bits - bits) < 1e-9
+    assert u.evidence_minutes == minutes > 0
+    assert u.bits_per_minute is not None and abs(u.bits_per_minute - bits / minutes) < 1e-12
+
+
+def test_the_window_counts_only_its_events_but_positions_count_the_whole_case(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    client, _ = writer
+    story = _story(env, client)
+    b, asked = story["b"], story["asked"]
+    with env.sessions() as s:
+        late = trace_analytics(  # only B's second request and its disposition, at 16 minutes
+            s,
+            since=T0 + timedelta(minutes=15),
+            until=env.clock.now() + timedelta(seconds=1),
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+        )
+        pooled = trace_analytics(  # A's third request pools into position 2
+            s,
+            since=T0,
+            until=env.clock.now() + timedelta(seconds=1),
+            stall_minutes=10.0,
+            heatmap_positions=2,
+            stall_list_limit=0,
+        )
+    b_second = [source for cid, source, _ in asked if cid == b.id][1]
+    assert late.agreement.requests == 1
+    assert [(c.source_key, c.position, c.requests) for c in late.order_heatmap] == [
+        (b_second, 2, 1)  # B's second request, though its first is before the window
+    ]
+    assert (late.stalls.cases, late.stalls.stalled) == (1, 0)
+    assert late.uncertainty.records == 1
+    assert max(c.position for c in pooled.order_heatmap) == 2
+    assert sum(c.requests for c in pooled.order_heatmap if c.position == 2) == 3
+    assert pooled.stalls.stalled == 1 and pooled.stalls.longest == []
+
+
+def test_an_empty_window_has_no_rates(env: Env) -> None:  # noqa: F811
+    with env.sessions() as s:
+        result = trace_analytics(
+            s,
+            since=T0,
+            until=T0 + timedelta(days=1),
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+        )
+    assert result.agreement.rate is None
+    assert result.order_heatmap == []
+    assert (result.stalls.cases, result.stalls.share) == (0, None)
+    assert result.time_to_disposition == []
+    assert result.uncertainty.records == 0 and result.uncertainty.bits_per_minute is None
+
+
+def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    client, _ = writer
+    story = _story(env, client)
+    env.clock.advance(timedelta(seconds=1))  # the window is [now - days, now), like /metrics
+    first = client.get("/api/v1/learning/trace-analytics")
+    assert first.status_code == 200, first.text
+    body = first.json()
+    assert body["window_days"] == 30
+    assert body["agreement"]["requests"] == 5
+    assert body["stalls"]["stalled"] == 1 and body["stalls"]["stall_minutes"] == 10.0
+    assert body["stalls"]["longest"] == [
+        {"case_id": str(story["a"].id), "longest_gap_minutes": 11.0}
+    ]
+    assert body["heatmap_positions"] == 8
+    assert body["time_to_disposition"] == [
+        {"case_type": "PAYMENT_HOLD", "disposed": 2, "median_minutes": 14.5}
+    ]
+    assert body["uncertainty"]["records"] == 5
+
+    # A new request within 60 s is served from the cache; after 60 s it is recomputed.
+    third = _held_case(env, "HOLD_FOR_REVIEW")
+    _ask(client, third, top=True)
+    assert client.get("/api/v1/learning/trace-analytics").json() == body
+    env.clock.advance(timedelta(seconds=61))
+    fresh = client.get("/api/v1/learning/trace-analytics").json()
+    assert fresh["agreement"]["requests"] == 6
+    assert fresh["as_of"] != body["as_of"]
+
+    assert client.get("/api/v1/learning/trace-analytics?days=0").status_code == 422
+    assert client.get("/api/v1/learning/trace-analytics?days=366").status_code == 422
