@@ -190,49 +190,77 @@ async def _wait_to_refresh(lock: threading.Lock, wait_s: float) -> None:
 
 
 def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalyticsView:
-    """Under the refresh lock, in a thread: the view of the refresh it waited on, or a new one.
-    The lock is released here, so the next refresh starts only once this one has ended, even
-    if its client has gone away."""
+    """Under the refresh lock, in its thread: the view of the refresh it waited on, or a new
+    one."""
+    now = platform.clock.now()
+    cached = _fresh(state, days, now)
+    if cached is not None:
+        return cached
+    settings = platform.settings
+    since = now - timedelta(days=days)
+    with platform.sessions() as session:
+        analytics = trace_analytics(
+            session,
+            since=since,
+            until=now,
+            stall_minutes=settings.trace_stall_minutes,
+            heatmap_positions=settings.trace_heatmap_positions,
+            stall_list_limit=settings.trace_stall_list_limit,
+            statement_timeout_ms=settings.trace_analytics_statement_timeout_ms,
+        )
+    view = _view(analytics, days=days, since=since, as_of=now)
+    expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
+    state.cache[days] = _Cached(expires_at, view)
+    return view
+
+
+class _Ticket:
+    """Who releases the refresh lock a request took: its refresh, if that starts, or else the
+    request. Each side tries to take the ticket, and only the one that gets it releases."""
+
+    __slots__ = ("_guard", "_taken")
+
+    def __init__(self) -> None:
+        self._guard = threading.Lock()
+        self._taken = False
+
+    def take(self) -> bool:
+        with self._guard:
+            if self._taken:
+                return False
+            self._taken = True
+            return True
+
+
+class _Abandoned(Exception):
+    """A refresh whose request gave up before it started. Nobody waits for its result."""
+
+
+def _refresh_holding(
+    ticket: _Ticket, platform: Platform, state: _Analytics, days: int
+) -> TraceAnalyticsView:
+    """The refresh's thread. It releases the lock when the refresh ends, even if the client
+    has gone away. If the request has already given the lock up, it does nothing at all."""
+    if not ticket.take():
+        raise _Abandoned
     try:
-        now = platform.clock.now()
-        cached = _fresh(state, days, now)
-        if cached is not None:
-            return cached
-        settings = platform.settings
-        since = now - timedelta(days=days)
-        with platform.sessions() as session:
-            analytics = trace_analytics(
-                session,
-                since=since,
-                until=now,
-                stall_minutes=settings.trace_stall_minutes,
-                heatmap_positions=settings.trace_heatmap_positions,
-                stall_list_limit=settings.trace_stall_list_limit,
-                statement_timeout_ms=settings.trace_analytics_statement_timeout_ms,
-            )
-        view = _view(analytics, days=days, since=since, as_of=now)
-        expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
-        state.cache[days] = _Cached(expires_at, view)
-        return view
+        return _refresh(platform, state, days)
     finally:
         state.refreshing.release()
 
 
 async def _run_refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalyticsView:
     """Hand the refresh, holding the lock, to its thread. The lock is released exactly once: by
-    ``_refresh`` once it runs, or here if it never starts (it can't be submitted, or its request
-    is cancelled while it waits in the queue)."""
-    submitted = False
+    the refresh, or here if the refresh hasn't started when the request fails or is cancelled.
+    That covers a refresh queued but whose thread couldn't start: if it runs later, it finds
+    the ticket taken, so it can't release a lock a newer refresh holds."""
+    ticket = _Ticket()
     try:
-        work = _REFRESHER.submit(_refresh, platform, state, days)
-        submitted = True
-    finally:
-        if not submitted:
-            state.refreshing.release()
-    try:
-        return await asyncio.wrap_future(work)
-    except asyncio.CancelledError:
-        if work.cancel():  # still queued: it will never run, so nothing else releases the lock
+        return await asyncio.wrap_future(
+            _REFRESHER.submit(_refresh_holding, ticket, platform, state, days)
+        )
+    except BaseException:
+        if ticket.take():  # the refresh never started, and now never will
             state.refreshing.release()
         raise
 
