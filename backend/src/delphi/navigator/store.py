@@ -10,26 +10,14 @@ dispositions and the console come with #103.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import (
-    Connection,
-    Float,
-    Select,
-    and_,
-    cast,
-    func,
-    literal,
-    null,
-    or_,
-    select,
-    true,
-)
+from sqlalchemy import Connection, Float, Select, and_, cast, func, literal, null, or_, select
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
@@ -425,13 +413,7 @@ class CaseWithPrior:
     opened_at: datetime | None = None
 
 
-def cases_with_prior(
-    session: Session,
-    *,
-    since: datetime,
-    limit: int,
-    kb_version_ids: Collection[int] | None = None,
-) -> list[CaseWithPrior]:
+def cases_with_prior(session: Session, *, since: datetime, limit: int) -> list[CaseWithPrior]:
     """The newest ``limit`` cases opened since ``since`` whose ``prior_components`` hold a
     non-empty ``p_model`` and an anomaly percentile, filtered in SQL before the limit."""
     c = cases.c
@@ -449,7 +431,6 @@ def cases_with_prior(
         )
         .where(
             c.opened_at >= since,
-            true() if kb_version_ids is None else c.kb_version_id.in_(list(kb_version_ids)),
             c.prior_components["p_model"].is_not(None),
             c.prior_components["p_model"] != cast(literal("{}"), JSONB),
             c.prior_components["anomaly_percentile"].as_float().is_not(None),

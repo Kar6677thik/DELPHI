@@ -7095,6 +7095,10 @@
             "type": "integer",
             "title": "Parent Kb Version Id"
           },
+          "base_kb_version_id": {
+            "type": "integer",
+            "title": "Base Kb Version Id"
+          },
           "candidate_kb_version_id": {
             "anyOf": [
               {
@@ -7122,6 +7126,7 @@
           "id",
           "job_id",
           "parent_kb_version_id",
+          "base_kb_version_id",
           "candidate_kb_version_id",
           "report",
           "created_at"

@@ -2451,6 +2451,8 @@ export interface components {
             job_id: string | null;
             /** Parent Kb Version Id */
             parent_kb_version_id: number;
+            /** Base Kb Version Id */
+            base_kb_version_id: number;
             /** Candidate Kb Version Id */
             candidate_kb_version_id: number | null;
             /** Report */

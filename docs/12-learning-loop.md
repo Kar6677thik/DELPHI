@@ -52,16 +52,40 @@ runs; shadow is optional. Guard: promotion is blocked if the held-out log loss i
 parent's by more than 0.02 nats, unless the promoter adds an override reason.
 
 **Implementation (#120).** `delphi.learning.dirichlet` holds the update and the log loss;
-`delphi.learning.run` the job (`RUN_LEARNING`, `POST /learning/runs`). It reads the decided
-sessions and the cases of ACTIVE's lineage that stored their prior (up to
-`DELPHI_LEARNING_MAX_SUBJECTS`), each with its label by docs/05 §8's precedence (a session's and
-a payment case's subject is the payment, an account review's the account). Observations already
-in `learning_contributions` are skipped, so a rerun counts nothing twice; the held-out subjects
-are not recorded, so a later run can learn from them. A payment case's evidence counts under
-the case and its session's probes under the session; a payment case is not scored in the
-hold-out (its belief opens from its session's posterior under another profile). A run with
-nothing new stores its report and no version. `learning_runs` and `learning_contributions` are
-migration 0025 (#120); the promotion guard is still to come.
+`delphi.learning.run` the job (`RUN_LEARNING`, `POST /learning/runs`).
+
+- **What a run reads.** The decided sessions and the cases of ACTIVE's lineage that stored their
+  prior, have a completed observation, have a label other than `UNEXPLAINED`, and that no earlier
+  run learned from. The filters run in SQL, oldest first in keyset batches, up to
+  `DELPHI_LEARNING_MAX_SUBJECTS` sessions and as many cases per run, so each run moves on through
+  the backlog. Each subject takes its label by docs/05 §8's precedence (a session's and a payment
+  case's subject is the payment, an account review's the account).
+- **What a run records.** Every trained subject's (subject, source) pairs go in
+  `learning_contributions`, so no later run reads that subject again. This includes a subject
+  whose label names a hypothesis the KB lacks. The held-out subjects are not recorded, so the
+  next run learns from them.
+- **Runs accumulate.** A run updates the **base**: the newest learning candidate still
+  `CANDIDATE` whose parent is ACTIVE, or ACTIVE when there is none. So run 2 adds to run 1's
+  learning, and promoting the newest candidate carries all of it. Every candidate's parent is
+  ACTIVE, and the held-out loss compares it with ACTIVE.
+- **Cases.** A payment case's evidence counts under the case and its session's probes under the
+  session. A payment case is not scored in the hold-out: its belief opens from its session's
+  posterior under another profile.
+- **Nothing new.** A run with nothing new to learn stores its report and no version.
+- **Safety.** A candidate that fails `validate_kb` fails the run and stores nothing. The run takes
+  advisory lock 61 and its request lock 60 (doc 17), and bounds each statement
+  (`statement_timeout`, `work_mem`). `learning_runs` and `learning_contributions` are migration
+  0026 (#120). The promotion guard is still to come.
+
+**Known limits.**
+- **A later label is not re-learned.** A subject learned under a weak early label, such as the
+  60-day no-complaint maturity label, keeps it: if a label of higher precedence arrives later,
+  that subject is not learned again.
+- **Rejected learning is dropped.** Rejecting the newest candidate drops its own observations;
+  the next run builds on the newest candidate still pending.
+- **Pending learning stops at a new ACTIVE.** When another version becomes ACTIVE (a typology
+  promotion, say), the pending learning candidates no longer have ACTIVE as their parent. Their
+  learning is not carried into the next run.
 
 **Selection-bias note (shown in the diff report):** likelihoods are conditional on h, so the
 probe-selection policy does not bias them. *Which* subjects get labels does depend on the
