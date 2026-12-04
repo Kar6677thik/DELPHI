@@ -4,14 +4,20 @@ with its 60 s cache."""
 
 from __future__ import annotations
 
+import threading
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from datetime import timedelta
-from typing import Any
+from typing import Any, cast
 from uuid import UUID, uuid4
 
 import numpy as np
+import pytest
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import select
 
+from delphi.api.routers import learning
 from delphi.api.security import Principal
 from delphi.engine import entropy_bits
 from delphi.kb.store import get_version
@@ -261,3 +267,77 @@ def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
 
     assert client.get("/api/v1/learning/trace-analytics?days=0").status_code == 422
     assert client.get("/api/v1/learning/trace-analytics?days=366").status_code == 422
+
+
+class _WatchedLock:
+    """A lock that counts the requests that came to wait on it, so the test can let go once
+    they all wait."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._seen = threading.Condition()
+        self.waiting = 0
+
+    def hold(self) -> None:
+        self._lock.acquire()
+
+    def acquire(self, blocking: bool = True, timeout: float = -1) -> bool:
+        with self._seen:
+            self.waiting += 1
+            self._seen.notify_all()
+        return self._lock.acquire(blocking, timeout)
+
+    def release(self) -> None:
+        self._lock.release()
+
+    def wait_for_waiters(self, n: int) -> bool:
+        with self._seen:
+            return self._seen.wait_for(lambda: self.waiting >= n, timeout=10)
+
+
+def test_one_refresh_at_a_time_and_a_bounded_wait(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    client, _ = writer
+    app = cast(FastAPI, client.app)
+    url = "/api/v1/learning/trace-analytics"
+    assert client.get(url).status_code == 200  # the 30-day view, cached
+    env.clock.advance(timedelta(seconds=61))  # and now expired
+    computed: list[int] = []
+    real = learning.trace_analytics
+
+    def counted(*args: Any, **kwargs: Any) -> Any:
+        computed.append(1)
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(learning, "trace_analytics", counted)
+    lock = _WatchedLock()
+    app.state.trace_analytics.refreshing = lock
+    platform = app.state.platform
+
+    def wait_at_most(seconds: float) -> None:
+        settings = platform.settings.model_copy(update={"trace_analytics_wait_s": seconds})
+        app.state.platform = replace(platform, settings=settings)
+
+    # Another refresh is running: a request that waits too long for it is told to come back.
+    lock.hold()
+    wait_at_most(0.05)
+    busy = client.get(url)
+    assert busy.status_code == 429
+    assert busy.json()["code"] == "RATE_LIMITED"
+    assert busy.headers["Retry-After"] == "1"
+    assert computed == []
+
+    # Two requests wait for it; when it ends, one computes and the other takes its view.
+    wait_at_most(10.0)
+    lock.waiting = 0
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        waiting = [pool.submit(client.get, url) for _ in range(2)]
+        assert lock.wait_for_waiters(2)
+        lock.release()
+        responses = [w.result() for w in waiting]
+    assert [r.status_code for r in responses] == [200, 200]
+    assert responses[0].json() == responses[1].json()
+    assert computed == [1]

@@ -2,13 +2,22 @@
 
 ``GET /learning/trace-analytics`` (#122): docs/09 §5's investigator trace analytics over the
 last ``days``. docs/12 §6 computes them on page load and caches them for 60 s
-(``trace_analytics_cache_s``), here per api process and per window. The learning runs (#120),
-the OPE table and the probe-yield chart arrive with their own endpoints.
+(``trace_analytics_cache_s``), here per api process and per window.
+
+One refresh runs at a time per api process, whatever its window: a request that finds no fresh
+view waits for the refresh in progress (holding no database connection) and takes the view it
+cached, or starts the next one. A request that waits longer than ``trace_analytics_wait_s`` gets
+429 ``RATE_LIMITED`` with ``Retry-After``, so the analytics can't tie up the connections sign-in
+and cases need.
+
+The learning runs (#120), the OPE table and the probe-yield chart arrive with their own endpoints.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import math
+import threading
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated
 from uuid import UUID
@@ -19,6 +28,7 @@ from pydantic import BaseModel
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.navigator.api import TraceAnalytics, trace_analytics
+from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.wiring import Platform
 
 router = APIRouter(prefix=API_PREFIX, tags=["learning"])
@@ -133,12 +143,29 @@ class _Cached:
     view: TraceAnalyticsView
 
 
-def _cache(request: Request) -> dict[int, _Cached]:
-    cache: dict[int, _Cached] | None = getattr(request.app.state, "trace_analytics_cache", None)
-    if cache is None:
-        cache = {}
-        request.app.state.trace_analytics_cache = cache
-    return cache
+@dataclass(slots=True)
+class _Analytics:
+    """This api process's views by window, and the lock one refresh at a time holds."""
+
+    refreshing: threading.Lock = field(default_factory=threading.Lock)
+    cache: dict[int, _Cached] = field(default_factory=dict)
+
+
+_STATE_LOCK = threading.Lock()  # guards creating the per-app state
+
+
+def _analytics(request: Request) -> _Analytics:
+    with _STATE_LOCK:
+        state: _Analytics | None = getattr(request.app.state, "trace_analytics", None)
+        if state is None:
+            state = _Analytics()
+            request.app.state.trace_analytics = state
+        return state
+
+
+def _fresh(state: _Analytics, days: int, now: datetime) -> TraceAnalyticsView | None:
+    hit = state.cache.get(days)
+    return hit.view if hit is not None and now < hit.expires_at else None
 
 
 @router.get("/learning/trace-analytics")
@@ -149,21 +176,34 @@ def read_trace_analytics(
 ) -> TraceAnalyticsView:
     platform: Platform = request.app.state.platform
     settings = platform.settings
-    now = platform.clock.now()
-    cache = _cache(request)
-    hit = cache.get(days)
-    if hit is not None and now < hit.expires_at:
-        return hit.view
-    since = now - timedelta(days=days)
-    with platform.sessions() as session:
-        analytics = trace_analytics(
-            session,
-            since=since,
-            until=now,
-            stall_minutes=settings.trace_stall_minutes,
-            heatmap_positions=settings.trace_heatmap_positions,
-            stall_list_limit=settings.trace_stall_list_limit,
+    state = _analytics(request)
+    cached = _fresh(state, days, platform.clock.now())
+    if cached is not None:
+        return cached
+    if not state.refreshing.acquire(timeout=settings.trace_analytics_wait_s):
+        raise DelphiError(
+            "The trace analytics are being computed. Try again shortly.",
+            code=ProblemCode.RATE_LIMITED,
+            headers={"Retry-After": str(math.ceil(settings.trace_analytics_wait_s))},
         )
-    view = _view(analytics, days=days, since=since, as_of=now)
-    cache[days] = _Cached(now + timedelta(seconds=settings.trace_analytics_cache_s), view)
-    return view
+    try:
+        now = platform.clock.now()
+        cached = _fresh(state, days, now)  # the refresh this request waited for
+        if cached is not None:
+            return cached
+        since = now - timedelta(days=days)
+        with platform.sessions() as session:
+            analytics = trace_analytics(
+                session,
+                since=since,
+                until=now,
+                stall_minutes=settings.trace_stall_minutes,
+                heatmap_positions=settings.trace_heatmap_positions,
+                stall_list_limit=settings.trace_stall_list_limit,
+            )
+        view = _view(analytics, days=days, since=since, as_of=now)
+        expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
+        state.cache[days] = _Cached(expires_at, view)
+        return view
+    finally:
+        state.refreshing.release()
