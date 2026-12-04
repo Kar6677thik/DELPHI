@@ -4,19 +4,22 @@
 last ``days``. docs/12 §6 computes them on page load and caches them for 60 s
 (``trace_analytics_cache_s``), here per api process and per window.
 
-One refresh runs at a time per api process, whatever its window: a request that finds no fresh
-view waits for the refresh in progress (holding no database connection) and takes the view it
-cached, or starts the next one. A request that waits longer than ``trace_analytics_wait_s`` gets
-429 ``RATE_LIMITED`` with ``Retry-After``, so the analytics can't tie up the connections sign-in
-and cases need.
+One refresh runs at a time per api process, whatever its window. A request that finds no fresh
+view waits for the refresh in progress in the event loop, holding neither a worker thread nor a
+database connection, then takes the view it cached or runs the next refresh in a thread. A
+request that waits longer than ``trace_analytics_wait_s`` gets 429 ``RATE_LIMITED`` with
+``Retry-After``. So the analytics can't tie up the workers or the connections that sign-in and
+cases need.
 
 The learning runs (#120), the OPE table and the probe-yield chart arrive with their own endpoints.
 """
 
 from __future__ import annotations
 
+import asyncio
 import math
 import threading
+import time
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Annotated
@@ -35,6 +38,7 @@ router = APIRouter(prefix=API_PREFIX, tags=["learning"])
 DEFAULT_DAYS = 30
 MAX_DAYS = 365
 DECIMALS = 6  # docs/16 §1: probabilities and rates
+LOCK_POLL_S = 0.05  # how often a waiting request tries the refresh lock again
 
 
 def _round(x: float | None) -> float | None:
@@ -168,29 +172,29 @@ def _fresh(state: _Analytics, days: int, now: datetime) -> TraceAnalyticsView | 
     return hit.view if hit is not None and now < hit.expires_at else None
 
 
-@router.get("/learning/trace-analytics")
-def read_trace_analytics(
-    request: Request,
-    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
-    days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
-) -> TraceAnalyticsView:
-    platform: Platform = request.app.state.platform
-    settings = platform.settings
-    state = _analytics(request)
-    cached = _fresh(state, days, platform.clock.now())
-    if cached is not None:
-        return cached
-    if not state.refreshing.acquire(timeout=settings.trace_analytics_wait_s):
-        raise DelphiError(
-            "The trace analytics are being computed. Try again shortly.",
-            code=ProblemCode.RATE_LIMITED,
-            headers={"Retry-After": str(math.ceil(settings.trace_analytics_wait_s))},
-        )
+async def _wait_to_refresh(lock: threading.Lock, wait_s: float) -> None:
+    """Take the refresh lock, waiting in the event loop: no worker thread, no connection."""
+    deadline = time.monotonic() + wait_s
+    while not lock.acquire(blocking=False):
+        if time.monotonic() >= deadline:
+            raise DelphiError(
+                "The trace analytics are being computed. Try again shortly.",
+                code=ProblemCode.RATE_LIMITED,
+                headers={"Retry-After": str(math.ceil(wait_s))},
+            )
+        await asyncio.sleep(LOCK_POLL_S)
+
+
+def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalyticsView:
+    """Under the refresh lock, in a thread: the view of the refresh it waited on, or a new one.
+    The lock is released here, so the next refresh starts only once this one has ended, even
+    if its client has gone away."""
     try:
         now = platform.clock.now()
-        cached = _fresh(state, days, now)  # the refresh this request waited for
+        cached = _fresh(state, days, now)
         if cached is not None:
             return cached
+        settings = platform.settings
         since = now - timedelta(days=days)
         with platform.sessions() as session:
             analytics = trace_analytics(
@@ -207,3 +211,20 @@ def read_trace_analytics(
         return view
     finally:
         state.refreshing.release()
+
+
+@router.get("/learning/trace-analytics")
+async def read_trace_analytics(
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+    days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
+) -> TraceAnalyticsView:
+    platform: Platform = request.app.state.platform
+    state = _analytics(request)
+    cached = _fresh(state, days, platform.clock.now())
+    if cached is not None:
+        return cached
+    await _wait_to_refresh(state.refreshing, platform.settings.trace_analytics_wait_s)
+    # Nothing awaits between taking the lock and handing the refresh to its thread, which
+    # releases it.
+    return await asyncio.to_thread(_refresh, platform, state, days)
