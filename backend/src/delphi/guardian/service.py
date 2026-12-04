@@ -63,6 +63,7 @@ from delphi.guardian.procedure import (
     stop_reason,
     takes_fast_path,
 )
+from delphi.guardian.shadow import evaluate_shadow
 from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeMode,
@@ -79,6 +80,7 @@ from delphi.guardian.store import (
     list_probe_runs,
 )
 from delphi.guardian.tables import guardian_sessions, probe_runs
+from delphi.kb.lifecycle import shadow_evaluations, shadow_version
 from delphi.kb.model import UNEXPLAINED, KnowledgeBase
 from delphi.kb.store import StoredVersion, active_version, get_version
 from delphi.navigator import api as navigator
@@ -102,6 +104,7 @@ from delphi.sensing.api import PriorInputs
 from delphi.sim import api as bank
 
 PROFILE = "GUARDIAN_PAYMENT"
+GUARDIAN_SESSION = "GUARDIAN_SESSION"  # shadow_evaluations.subject_type (docs/17)
 FALLBACK_LANGUAGE = "en"
 CALL_STATUS_CONSENT = "call_status"  # kb/sources/probes/CALL_STATUS.yaml requires_consent
 FAIRNESS_WINDOW = timedelta(days=30)  # docs/06 §8: the rolling 30 days of the fairness cap
@@ -843,12 +846,52 @@ class GuardianService:
             entity_id=str(ctx.record.id),
             payload=payload,
         )
+        self._record_shadow(s, ctx, decision)
         # docs/09 §7: the flag is recomputed on every change; a decision is the last one. The
         # check never blocks the decision: if building the pack fails, the flag stays false.
         if self._dd_pack_complete(s, decided.id):
             decided = self._write(s, decided, dd_pack_complete=True)
         publish(s, EventType.GUARDIAN_SESSION_DECIDED, str(ctx.record.id), _event(decided))
         return decided
+
+    def _record_shadow(self, s: Session, ctx: _Context, decision: str) -> None:
+        """docs/11 §5: with a KB version in shadow, evaluate it on this session's observations
+        and store the result. Like the DD-pack check, it never blocks the decision: a failure
+        is logged and stores nothing."""
+        try:
+            with s.begin_nested():
+                shadow_id = shadow_version(s)
+                p_model = ctx.prior_components.get("p_model")
+                q = ctx.prior_components.get("anomaly_percentile")
+                if shadow_id is None or p_model is None or q is None:
+                    return  # nothing in shadow, or no prior to start from (a fail-safe)
+                version = get_version(s, shadow_id)
+                if version is None:
+                    return
+                result = evaluate_shadow(
+                    self._profile(version),
+                    p_model=p_model,
+                    anomaly_percentile=float(q),
+                    runs=list_probe_runs(s, ctx.record.id),
+                    amount_paise=ctx.payment.amount_paise,
+                    vulnerable=ctx.vulnerable,
+                    facts=self._facts(s, ctx),
+                    rng_seed=ctx.record.rng_seed,
+                )
+                s.execute(
+                    shadow_evaluations.insert().values(
+                        kb_version_id=shadow_id,
+                        subject_type=GUARDIAN_SESSION,
+                        subject_id=ctx.record.id,
+                        posterior=result.posterior,
+                        decision=result.decision,
+                        would_select_first=result.would_select_first,
+                        agrees=result.decision == decision,
+                        at=self._clock.now(),
+                    )
+                )
+        except Exception:
+            log.exception("guardian.shadow_evaluation_failed", session_id=str(ctx.record.id))
 
     def _dd_pack_complete(self, s: Session, session_id: UUID) -> bool:
         try:

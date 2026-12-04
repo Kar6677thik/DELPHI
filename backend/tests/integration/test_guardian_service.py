@@ -663,3 +663,70 @@ def test_a_passive_run_starts_before_it_completes(
         ).all()
     assert runs
     assert all(r.started_at <= r.completed_at for r in runs)
+
+
+# ---------------------------------------------------------------- shadow evaluation (#119)
+
+
+def _shadow_of_active(env: Env) -> int:
+    """A SHADOW version identical to ACTIVE: its evaluations must reproduce ACTIVE's."""
+    from delphi.kb.store import KbStatus, active_version, insert_version
+
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        return insert_version(
+            s,
+            env.clock,
+            active.kb,
+            status=KbStatus.SHADOW,
+            change_summary="same",
+            parent_id=active.id,
+        )
+
+
+def _shadow_rows(env: Env) -> list[Any]:
+    with env.owner.connect() as conn:
+        return list(conn.execute(text("SELECT * FROM delphi.shadow_evaluations ORDER BY id")))
+
+
+@pytest.mark.parametrize(
+    ("prior", "outcomes", "decision"),
+    [(GENUINE, CLEAN, "RELEASE"), (DIGITAL_ARREST, SCAM, "PROTECTIVE_HOLD")],
+)
+def test_a_shadow_like_active_reproduces_the_decision(
+    env: Env, prior: str, outcomes: Mapping[str, str], decision: str
+) -> None:
+    """docs/11 §5: the shadow sees the same inputs and outcomes. A shadow identical to ACTIVE
+    stores the session's posterior and decision, and agrees."""
+    version_id = _shadow_of_active(env)
+    result = _run(env, env.service(FixedPrior(prior), outcomes), env.payment(480_000))
+    assert isinstance(result, Decided) and result.session.decision == decision
+    [row] = _shadow_rows(env)
+    assert (row.kb_version_id, row.subject_type, row.subject_id) == (
+        version_id,
+        "GUARDIAN_SESSION",
+        result.session.id,
+    )
+    assert row.decision == decision and row.agrees
+    assert row.posterior == pytest.approx(dict(result.session.posterior or {}))
+
+
+def test_without_a_shadow_nothing_is_recorded(env: Env) -> None:
+    result = _run(env, env.service(FixedPrior(GENUINE), CLEAN), env.payment(480_000))
+    assert isinstance(result, Decided)
+    assert _shadow_rows(env) == []
+
+
+def test_a_failing_shadow_never_blocks_the_decision(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shadow_of_active(env)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the shadow profile is broken")
+
+    monkeypatch.setattr(service_module, "evaluate_shadow", broken)
+    result = _run(env, env.service(FixedPrior(GENUINE), CLEAN), env.payment(480_000))
+    assert isinstance(result, Decided) and result.session.decision == "RELEASE"
+    assert _shadow_rows(env) == []

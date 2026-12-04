@@ -270,8 +270,16 @@ transaction with its audit entries. Entering shadow needs a backtest of the draf
 revision and no other version in shadow. Promotion checks, in order: the draft is IN_SHADOW, the
 approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`),
 and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
-`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too. Recording the
-evaluations on live sessions and case updates is part B, and the page buttons part C.
+`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
+
+**Implementation (#119, part B).** Every Guardian decision, with a version in shadow, stores one
+`shadow_evaluations` row (`delphi.guardian.shadow`): the shadow's prior is built from the
+session's stored `p_model` and `q` under the shadow profile, each completed probe's outcome
+updates it in order (a source or outcome the shadow lacks is skipped), its decision is
+d*(posterior), and `would_select_first` is its greedy plan after the passive phase (`null` if it
+would stop). `agrees` compares its decision with ACTIVE's. It runs in a savepoint inside the
+decision's transaction and never blocks it. Evaluating cases on their updates, and the shadow
+report, are still to come; the page buttons are part C.
 
 ## 7. Demo story S-4 ("the reveal")
 
