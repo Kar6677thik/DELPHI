@@ -73,4 +73,7 @@ probe_runs = Table(
     Column("info_yield_bits", Float),
     _ts("started_at"),
     _ts("completed_at", nullable=True),
+    # docs/06 §10: the planner's E for a run with a propensity (migration 0025, #319). Last,
+    # where the migration's ADD COLUMN puts it.
+    Column("exploration_set", JSONB),
 )
