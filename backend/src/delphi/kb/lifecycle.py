@@ -88,7 +88,7 @@ def shadow_minimum(active: StoredVersion, *, demo: bool) -> int:
 def _locked(session: Session, version_id: int) -> Any:
     k = kb_versions.c
     row = session.execute(
-        select(k.id, k.status, k.parent_id, k.created_by, k.version)
+        select(k.id, k.status, k.parent_id, k.created_by, k.activated_at, k.version)
         .where(k.id == version_id)
         .with_for_update()
     ).one_or_none()
@@ -202,6 +202,14 @@ def rollback(
     target = _locked(session, version_id)
     if KbStatus(target.status) is not KbStatus.RETIRED:
         raise _wrong_state(version_id, target.status, "RETIRED")
+    if target.activated_at is None:
+        # RETIRED without ever serving: a SHADOW the demo reset retired. Bringing it back would
+        # skip promotion's four-eyes and shadow minimum.
+        raise DelphiError(
+            f"KB version {version_id} was never ACTIVE, so it cannot be rolled back to; "
+            "promote it instead.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
     active = _active(session)
     now = clock.now()
     _retire(session, active, now)

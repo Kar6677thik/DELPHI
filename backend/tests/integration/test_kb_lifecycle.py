@@ -6,6 +6,8 @@ minimum, the stale-parent rule), and a RETIRED version can be rolled back."""
 from __future__ import annotations
 
 import json
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
@@ -21,7 +23,7 @@ from delphi.kb.store import KbStatus, active_version, get_version, insert_versio
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
-from delphi.scout.api import typology_drafts
+from delphi.scout.api import shadow_draft, typology_drafts
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -311,6 +313,52 @@ def test_only_a_retired_version_is_rolled_back(
 ) -> None:
     refused = _post(as_user(), f"{KB}/{env.kb_version_id}/rollback", {"reason": "why"})
     assert refused.status_code == 409 and refused.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_a_version_that_was_never_active_is_not_rolled_back(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+) -> None:
+    """#347 review: the demo reset retires a leftover SHADOW; RETIRED alone does not make it a
+    version that once served, so rolling back to it would skip promotion's checks."""
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        never = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="old shadow"
+        )
+    refused = _post(as_user(), f"{KB}/{never}/rollback", {"reason": "why"})
+    assert refused.status_code == 409 and "never ACTIVE" in refused.json()["detail"]
+
+
+def test_a_reject_racing_a_shadow_waits_and_then_refuses(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#347 review: a reject of the version waits for the shadow that is creating it, then sees
+    its draft and refuses, so a version is never REJECTED under a draft still IN_SHADOW."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    user_id = editor.app.dependency_overrides[current_principal]().user_id  # type: ignore[attr-defined]
+    results: list[Any] = []
+    with env.sessions.begin() as s:  # holds the lifecycle lock until it commits
+        active = active_version(s)
+        assert active is not None
+        row = shadow_draft(s, env.clock, active, candidate, by=user_id)
+        version_id = row.shadow_kb_version_id
+        racer = threading.Thread(
+            target=lambda: results.append(
+                _post(editor, f"{KB}/{version_id}/reject", {"reason": "x"})
+            )
+        )
+        racer.start()
+        time.sleep(0.5)  # the reject is now waiting on the lock
+        assert results == []
+    racer.join(10)
+    [answer] = results
+    assert answer.status_code == 409 and "reject the draft" in answer.json()["detail"]
+    assert editor.get(f"{KB}/{version_id}").json()["status"] == "SHADOW"
 
 
 def test_the_shadow_report_compares_the_shadow_with_active(

@@ -262,7 +262,8 @@ draft.
   happens in one transaction, with an audit entry.
 - Queue items attributed to the new typology under the new ACTIVE version leave the unexplained
   queue.
-- Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason.
+- Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
+  version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);

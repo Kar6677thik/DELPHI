@@ -22,7 +22,7 @@ from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.diff import DiffOp, diff_content
 from delphi.kb.export import export_zip
-from delphi.kb.lifecycle import promote, reject, rollback
+from delphi.kb.lifecycle import lifecycle_lock, promote, reject, rollback
 from delphi.kb.store import (
     KbStatus,
     StoredVersion,
@@ -225,6 +225,9 @@ def reject_kb_version(
     rejected with its draft (`POST /typology-drafts/{id}/reject`)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
+        # Before the linked-draft check: a draft entering shadow meanwhile waits, so a version
+        # is never rejected while its draft stays IN_SHADOW.
+        lifecycle_lock(session)
         t = typology_drafts.c
         if (
             session.execute(select(t.id).where(t.shadow_kb_version_id == version_id)).first()
