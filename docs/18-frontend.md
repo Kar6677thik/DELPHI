@@ -53,6 +53,22 @@ median and p90 resolution times, DELPHI's yield per probe, and label coverage. E
 with a caption and a `role="img"` label that states its values; the charts take no keyboard focus
 (the figure is one image to assistive technology), and every value is also in the tables.
 
+**Learning (#122):** `/learning` shows the investigator trace analytics (doc 09 §5) from
+`GET /learning/trace-analytics?days=`, over the last 7, 30 (the default) or 90 days, with the
+window's dates in IST:
+- three figures, each with what it counts: the agreement rate with the console's top-ranked
+  source, the share of cases that stalled (with the stall threshold), and the uncertainty
+  reduced per investigator minute (bits over evidence minutes);
+- the order heatmap: a table with a row per source (most requested first) and a column per
+  position in the case, up to the furthest one requested. The last column reads "N+" when it
+  pools later requests. Each cell shows its count; its shade (one hue, the accent) only repeats
+  it;
+- the longest stalls, each linking to its case, and the median time to disposition by case type.
+
+A window with no investigator activity says so instead of showing empty tables. The api caches
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The learning runs and their
+diff reports (#120), the OPE table and the probe yield chart are added as their endpoints land.
+
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
   of 50, then "50+"; there is no count endpoint), "Run the Scout now" (`POST /scout/runs`, `fde`),
