@@ -129,3 +129,21 @@ def test_the_virtual_clock_only_moves_forward() -> None:
     assert clock.now() == t0 + timedelta(minutes=5)
     with pytest.raises(ValueError):
         clock.advance_to(t0)
+
+
+def test_a_fork_keeps_a_payees_history_and_its_own_payments(dataset: Dataset) -> None:
+    """#343 review: forking a bank that recorded payments into a payee with history keeps the
+    history, then the additions, for that payee."""
+    base = BankState.at_history_end(dataset).fork()  # the history becomes the read-only base
+    item = next(
+        i for i in eval_stream(dataset) if base.paid_into_before.get(i.payment.payee_account_id)
+    )
+    payee = item.payment.payee_account_id
+    history = tuple(base.paid_into_before[payee])
+    bank = base.fork()
+    view = bank.view(item)
+    bank.record_payment(view)
+    again = bank.fork()
+    expected = (*history, (view.initiated_at, view.customer_id))
+    assert tuple(again._paid_into_payee(payee)) == expected
+    assert tuple(bank._paid_into_payee(payee)) == expected  # the same before the fork
