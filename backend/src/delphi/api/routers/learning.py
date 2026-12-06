@@ -14,7 +14,8 @@ progress in the event loop, holding neither a thread nor a database connection, 
 view it cached or runs the next refresh. A request that waits longer than
 ``trace_analytics_wait_s`` gets 429 ``RATE_LIMITED`` with ``Retry-After``, and each statement of a
 refresh is cut off after ``trace_analytics_statement_timeout_ms``. So the analytics can't tie up
-the threads or the database that sign-in and cases need.
+the threads or the database that sign-in and cases need. A refresh reads one snapshot (a
+read-only REPEATABLE READ transaction), so its figures always agree with each other.
 
 The OPE table and the probe-yield chart arrive with their own endpoints.
 """
@@ -34,6 +35,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
+from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
@@ -274,6 +276,10 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
     settings = platform.settings
     since = now - timedelta(days=days)
     with platform.sessions() as session:
+        # One snapshot for every query of the refresh: under READ COMMITTED a trace event that
+        # commits between the stall queries could give a count and a list that disagree, and
+        # the cache would keep them for 60 s. The first statement, as ``replay_snapshot`` does.
+        session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"))
         analytics = trace_analytics(
             session,
             since=since,
