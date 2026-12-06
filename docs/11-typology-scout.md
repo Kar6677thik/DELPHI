@@ -252,7 +252,8 @@ draft.
 
 ## 6. Promotion (`PROMOTED`) — four-eyes
 
-- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 in DEMO mode**).
+- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 when
+  `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`).
 - Requires an approver with role FDE_ENGINEER or ADMIN who has **never edited any revision** of
   the draft (`typology_drafts.editors`).
 - Requires the shadow KB version's `parent_id` to still be the current ACTIVE (stale-parent
@@ -261,7 +262,18 @@ draft.
   happens in one transaction, with an audit entry.
 - Queue items attributed to the new typology under the new ACTIVE version leave the unexplained
   queue.
-- Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason.
+- Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
+  version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
+
+**Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
+(`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
+`delphi.scout.drafts` the draft's (`shadow_draft`, `promote_draft`, `reject_draft`), each in one
+transaction with its audit entries. Entering shadow needs a backtest of the draft's current
+revision and no other version in shadow. Promotion checks, in order: the draft is IN_SHADOW, the
+approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`),
+and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
+`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too. Recording the
+evaluations on live sessions and case updates is part B, and the page buttons part C.
 
 ## 7. Demo story S-4 ("the reveal")
 

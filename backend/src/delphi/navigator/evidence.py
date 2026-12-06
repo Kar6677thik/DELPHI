@@ -22,14 +22,26 @@ The narrative job (docs/15) and the simulated outreach call come next (#102 part
 from __future__ import annotations
 
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import any_, bindparam, select, update
-from sqlalchemy.dialects.postgresql import ARRAY
+from sqlalchemy import (
+    and_,
+    any_,
+    bindparam,
+    cast,
+    exists,
+    literal,
+    or_,
+    select,
+    true,
+    tuple_,
+    update,
+)
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
@@ -41,7 +53,7 @@ from delphi.kb.store import get_version
 from delphi.navigator.console import belief_vector, case_profile, console, recommend
 from delphi.navigator.disposition import vulnerable_payer
 from delphi.navigator.evidence_adapters import ADAPTERS, EvidenceSubject
-from delphi.navigator.store import CaseRecord, CaseStatus, get_case
+from delphi.navigator.store import CaseRecord, CaseStatus, CaseWithPrior, get_case
 from delphi.navigator.tables import cases, evidence_records
 from delphi.navigator.traces import TraceType, record_trace
 from delphi.platform.audit import ActorType, record
@@ -50,7 +62,7 @@ from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
 from delphi.platform.jobs import JobStatus, JobType, enqueue
-from delphi.platform.labels import LabelRow, replace_label
+from delphi.platform.labels import LabelRow, labels, replace_label
 from delphi.platform.tables import jobs
 from delphi.probes.api import EVIDENCE_CLASSIFIERS, RECORDED_EVIDENCE
 from delphi.sim import api as bank
@@ -140,6 +152,73 @@ def current_outcomes_by_case(
         for r in rows:
             found[r.case_id].append((r.source_key, r.outcome))
     return found
+
+
+def learnable_cases(
+    session: Session,
+    *,
+    kb_version_ids: Collection[int],
+    after: tuple[datetime, UUID] | None,
+    limit: int,
+    known_by: datetime,
+    unread: Callable[[Any], Any],
+) -> list[CaseWithPrior]:
+    """For a learning run (docs/12 §2): up to ``limit`` cases of ``kb_version_ids``, oldest
+    first after the keyset ``after`` (``opened_at``, id), that stored their prior, have a
+    current record with an outcome, whose subject (the payment, else the account) has a label
+    other than UNEXPLAINED known by ``known_by``, and for whose id column ``unread`` (the
+    caller's condition) holds. The filters run in SQL, so the limit counts only cases a run can
+    learn from."""
+    c, e, lb = cases.c, evidence_records.c, labels.c
+    labelled = or_(
+        and_(lb.subject_type == "PAYMENT", lb.subject_id == c.subject_payment_id),
+        and_(
+            c.subject_payment_id.is_(None),
+            lb.subject_type == "ACCOUNT",
+            lb.subject_id == c.subject_account_id,
+        ),
+    )
+    query = (
+        select(
+            c.id,
+            c.type,
+            c.subject_payment_id,
+            c.subject_account_id,
+            c.guardian_session_id,
+            c.prior_components,
+            c.unexplained,
+            c.amount_at_stake_paise,
+            c.opened_at,
+        )
+        .where(
+            c.opened_at.is_not(None),
+            c.kb_version_id.in_(list(kb_version_ids)),
+            c.prior_components["p_model"].is_not(None),
+            c.prior_components["p_model"] != cast(literal("{}"), JSONB),
+            c.prior_components["anomaly_percentile"].as_float().is_not(None),
+            exists().where(e.case_id == c.id, e.superseded_by.is_(None), e.outcome.is_not(None)),
+            exists().where(labelled, lb.hypothesis_key != UNEXPLAINED, lb.known_at <= known_by),
+            unread(c.id),
+            true() if after is None else tuple_(c.opened_at, c.id) > tuple_(*after),
+        )
+        .order_by(c.opened_at, c.id)
+        .limit(limit)
+    )
+    return [
+        CaseWithPrior(
+            r.id,
+            r.type,
+            r.subject_payment_id,
+            r.subject_account_id,
+            r.guardian_session_id,
+            {str(h): float(v) for h, v in r.prior_components["p_model"].items()},
+            float(r.prior_components["anomaly_percentile"]),
+            bool(r.unexplained),
+            int(r.amount_at_stake_paise),
+            r.opened_at,
+        )
+        for r in session.execute(query)
+    ]
 
 
 def observed_sources(session: Session, case_id: UUID) -> frozenset[str]:

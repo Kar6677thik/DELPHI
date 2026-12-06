@@ -6,7 +6,7 @@ first, keyset-paged on ``(started_at, id)``. Nothing here changes a session.
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,12 +22,14 @@ from sqlalchemy import (
     bindparam,
     cast,
     column,
+    exists,
     func,
     literal,
     null,
     or_,
     select,
     true,
+    tuple_,
 )
 from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
@@ -35,6 +37,8 @@ from sqlalchemy.orm import Session
 
 from delphi.guardian.store import SessionStatus
 from delphi.guardian.tables import guardian_sessions, probe_runs
+from delphi.kb.model import UNEXPLAINED
+from delphi.platform.labels import labels
 from delphi.sim import api as bank
 
 
@@ -288,6 +292,55 @@ def decided_sessions_with_prior(
             r.decided_at,
         )
         for r in rows[:limit]
+    ]
+
+
+def learnable_sessions(
+    conn: Connection | Session,
+    *,
+    kb_version_ids: Collection[int],
+    after: tuple[datetime, UUID] | None,
+    limit: int,
+    known_by: datetime,
+    unread: Callable[[Any], Any],
+) -> list[DecidedSession]:
+    """For a learning run (docs/12 §2): up to ``limit`` decided sessions of ``kb_version_ids``,
+    oldest first after the keyset ``after`` (``decided_at``, id), that stored their prior, have
+    a completed probe, whose payment has a label other than UNEXPLAINED known by ``known_by``,
+    and for whose id column ``unread`` (the caller's condition) holds. The filters run in SQL, so
+    the limit counts only sessions a run can learn from."""
+    g, pr, lb = guardian_sessions.c, probe_runs.c, labels.c
+    query = (
+        select(g.id, g.payment_id, g.p_model, g.anomaly_percentile, g.unexplained, g.decided_at)
+        .where(
+            g.status == SessionStatus.DECIDED.value,
+            g.decided_at.is_not(None),
+            g.p_model.is_not(None),
+            g.anomaly_percentile.is_not(None),
+            g.kb_version_id.in_(list(kb_version_ids)),
+            exists().where(pr.session_id == g.id, pr.outcome.is_not(None)),
+            exists().where(
+                lb.subject_type == "PAYMENT",
+                lb.subject_id == g.payment_id,
+                lb.hypothesis_key != UNEXPLAINED,
+                lb.known_at <= known_by,
+            ),
+            unread(g.id),
+            true() if after is None else tuple_(g.decided_at, g.id) > tuple_(*after),
+        )
+        .order_by(g.decided_at, g.id)
+        .limit(limit)
+    )
+    return [
+        DecidedSession(
+            r.id,
+            r.payment_id,
+            {str(h): float(v) for h, v in r.p_model.items()},
+            float(r.anomaly_percentile),
+            bool(r.unexplained),
+            r.decided_at,
+        )
+        for r in conn.execute(query)
     ]
 
 

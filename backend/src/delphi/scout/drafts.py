@@ -43,6 +43,7 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from delphi.kb.issues import Issue
+from delphi.kb.lifecycle import lifecycle_lock, promote, reject, shadow_version
 from delphi.kb.model import (
     Context,
     F3Stage,
@@ -52,6 +53,7 @@ from delphi.kb.model import (
     LikelihoodRow,
     LossTable,
 )
+from delphi.kb.store import KbStatus, StoredVersion, insert_version
 from delphi.kb.validate import validate_kb
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
@@ -367,3 +369,136 @@ def record_backtest(
             payload={"revision": revision, "attributed": report.get("attributed")},
         )
     return done is not None
+
+
+# ---------------------------------------------------------------------- shadow and promotion
+
+
+def _transition(session: Session, clock: Clock, row: Any, by: UUID, **values: Any) -> None:
+    session.execute(
+        update(typology_drafts)
+        .where(typology_drafts.c.id == row.id)
+        .values(**values, updated_at=clock.now(), version=row.version + 1)
+    )
+
+
+def shadow_draft(
+    session: Session, clock: Clock, active: StoredVersion, draft_id: UUID, *, by: UUID
+) -> Any:
+    """docs/11 §5: a BACKTESTED draft enters shadow. ACTIVE + the draft becomes a SHADOW KB
+    version (parent: ACTIVE), and the draft is IN_SHADOW. The backtest must be of the current
+    revision; at most one version is in shadow at a time (docs/07 §1)."""
+    lifecycle_lock(session)
+    row = _row(session, draft_id, lock=True)
+    if DraftStatus(row.status) is not DraftStatus.BACKTESTED:
+        raise DelphiError(
+            f"A draft that is {row.status} cannot enter shadow; backtest it first.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if row.backtested_revision != row.revision:
+        raise DelphiError(
+            "The backtest is of an earlier revision; backtest the current one first.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if shadow_version(session) is not None:
+        raise DelphiError(
+            "Another KB version is in shadow; promote or reject it first.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    spec = stored_spec(row)
+    kb, issues = candidate_kb(active.kb, spec)
+    if kb is None or issues:
+        raise DraftInvalidError(issues)
+    version_id = insert_version(
+        session,
+        clock,
+        kb,
+        status=KbStatus.SHADOW,
+        change_summary=f"Typology {spec.key}: {spec.name} (draft {draft_id}, revision "
+        f"{row.revision})",
+        parent_id=active.id,
+        created_by=by,
+    )
+    _transition(
+        session,
+        clock,
+        row,
+        by,
+        status=DraftStatus.IN_SHADOW.value,
+        shadow_kb_version_id=version_id,
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="scout.draft.shadowed",
+        entity_type="typology_draft",
+        entity_id=str(draft_id),
+        payload={"revision": row.revision, "kb_version_id": version_id},
+    )
+    return _row(session, draft_id)
+
+
+def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, demo: bool) -> Any:
+    """docs/11 §6: the draft's SHADOW version becomes ACTIVE, approved by someone who never
+    edited any revision of it (four-eyes, even for an ADMIN), once it has enough shadow
+    evaluations and its parent is still ACTIVE. The draft is PROMOTED, so its cluster's items
+    leave the unexplained queue (docs/11 §1)."""
+    lifecycle_lock(session)  # before the draft is read; `promote` takes it again (re-entrant)
+    row = _row(session, draft_id, lock=True)
+    if DraftStatus(row.status) is not DraftStatus.IN_SHADOW or row.shadow_kb_version_id is None:
+        raise DelphiError(
+            f"A draft that is {row.status} cannot be promoted; put it in shadow first.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    promoted = promote(
+        session,
+        clock,
+        row.shadow_kb_version_id,
+        by=by,
+        demo=demo,
+        not_by=row.editors,
+    )
+    _transition(session, clock, row, by, status=DraftStatus.PROMOTED.value, approved_by=by)
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="scout.draft.promoted",
+        entity_type="typology_draft",
+        entity_id=str(draft_id),
+        payload={"kb_version_id": promoted.id},
+    )
+    return _row(session, draft_id)
+
+
+REJECTABLE = EDITABLE | {DraftStatus.IN_SHADOW}
+
+
+def reject_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, reason: str) -> Any:
+    """docs/11 §2: reject a draft, with a reason. One in shadow takes its SHADOW version with
+    it (REJECTED, docs/07 §1)."""
+    if not reason.strip():
+        raise DelphiError("A rejection needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    row = _row(session, draft_id, lock=True)
+    if DraftStatus(row.status) not in REJECTABLE:
+        raise DelphiError(
+            f"A draft that is {row.status} cannot be rejected.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if DraftStatus(row.status) is DraftStatus.IN_SHADOW and row.shadow_kb_version_id is not None:
+        reject(session, clock, row.shadow_kb_version_id, by=by, reason=reason)
+    _transition(session, clock, row, by, status=DraftStatus.REJECTED.value, rejected_reason=reason)
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="scout.draft.rejected",
+        entity_type="typology_draft",
+        entity_id=str(draft_id),
+        payload={"reason": reason},
+    )
+    return _row(session, draft_id)

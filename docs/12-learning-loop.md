@@ -30,8 +30,14 @@ w = 1.0  (all label sources; configurable per label_source)
 decay = 1.0 by default (no forgetting); 0.98 available for drift experiments
 ```
 
-Then rescale: if Σ α_new[a][h*] > max_ess (500), multiply the row by 500 / Σ. The floor
-α ≥ 0.01 always applies.
+Then cap and floor the row together. Its total is S = Σ α_new[a][h*] held in the validator's
+ESS bounds [2, max_ess (500)]. The
+floor is α ≥ 0.01, raised to `PROB_FLOOR` (1e-4, doc 07) × S where that is higher: at an ESS of
+500, α = 0.01 would be a probability of 2e-5, which the KB validator refuses. An α below the floor
+is set to it, and the other α share what is left of S in proportion to their values, repeated
+until none is below. So a learned row's ESS stays within [2, max_ess] (an extreme decay or a tiny
+label weight cannot shrink it below 2) and every probability is on or above the floor; flooring after rescaling would push the total past the cap
+(`delphi.learning.dirichlet`, #120).
 
 **Output:** a new KB version with status `CANDIDATE`, `change_summary` = "Learning run {id}:
 {n} labelled subjects, {m} observations", and an attached **diff report**:
@@ -45,6 +51,51 @@ Then rescale: if Σ α_new[a][h*] > max_ess (500), multiply the row by 500 / Σ.
 **Promotion:** manual, FDE_ENGINEER/ADMIN. CANDIDATE → ACTIVE directly is allowed for learning
 runs; shadow is optional. Guard: promotion is blocked if the held-out log loss is worse than the
 parent's by more than 0.02 nats, unless the promoter adds an override reason.
+
+**Implementation (#120).** `delphi.learning.dirichlet` holds the update and the log loss;
+`delphi.learning.run` the job (`RUN_LEARNING`, `POST /learning/runs`).
+
+- **What a run reads.** The decided sessions and the cases of ACTIVE's lineage that stored their
+  prior, have a completed observation, have a label other than `UNEXPLAINED` known by the run's
+  time, and that no earlier run learned from or skipped under the current ACTIVE. The filters
+  run in SQL, oldest first in keyset batches, up to
+  `DELPHI_LEARNING_MAX_SUBJECTS` sessions and as many cases per run, so each run moves on through
+  the backlog. Each subject takes its label by docs/05 §8's precedence among the labels known by
+  then (a session's and a payment case's subject is the payment, an account review's the
+  account).
+- **What a run records.** Each observation the update counted goes in `learning_contributions`
+  as (subject, source), so no later run reads that subject again. An observation the update skips
+  (no row for the hypothesis, an unknown outcome) is not recorded as learned. A subject whose
+  label names a hypothesis ACTIVE lacks neither trains nor takes a held-out place. A subject that
+  taught nothing goes in `learning_skips` under the current ACTIVE, so later runs move on past it
+  and read it again only once ACTIVE changes (a new typology, say). The held-out subjects are
+  not recorded, so the next run learns from them.
+- **Runs accumulate.** A run updates the **base**: the newest learning candidate still
+  `CANDIDATE` or `SHADOW` whose parent is ACTIVE, or ACTIVE when there is none. So run 2 adds to run 1's
+  learning, and promoting the newest candidate carries all of it. Every candidate's parent is
+  ACTIVE, and the held-out loss compares it with ACTIVE.
+- **Cases.** A payment case's evidence counts under the case and its session's probes under the
+  session. A payment case is not scored in the hold-out: its belief opens from its session's
+  posterior under another profile.
+- **Nothing new.** A run with nothing new to learn stores its report and no version.
+- **Safety.** A candidate that fails `validate_kb` fails the run and stores nothing. The run takes
+  advisory lock 61 and its request lock 60 (doc 17), and bounds each statement
+  (`statement_timeout`, `work_mem`, set after the run lock). A job stores at most one run
+  (`learning_runs.job_id` is unique): a retried job returns the run it already stored.
+  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120). The
+  promotion guard is still to come.
+
+**Known limits.**
+- **A later label is not re-learned.** A subject learned under a weak early label, such as the
+  60-day no-complaint maturity label, keeps it: if a label of higher precedence arrives later,
+  that subject is not learned again.
+- **A late observation is not learned.** "Already learned" is checked per subject: once a
+  subject has a contribution, an observation that arrives for it later is not read.
+- **Rejected learning is dropped.** Rejecting the newest candidate drops its own observations;
+  the next run builds on the newest candidate still pending.
+- **Pending learning stops at a new ACTIVE.** When another version becomes ACTIVE (a typology
+  promotion, say), the pending learning candidates no longer have ACTIVE as their parent. Their
+  learning is not carried into the next run.
 
 **Selection-bias note (shown in the diff report):** likelihoods are conditional on h, so the
 probe-selection policy does not bias them. *Which* subjects get labels does depend on the

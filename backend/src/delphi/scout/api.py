@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from delphi.scout.drafts import (
+    EDITABLE,
     DraftInvalidError,
     DraftPatch,
     DraftSpec,
@@ -12,6 +13,9 @@ from delphi.scout.drafts import (
     edit_draft,
     get_draft,
     list_drafts,
+    promote_draft,
+    reject_draft,
+    shadow_draft,
     stored_spec,
     validate_draft,
 )
@@ -28,6 +32,7 @@ from delphi.scout.run import run_scout
 from delphi.scout.tables import scout_clusters, typology_drafts
 
 __all__ = [
+    "EDITABLE",
     "DraftInvalidError",
     "DraftPatch",
     "DraftSpec",
@@ -42,10 +47,13 @@ __all__ = [
     "edit_draft",
     "get_draft",
     "list_drafts",
+    "promote_draft",
     "queue_item",
     "queue_items",
+    "reject_draft",
     "run_scout",
     "scout_clusters",
+    "shadow_draft",
     "stored_spec",
     "typology_drafts",
     "validate_draft",
