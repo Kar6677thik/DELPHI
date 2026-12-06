@@ -30,6 +30,8 @@ CHASE_RETRACE_LOCK_KEY = 56  # one CHASE_RETRACE re-trace batch at a time (docs/
 BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)
 EVALUATION_REQUEST_LOCK_KEY = 58  # queuing RUN_EVALUATION: one evaluation at a time (docs/22)
 KB_LIFECYCLE_LOCK_KEY = 59  # entering shadow, promotion, rollback: one at a time (docs/07 §1)
+LEARNING_REQUEST_LOCK_KEY = 60  # queuing RUN_LEARNING: one learning run at a time (docs/12 §2)
+LEARNING_RUN_LOCK_KEY = 61  # running RUN_LEARNING: one run reads and records at a time
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -49,4 +51,6 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "backtest": BACKTEST_LOCK_KEY,
     "evaluation_request": EVALUATION_REQUEST_LOCK_KEY,
     "kb_lifecycle": KB_LIFECYCLE_LOCK_KEY,
+    "learning_request": LEARNING_REQUEST_LOCK_KEY,
+    "learning_run": LEARNING_RUN_LOCK_KEY,
 }
