@@ -316,6 +316,28 @@ class _WatchedLock:
             return self._seen.wait_for(lambda: len(self.tried) >= n, timeout=10)
 
 
+def test_a_refresh_reads_one_snapshot(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """CodeRabbit's review: every query of a refresh sees one snapshot, so the stall count and
+    the stall list can't disagree. The transaction is read-only REPEATABLE READ."""
+    client, _ = writer
+    seen: list[tuple[str, str]] = []
+    real = learning.trace_analytics
+
+    def watched(session: Any, **kwargs: Any) -> Any:
+        isolation = session.execute(text("SHOW transaction_isolation")).scalar_one()
+        read_only = session.execute(text("SHOW transaction_read_only")).scalar_one()
+        seen.append((isolation, read_only))
+        return real(session, **kwargs)
+
+    monkeypatch.setattr(learning, "trace_analytics", watched)
+    assert client.get("/api/v1/learning/trace-analytics").status_code == 200
+    assert seen == [("repeatable read", "on")]
+
+
 def test_one_refresh_at_a_time_and_a_bounded_wait(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811

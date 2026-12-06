@@ -197,7 +197,8 @@ reuses its view (or runs the next refresh). After `DELPHI_TRACE_ANALYTICS_WAIT_S
 refresh lock when the refresh ends, even if its client has gone; a refresh cancelled before it
 starts releases the lock too. Each of a refresh's statements is cut off after
 `DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000), and a refresh cut off fails its request. So
-the analytics can't tie up the workers or the connections that sign-in and cases need. `RUN_LEARNING`
-(#120) calls the same function.
+the analytics can't tie up the workers or the connections that sign-in and cases need. A refresh
+reads one snapshot (a read-only REPEATABLE READ transaction), so its figures always agree with
+each other. `RUN_LEARNING` (#120) calls the same function.
 **Imitation learning from traces is out of scope** for the PoC (doc 01 §4). The traces are
 stored in a form that supports it later (ordered events with the shown ranks).
