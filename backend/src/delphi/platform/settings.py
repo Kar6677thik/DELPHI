@@ -190,6 +190,12 @@ class Settings(BaseSettings):
     ope_bootstrap_resamples: int = Field(default=1_000, ge=100, le=100_000)
     ope_min_ess: float = Field(default=30.0, gt=0)
     ope_min_support_coverage: float = Field(default=0.5, gt=0, le=1)
+    # RUN_LEARNING's Dirichlet update (docs/12 §2): no forgetting by default (0.98 for drift
+    # experiments), the ESS cap, the held-out share, and how many sessions and cases it reads.
+    learning_decay: float = Field(default=1.0, gt=0, le=1)
+    learning_max_ess: float = Field(default=500.0, ge=2, le=500)
+    learning_holdout_share: float = Field(default=0.2, ge=0, lt=1)
+    learning_max_subjects: int = Field(default=50_000, ge=1, le=1_000_000)
     # Investigator trace analytics on the Learning page (docs/09 §5, docs/12 §6, #122).
     trace_stall_minutes: float = Field(default=10.0, gt=0, le=24 * 60)
     trace_heatmap_positions: int = Field(default=8, ge=2, le=50)

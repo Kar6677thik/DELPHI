@@ -116,6 +116,7 @@ def create_app(
     )
     app.add_middleware(WebSecurityMiddleware, public_origin=s.public_origin)
     app.add_middleware(RequestContextMiddleware)
+    # In this order (the routes' order in the OpenAPI document).
     for module in (
         platform,
         status,
@@ -134,8 +135,8 @@ def create_app(
         guardian,
         phone,
         evaluations,
-        metrics,
         learning,
+        metrics,
     ):
         app.include_router(module.router)
     # Last: the SPA catch-all must not shadow any API route.

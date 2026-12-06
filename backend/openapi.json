@@ -958,6 +958,155 @@
         }
       }
     },
+    "/api/v1/kb/versions/{version_id}/promote": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Promote Kb Version",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409\n`KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below\n`scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver\nedited the typology draft it came from (or, for any other version, created it), and\n`INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first).",
+        "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/versions/{version_id}/rollback": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Rollback Kb Version",
+        "description": "RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.",
+        "operationId": "rollback_kb_version_api_v1_kb_versions__version_id__rollback_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/versions/{version_id}/reject": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Reject Kb Version",
+        "description": "CANDIDATE or SHADOW → REJECTED (docs/07 §1). A typology draft's SHADOW version is\nrejected with its draft (`POST /typology-drafts/{id}/reject`).",
+        "operationId": "reject_kb_version_api_v1_kb_versions__version_id__reject_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptionalReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/kb/versions/{version_id}/diff": {
       "get": {
         "tags": [
@@ -2503,6 +2652,148 @@
         }
       }
     },
+    "/api/v1/typology-drafts/{draft_id}/shadow": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Shadow Typology Draft",
+        "description": "docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside\nACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,\nor while another version is in shadow; 422 with `errors` if it breaks a KB rule.",
+        "operationId": "shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/promote": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Promote Typology Draft",
+        "description": "docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the\ndraft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even\nan ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,\n`…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and\n`INVALID_STATE_TRANSITION` unless it is IN_SHADOW.",
+        "operationId": "promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/reject": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Reject Typology Draft",
+        "description": "Reject a draft with a reason; one in shadow takes its SHADOW version with it. 409 for a\ndraft already promoted, rejected or superseded.",
+        "operationId": "reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectDraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/guardian/sessions": {
       "get": {
         "tags": [
@@ -3214,24 +3505,73 @@
         }
       }
     },
-    "/api/v1/metrics/summary": {
-      "get": {
+    "/api/v1/learning/runs": {
+      "post": {
         "tags": [
-          "metrics"
+          "learning"
         ],
-        "summary": "Read Summary",
-        "operationId": "read_summary_api_v1_metrics_summary_get",
+        "summary": "Start Learning Run",
+        "description": "Queue `RUN_LEARNING` (202 with the job): a CANDIDATE KB version and its diff report from\nthe labelled sessions and cases not yet learned from (docs/12 §2). 409\n`JOB_ALREADY_RUNNING` while one is queued or running.",
+        "operationId": "start_learning_run_api_v1_learning_runs_post",
         "parameters": [
           {
-            "name": "hours",
-            "in": "query",
-            "required": false,
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
             "schema": {
-              "type": "integer",
-              "maximum": 720,
-              "minimum": 1,
-              "default": 24,
-              "title": "Hours"
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/learning/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Learning Run",
+        "description": "A run with its diff report: rows changed (old and new mean, KL, observations), the\nheld-out log loss under the parent and the candidate, and the selection-bias note.",
+        "operationId": "read_learning_run_api_v1_learning_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
             }
           }
         ],
@@ -3241,7 +3581,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/MetricsSummary"
+                  "$ref": "#/components/schemas/LearningRunView"
                 }
               }
             }
@@ -3287,6 +3627,51 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/TraceAnalyticsView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/metrics/summary": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Read Summary",
+        "operationId": "read_summary_api_v1_metrics_summary_get",
+        "parameters": [
+          {
+            "name": "hours",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 720,
+              "minimum": 1,
+              "default": 24,
+              "title": "Hours"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MetricsSummary"
                 }
               }
             }
@@ -5308,6 +5693,40 @@
             ],
             "title": "Backtested Revision"
           },
+          "shadow_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Kb Version Id"
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "rejected_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejected Reason"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -5341,6 +5760,9 @@
           "last_edited_by",
           "backtest_report",
           "backtested_revision",
+          "shadow_kb_version_id",
+          "approved_by",
+          "rejected_reason",
           "created_at",
           "updated_at",
           "version",
@@ -6771,6 +7193,67 @@
         ],
         "title": "KbVersionView"
       },
+      "LearningRunView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "parent_kb_version_id": {
+            "type": "integer",
+            "title": "Parent Kb Version Id"
+          },
+          "base_kb_version_id": {
+            "type": "integer",
+            "title": "Base Kb Version Id"
+          },
+          "candidate_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Kb Version Id"
+          },
+          "report": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Report"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "parent_kb_version_id",
+          "base_kb_version_id",
+          "candidate_kb_version_id",
+          "report",
+          "created_at"
+        ],
+        "title": "LearningRunView"
+      },
       "LienView": {
         "properties": {
           "id": {
@@ -7100,6 +7583,24 @@
           "option_key"
         ],
         "title": "OptionAnswer"
+      },
+      "OptionalReasonRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "OptionalReasonRequest"
       },
       "OtpAnswer": {
         "properties": {
@@ -8257,6 +8758,36 @@
           "checks"
         ],
         "title": "ReadinessView"
+      },
+      "ReasonRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ReasonRequest"
+      },
+      "RejectDraftRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RejectDraftRequest"
       },
       "ReleaseLien": {
         "properties": {
