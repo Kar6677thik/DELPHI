@@ -791,6 +791,10 @@ class GuardianService:
             )
         else:
             risks = ctx.stored_risks
+        if reason is not TerminalReason.ENGINE_ERROR:
+            # The fail-safe decides without running the engine (FR-GDN-13), so it has no shadow.
+            # Before the payment, case and audit writes: the shadow holds none of their locks.
+            self._record_shadow(s, ctx, decision)
         posterior = ctx.as_dict(belief)
         unexplained = (
             posterior.get(UNEXPLAINED, 0.0) >= kb.config.engine.unexplained_routing_threshold
@@ -846,7 +850,6 @@ class GuardianService:
             entity_id=str(ctx.record.id),
             payload=payload,
         )
-        self._record_shadow(s, ctx, decision)
         # docs/09 §7: the flag is recomputed on every change; a decision is the last one. The
         # check never blocks the decision: if building the pack fails, the flag stays false.
         if self._dd_pack_complete(s, decided.id):
@@ -856,15 +859,17 @@ class GuardianService:
 
     def _record_shadow(self, s: Session, ctx: _Context, decision: str) -> None:
         """docs/11 §5: with a KB version in shadow, evaluate it on this session's observations
-        and store the result. Like the DD-pack check, it never blocks the decision: a failure
-        is logged and stores nothing."""
+        and store the result: about five queries and one ``plan_step``. Like the DD-pack check,
+        it never blocks the decision: a failure is logged and stores nothing."""
+        p_model = ctx.prior_components.get("p_model")
+        q = ctx.prior_components.get("anomaly_percentile")
+        if p_model is None or q is None:
+            return  # no prior to start from
+        shadow_id = shadow_version(s)
+        if shadow_id is None:
+            return  # the usual case: nothing in shadow, and no savepoint
         try:
             with s.begin_nested():
-                shadow_id = shadow_version(s)
-                p_model = ctx.prior_components.get("p_model")
-                q = ctx.prior_components.get("anomaly_percentile")
-                if shadow_id is None or p_model is None or q is None:
-                    return  # nothing in shadow, or no prior to start from (a fail-safe)
                 version = get_version(s, shadow_id)
                 if version is None:
                     return
@@ -875,7 +880,7 @@ class GuardianService:
                     runs=list_probe_runs(s, ctx.record.id),
                     amount_paise=ctx.payment.amount_paise,
                     vulnerable=ctx.vulnerable,
-                    facts=self._facts(s, ctx),
+                    facts=self._facts(s, ctx, version.kb),
                     rng_seed=ctx.record.rng_seed,
                 )
                 s.execute(
@@ -974,15 +979,17 @@ class GuardianService:
         ctx.belief = _belief(ctx.profile, current.posterior or row.prior)
         return ctx
 
-    def _facts(self, s: Session, ctx: _Context) -> SessionFacts:
-        """The session-fixed guardrails (docs/06 §8): channel, consent, language, fairness."""
-        bank_ = ctx.version.kb.question_bank
+    def _facts(self, s: Session, ctx: _Context, kb: KnowledgeBase | None = None) -> SessionFacts:
+        """The session-fixed guardrails (docs/06 §8): channel, consent, language, fairness. The
+        question bank and the fairness cap come from ``kb`` (a shadow's), else the session's."""
+        kb = kb if kb is not None else ctx.version.kb
+        bank_ = kb.question_bank
         servable = frozenset(
             key
             for key, entry in bank_.items()
             if approved_variants(entry, ctx.language) or approved_variants(entry, FALLBACK_LANGUAGE)
         )
-        cap = ctx.version.kb.config.guardrails.max_active_sessions_per_customer_30d
+        cap = kb.config.guardrails.max_active_sessions_per_customer_30d
         return SessionFacts(
             channel=ctx.payment.channel,
             consents=ctx.consents,

@@ -274,16 +274,30 @@ approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB
 and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
 `DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
 
-**Implementation (#119, part B).** Every Guardian decision, with a version in shadow, stores one
-`shadow_evaluations` row (`delphi.guardian.shadow`): the shadow's prior is built from the
-session's stored `p_model` and `q` under the shadow profile, each completed probe's outcome
-updates it in order (a source or outcome the shadow lacks is skipped), its decision is
-d*(posterior), and `would_select_first` is its greedy plan after the passive phase (`null` if it
-would stop). `agrees` compares its decision with ACTIVE's. It runs in a savepoint inside the
-decision's transaction and never blocks it. `GET /typology-drafts/{id}/shadow-report` gives the
-report (`kb.lifecycle.shadow_report`): the agreement rate, the latest disagreements, how many
-evaluations the new typology explains (its hypothesis the most probable), and the sources
-enabled only in the shadow. Evaluating cases on their updates is still to come; the page buttons
+**Implementation (#119, part B).**
+
+- **What is stored.** With a version in shadow, every Guardian decision stores one
+  `shadow_evaluations` row (`delphi.guardian.shadow`). That covers fast-path sessions too, but
+  not the fail-safe (`ENGINE_ERROR`), which decides without running the engine.
+- **How the shadow decides.** Its prior is built from the session's stored `p_model` and `q`
+  under the shadow profile. Each completed probe's outcome updates it in order, and a source or
+  outcome the shadow lacks is skipped. Its decision is d*(posterior).
+- **`would_select_first`** is the shadow's greedy plan after the passive phase, `null` if it
+  would stop. The plan uses the shadow version's question bank and fairness cap.
+- **`agrees`** is exact equality with ACTIVE's decision, so `HOLD_FOR_REVIEW` against
+  `PROTECTIVE_HOLD` is a disagreement.
+- **Cost.** About five queries and one `plan_step`, in a savepoint inside the decision's
+  transaction. It runs before the payment, case and audit writes, so it holds none of their
+  locks. A failure rolls back only the savepoint and never blocks the decision. With nothing in
+  shadow it costs one indexed query.
+- **The shadow minimum** counts distinct subjects, so a subject evaluated twice counts once.
+- **The report.** `GET /typology-drafts/{id}/shadow-report` gives the report
+  (`kb.lifecycle.shadow_report`), aggregated in SQL over each subject's latest evaluation:
+  - the agreement rate;
+  - the latest disagreements;
+  - how many subjects the new typology explains (its hypothesis is the most probable, and a tie
+    goes to the first key alphabetically);
+  - the sources enabled only in the shadow. Evaluating cases on their updates is still to come; the page buttons
 are part C.
 
 ## 7. Demo story S-4 ("the reveal")
