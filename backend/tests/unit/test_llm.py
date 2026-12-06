@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from delphi.kb.loader import load_and_validate
 from delphi.llm.minimise import minimise, pseudonym
@@ -186,6 +187,16 @@ def test_too_long_or_uncited_fails_the_schema() -> None:
     uncited = EvidenceNarrative.model_construct(finding="12 payers.", citations=[])
     assert not validate(Purpose.EVIDENCE_NARRATIVE, uncited, FAN_IN).passed
     assert not validate(Purpose.EVIDENCE_NARRATIVE, None, FAN_IN).passed
+
+
+def test_a_blank_question_fails_the_schema_and_the_validators() -> None:
+    """#307 review: the table's CHECK is never what refuses it."""
+    with pytest.raises(ValidationError):
+        QuestionVariant(language="te", text="", options=[])
+    blank = _variants(["FAMILY"])
+    blank.variants[0].text = "  "
+    result = validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE)
+    assert "te: the question is empty" in result.failures
 
 
 def _variants(keys: list[str], text: str = "What is this payment for?") -> QuestionVariants:

@@ -239,6 +239,24 @@ def test_a_draft_with_other_option_keys_is_refused_by_the_validators(env: Env) -
     assert env.job(FakeLlm(parsed=wrong), ["te"])["drafted"] == 0
 
 
+@pytest.mark.parametrize("text", ["", "   "])
+def test_a_blank_draft_is_refused_by_the_validators(env: Env, text: str) -> None:
+    """#307 review: refused as invalid output, not left to the table's CHECK, which would roll
+    back the response's other drafts and retry the model call. ``model_construct`` stands in
+    for a provider whose parse let it through (the schema refuses "")."""
+    blank = QuestionVariants.model_construct(
+        variants=[
+            QuestionVariant.model_construct(
+                language="te",
+                text=text,
+                options=[VariantOption(key=o.key, text=o.text) for o in SOURCE.options],
+            )
+        ]
+    )
+    assert env.job(FakeLlm(parsed=blank), ["te"])["drafted"] == 0
+    assert _rows(env) == []
+
+
 def test_the_queue_lists_pending_variants_beside_the_english_original(env: Env) -> None:
     env.job(FakeLlm(), ["te", "hi"])
     items = env.pending()
