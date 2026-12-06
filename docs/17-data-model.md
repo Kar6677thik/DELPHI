@@ -208,9 +208,14 @@ shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, 
                    -- migration 0025 (#119); subject_id is a Guardian session or a case
                    -- (polymorphic, no foreign key, §1)
 
-learning_runs(id, job_id, parent_kb_version_id, candidate_kb_version_id, report jsonb, created_at)
-learning_contributions(subject_type, subject_id, source_key, learning_run_id,
+learning_runs(id, job_id null unique (on delete set null), parent_kb_version_id, base_kb_version_id,
+              candidate_kb_version_id null, report jsonb, created_at)   -- migration 0026 (#120)
+learning_contributions(subject_type, subject_id, source_key, learning_run_id (on delete cascade),
                        primary key(subject_type, subject_id, source_key))
+                       -- index on learning_run_id; subject_id is a session or a case (§1)
+learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (on delete cascade),
+               primary key(subject_type, subject_id, active_kb_version_id))
+               -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
@@ -292,7 +297,7 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 `(52, hashtext(account_id))` (doc 10 §5, FR-CHS-05); 55 `RUN_SCOUT` (doc 11 §2); 56 a
 `CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4); 58 queuing
 `RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
-§1, #119). Verifying a
+§1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120). Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its
