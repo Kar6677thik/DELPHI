@@ -569,3 +569,34 @@ def test_both_triggers_judge_eligibility_at_one_time(env: Env) -> None:  # noqa:
         ).scalar_one()
     with env.sessions() as s:
         assert any(r.source_key == "LINKED_COMPLAINTS" for r in current_records(s, case_id))
+
+
+def test_a_complaint_reported_mid_batch_keeps_the_mule_pass_off(env: Env) -> None:  # noqa: F811
+    """#307 review: a suspect's complaint reported after the batch's eligibility time is not seen
+    by the complaint pass, but it keeps the mule pass from opening the account without it. The
+    next run opens it from the complaint, with LINKED_COMPLAINTS."""
+    suspect = _account(env)
+    _score(env, suspect, 0.9)
+    _credit(env, suspect, 1_000_000, days_ago=0.1)
+    clock = _Ticking(env.clock.now(), timedelta(seconds=30))
+    # The job's reads: `since` (start), then the eligibility time (start + 30 s). The complaint
+    # is reported at start + 45 s, after the eligibility time, but before the mule pass's query.
+    _complaint(env, suspect, minutes_ago=-0.75)
+    job = AccountReviewSweepJob(
+        env.sessions,
+        clock,
+        p_mule_fallback=FALLBACK,
+        demo_time=False,
+        limits=SweepLimits(batch=25, max_per_run=100, complaint_lookback=LOOKBACK, backoff=BACKOFF),
+    )
+    first = job(cast(Any, _Ctx()))
+    assert (first["complaints"], first["opened"]) == (0, 0)
+    assert _subjects(env) == set()
+    # The next run, past the complaint: the complaint pass opens it, with the complaint.
+    assert job(cast(Any, _Ctx()))["complaints"] == 1
+    with env.owner.connect() as conn:
+        case_id = conn.execute(
+            select(cases.c.id).where(cases.c.subject_account_id == suspect)
+        ).scalar_one()
+    with env.sessions() as s:
+        assert any(r.source_key == "LINKED_COMPLAINTS" for r in current_records(s, case_id))
