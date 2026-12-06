@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { Link, useParams } from 'react-router';
 
+import { useMe } from '../api/auth';
 import { ApiError } from '../api/client';
 import { useKbContent, useKbVersions } from '../api/kb';
 import {
@@ -736,9 +737,13 @@ export function lifecycleNote(draft: DraftView): string {
     case 'IN_SHADOW':
       return `In shadow as KB version ${String(version)}: every new session is also evaluated under it, without changing any decision. Promotion needs enough shadow evaluations and an approver who has never edited this draft.`;
     case 'PROMOTED':
-      return `Promoted: KB version ${String(version)} is the one in use.`;
-    case 'REJECTED':
-      return `Rejected: ${draft.rejected_reason ?? 'no reason recorded'}.`;
+      // A later rollback retires the version without changing the draft: the KB page says
+      // which version is in use now.
+      return `Promoted as KB version ${String(version)}.`;
+    case 'REJECTED': {
+      const reason = draft.rejected_reason ?? 'no reason recorded';
+      return `Rejected: ${reason}${/[.!?]$/.test(reason) ? '' : '.'}`;
+    }
     case 'SUPERSEDED':
       return 'A later Scout run replaced this candidate.';
     default:
@@ -755,14 +760,56 @@ const ACTION_FAILED: Record<DraftAction, string> = {
   reject: 'Could not reject the draft',
 };
 
+/** What a promotion or a rejection will do, asked before it is sent (#349 review). */
+export function confirmText(
+  draft: DraftView,
+  action: 'promote' | 'reject',
+  activeId: number | undefined,
+): string {
+  const shadow = `KB version ${String(draft.shadow_kb_version_id)}`;
+  if (action === 'promote') {
+    const retired =
+      activeId === undefined ? 'The version in use' : `KB version ${String(activeId)}`;
+    return `${retired} is retired, and ${shadow} decides every later session.`;
+  }
+  return draft.status === 'IN_SHADOW'
+    ? `The draft is rejected for good, and its shadow, ${shadow}, with it.`
+    : 'The draft is rejected for good.';
+}
+
 function Lifecycle({ draft }: { draft: DraftView }) {
   const act = useDraftAction(draft.id);
+  const me = useMe();
+  const versions = useKbVersions();
   const [reason, setReason] = useState('');
+  const [confirming, setConfirming] = useState<'promote' | 'reject' | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
   const canShadow = draft.status === 'BACKTESTED' && draft.backtested_revision === draft.revision;
+  const edited = me.data !== undefined && draft.editors.includes(me.data.id);
+  const activeId = versions.data?.items.find((v) => v.status === 'ACTIVE')?.id;
   const failed = act.variables?.action;
+  const send = (action: DraftAction) => {
+    act.mutate(
+      { action, reason: action === 'reject' ? reason.trim() : undefined },
+      {
+        onSuccess: () => {
+          // The button pressed may be gone now: keep the focus in the section.
+          heading.current?.focus();
+        },
+        onSettled: () => {
+          setConfirming(null);
+        },
+      },
+    );
+  };
   return (
     <section aria-labelledby="lifecycle-title" className="mt-8 rounded-md bg-surface p-6">
-      <h2 id="lifecycle-title" className="text-[20px] text-muted">
+      <h2
+        id="lifecycle-title"
+        ref={heading}
+        tabIndex={-1}
+        className="text-[20px] text-muted focus:outline-none"
+      >
         Shadow and promotion
       </h2>
       <p className="mt-1 max-w-[80ch] text-[13px] text-soft">
@@ -780,46 +827,95 @@ function Lifecycle({ draft }: { draft: DraftView }) {
         )}
       </p>
       <RoleGate permission="fde">
-        {(canShadow || draft.status === 'IN_SHADOW') && (
-          <div className="mt-4">
-            <button
-              type="button"
-              className={PRIMARY}
-              disabled={act.isPending}
-              onClick={() => {
-                act.mutate({ action: canShadow ? 'shadow' : 'promote' });
-              }}
-            >
-              {canShadow
-                ? `Put revision ${String(draft.revision)} in shadow`
-                : 'Promote to the KB in use'}
-            </button>
-          </div>
-        )}
-        {REJECTABLE.has(draft.status) && (
-          <div className="mt-4 flex flex-wrap items-end gap-3">
-            <label className="text-[12px] text-muted">
-              Reason for rejecting
-              <input
-                value={reason}
-                maxLength={2000}
-                onChange={(e) => {
-                  setReason(e.target.value);
+        {confirming !== null ? (
+          <div role="group" aria-label="Confirm" className="mt-4 space-y-2 text-[13px]">
+            <p>{confirmText(draft, confirming, activeId)}</p>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                className={PRIMARY}
+                disabled={act.isPending}
+                onClick={() => {
+                  send(confirming);
                 }}
-                className="mt-1 block w-[36ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
-              />
-            </label>
-            <button
-              type="button"
-              className={SECONDARY}
-              disabled={act.isPending || reason.trim() === ''}
-              onClick={() => {
-                act.mutate({ action: 'reject', reason: reason.trim() });
-              }}
-            >
-              Reject the draft
-            </button>
+              >
+                {confirming === 'promote' ? 'Yes, promote it' : 'Yes, reject it'}
+              </button>
+              <button
+                type="button"
+                className={SECONDARY}
+                disabled={act.isPending}
+                onClick={() => {
+                  setConfirming(null);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
           </div>
+        ) : (
+          <>
+            {canShadow && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  className={PRIMARY}
+                  disabled={act.isPending}
+                  onClick={() => {
+                    send('shadow');
+                  }}
+                >
+                  Put revision {draft.revision} in shadow
+                </button>
+              </div>
+            )}
+            {draft.status === 'IN_SHADOW' && (
+              <div className="mt-4">
+                <button
+                  type="button"
+                  className={PRIMARY}
+                  disabled={act.isPending || edited}
+                  onClick={() => {
+                    act.reset();
+                    setConfirming('promote');
+                  }}
+                >
+                  Promote to the KB in use
+                </button>
+                {edited && (
+                  <p className="mt-2 text-[12px] text-muted">
+                    You edited this draft, so another engineer approves its promotion (four-eyes).
+                  </p>
+                )}
+              </div>
+            )}
+            {REJECTABLE.has(draft.status) && (
+              <div className="mt-4 flex flex-wrap items-end gap-3">
+                <label className="text-[12px] text-muted">
+                  Reason for rejecting
+                  <input
+                    value={reason}
+                    maxLength={2000}
+                    onChange={(e) => {
+                      setReason(e.target.value);
+                    }}
+                    className="mt-1 block w-[36ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
+                  />
+                </label>
+                <button
+                  type="button"
+                  className={SECONDARY}
+                  disabled={act.isPending || reason.trim() === ''}
+                  onClick={() => {
+                    act.reset();
+                    setConfirming('reject');
+                  }}
+                >
+                  Reject the draft
+                </button>
+              </div>
+            )}
+          </>
         )}
       </RoleGate>
       {act.isError && failed !== undefined && (

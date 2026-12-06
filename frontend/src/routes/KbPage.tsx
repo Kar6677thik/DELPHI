@@ -134,9 +134,14 @@ export function KbPage() {
         <div className="min-w-0 space-y-6">
           {kb.data ? (
             <>
-              {kb.data.version.status === 'RETIRED' && (
+              {/* Only a version that was once ACTIVE can be rolled back to (docs/07 §1). */}
+              {kb.data.version.status === 'RETIRED' && kb.data.version.activated_at !== null && (
                 <RoleGate permission="fde">
-                  <Rollback key={kb.data.version.id} versionId={kb.data.version.id} />
+                  <Rollback
+                    key={kb.data.version.id}
+                    versionId={kb.data.version.id}
+                    activeId={versions.data?.items.find((v) => v.status === 'ACTIVE')?.id}
+                  />
                 </RoleGate>
               )}
               <Explanations version={kb.data.version} content={kb.data.content} />
@@ -548,9 +553,11 @@ function Changes({ version }: { version: KbVersionView }) {
 }
 
 /** docs/07 §1: an engineer can bring a retired version back into use, with a reason. */
-function Rollback({ versionId }: { versionId: number }) {
+function Rollback({ versionId, activeId }: { versionId: number; activeId: number | undefined }) {
   const rollback = useRollback(versionId);
   const [reason, setReason] = useState('');
+  const [confirming, setConfirming] = useState(false);
+  const inUse = activeId === undefined ? 'The version in use' : `v${String(activeId)}`;
   return (
     <Card
       id="kb-rollback"
@@ -569,17 +576,53 @@ function Rollback({ versionId }: { versionId: number }) {
             className="mt-1 block w-[40ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
           />
         </label>
-        <button
-          type="button"
-          disabled={rollback.isPending || reason.trim() === ''}
-          onClick={() => {
-            rollback.mutate(reason.trim());
-          }}
-          className="rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
-        >
-          Roll back to v{versionId}
-        </button>
+        {!confirming && (
+          <button
+            type="button"
+            disabled={rollback.isPending || reason.trim() === ''}
+            onClick={() => {
+              rollback.reset();
+              setConfirming(true);
+            }}
+            className="rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
+          >
+            Roll back to v{versionId}
+          </button>
+        )}
       </div>
+      {confirming && (
+        <div role="group" aria-label="Confirm" className="mt-3 space-y-2 text-[13px]">
+          <p>
+            {inUse} is retired, and v{versionId} decides every later session.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              disabled={rollback.isPending}
+              onClick={() => {
+                rollback.mutate(reason.trim(), {
+                  onSettled: () => {
+                    setConfirming(false);
+                  },
+                });
+              }}
+              className="rounded-full bg-ink px-3 py-1 font-semibold text-ground hover:bg-soft disabled:opacity-50"
+            >
+              Yes, roll back
+            </button>
+            <button
+              type="button"
+              disabled={rollback.isPending}
+              onClick={() => {
+                setConfirming(false);
+              }}
+              className="rounded-full border border-control px-3 py-1"
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
       {rollback.isError && (
         <div className="mt-3 max-w-xl">
           <ProblemAlert error={rollback.error} title="Could not roll back" />

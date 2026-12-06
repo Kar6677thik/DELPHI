@@ -47,7 +47,7 @@ export function useClusters() {
  * (another tab, another engineer) writes its report with no event of its own (#309 review).
  */
 export const DRAFT_POLL_MS = 30_000;
-const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED']);
+const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW']);
 
 /** `GET /typology-drafts/{id}`, with the KB issues the draft has as it stands. */
 export function useDraft(id: string) {
@@ -164,9 +164,10 @@ export function useDraftAction(id: string) {
     onSuccess: (draft) => {
       client.setQueryData([...SCOUT_QUERY_KEY, 'draft', id], draft);
     },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY });
-      void client.invalidateQueries({ queryKey: ['kb'] });
-    },
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY }),
+        client.invalidateQueries({ queryKey: ['kb'] }),
+      ]),
   });
 }

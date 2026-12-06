@@ -178,8 +178,8 @@ export function useRollback(versionId: number) {
       });
       return (await response.json()) as KbVersionView;
     },
-    onSettled: () => {
-      void client.invalidateQueries({ queryKey: ['kb'] });
-    },
+    // Returned, so the mutation stays pending until the versions are re-read: a second click
+    // cannot post the rollback again to the version that is now ACTIVE (#349 review).
+    onSettled: () => client.invalidateQueries({ queryKey: ['kb'] }),
   });
 }
