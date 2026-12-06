@@ -247,6 +247,9 @@ def test_question_variants_reject_any_link(text: str) -> None:
         "Call 98765 4321 5.30 pm",
         "Call 98765-29-11-2026 now",
         "Call +91-22-11-2026-12 now",
+        # Two dates in a row are not one date-and-time unit: their twelve digits are a run.
+        "Call 1-2-2026-3-4-2026 now",
+        "Call 1.2.2026.3.4.2026 now",
         "Call 98765 43210 at 10:30 now",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],

@@ -350,6 +350,26 @@ def test_approve_batch_makes_a_candidate_holding_the_approved_variants(env: Env)
     assert env.approve_batch().status_code == 409
 
 
+def test_rejecting_a_batch_puts_its_variants_back_in_the_next_one(env: Env) -> None:
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    first = env.approve_batch().json()["kb_version_id"]
+    rejected = env.client.post(f"/api/v1/kb/versions/{first}/reject", json={"reason": "redo"})
+    assert rejected.status_code == 200, rejected.text
+    # Approved still, and waiting again: not stranded in the rejected version.
+    variant = env.client.get(f"{URL}/variants/{te['id']}").json()
+    assert (variant["status"], variant["included_in_kb_version"]) == ("APPROVED", None)
+    waiting = {"status": "APPROVED", "included": "false"}
+    assert [v["id"] for v in env.client.get(f"{URL}/variants", params=waiting).json()["items"]] == [
+        te["id"]
+    ]
+    again = env.approve_batch()
+    assert again.status_code == 201, again.text
+    assert again.json()["variant_ids"] == [te["id"]]
+    assert again.json()["kb_version_id"] != first
+
+
 def test_approve_batch_takes_the_kb_versions_before_the_variants(env: Env) -> None:
     """#307 review: the demo reset locks kb_versions, then question_variants. Approve batch
     takes them in the same order, so while it waits for kb_versions it holds no variant: the

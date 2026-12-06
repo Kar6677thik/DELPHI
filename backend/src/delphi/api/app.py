@@ -30,6 +30,7 @@ from delphi.api.routers import (
     guardian,
     jobs,
     kb,
+    learning,
     metrics,
     phone,
     platform,
@@ -70,6 +71,7 @@ _ROUTERS = (
     guardian,
     phone,
     evaluations,
+    learning,
     metrics,
 )
 

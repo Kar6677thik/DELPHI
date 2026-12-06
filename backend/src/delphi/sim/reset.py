@@ -58,6 +58,8 @@ _MS_PER_S = 1000
 # The demo's rows, deleted children first: (schema.table, its creation-time column).
 RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
+    # A learning run before its CANDIDATE version (#120); its contributions go with it.
+    ("delphi.learning_runs", "created_at"),
     # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
     # version's evaluations of deleted sessions and cases are demo data too).
     ("delphi.shadow_evaluations", "at"),
@@ -105,6 +107,8 @@ CASCADED_TABLES: frozenset[str] = frozenset(
         "delphi.liens",  # with its chase operation (and its candidate)
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)
+        "delphi.learning_contributions",  # with its learning run (#120)
+        "delphi.learning_skips",  # with its learning run (#120)
     }
 )
 # Locked against writers for the reset's transaction: the tables it deletes from, the ones that
