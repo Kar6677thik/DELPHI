@@ -8,10 +8,16 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from delphi.api.security import Permission, Principal, current_principal
-from delphi.kb.store import KbStatus, active_version, get_version, insert_version
+from delphi.kb.store import (
+    KbStatus,
+    active_version,
+    get_version,
+    insert_version,
+    kb_versions,
+)
 from delphi.platform.tables import audit_log
 
 from .test_cases import BROWSER, Env, env, writer  # noqa: F401 - fixtures
@@ -146,3 +152,22 @@ def test_any_other_candidate_still_goes_through_shadow(
         )
     answer = _promote(client, manual, "Please.")
     assert answer.status_code == 409 and answer.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_a_learning_candidate_in_shadow_is_promoted_on_its_shadow_evidence(
+    env: Env,  # noqa: F811
+    client: TestClient,
+) -> None:
+    """Once in shadow, the log-loss guard no longer applies: the shadow minimum does."""
+    for m in range(10):
+        _labelled(env, m, "ON_CALL_KNOWN_CONTACT")
+    version_id = _run(env)["candidate_kb_version_id"]
+    with env.sessions.begin() as s:
+        s.execute(
+            update(kb_versions)
+            .where(kb_versions.c.id == version_id)
+            .values(status=KbStatus.SHADOW.value)
+        )
+    answer = _promote(client, version_id, "Any reason.")
+    assert answer.status_code == 409 and answer.json()["code"] == "SHADOW_INSUFFICIENT"
+    assert _status(env, version_id) is KbStatus.SHADOW

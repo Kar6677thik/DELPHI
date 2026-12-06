@@ -16,7 +16,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from delphi.kb.lifecycle import activate_candidate, lifecycle_lock
-from delphi.kb.store import StoredVersion
+from delphi.kb.store import KbStatus, StoredVersion, get_version
 from delphi.learning.run import learning_runs
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, ProblemCode
@@ -59,10 +59,14 @@ def promote_learning_candidate(
 ) -> StoredVersion | None:
     """CANDIDATE → ACTIVE for a learning run's version, behind the log-loss guard: 409
     ``LEARNING_GUARD`` when it needs a reason and has none. None when no learning run produced
-    the version (the caller promotes it the usual way)."""
+    the version, or when it is no longer CANDIDATE (one put in shadow is promoted the usual way,
+    on its shadow evidence): the caller promotes it the usual way."""
     lifecycle_lock(session)
     run = learning_run_of(session, version_id)
     if run is None:
+        return None
+    version = get_version(session, version_id)
+    if version is None or version.status is not KbStatus.CANDIDATE:
         return None
     losses = run.report.get("held_out_log_loss", {})
     guard = Guard(losses.get("parent"), losses.get("candidate"), max_increase)

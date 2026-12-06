@@ -92,7 +92,8 @@ with `409 LEARNING_GUARD` unless the body has an `override_reason` in two cases:
 - the run held nothing out, so its candidate could not be scored.
 
 The stale-parent rule applies (`KB_STALE_PARENT`). The audit entry records the run, both losses
-and the reason. Any other CANDIDATE still goes through shadow.
+and the reason. A learning candidate put in shadow is promoted the usual way, on its shadow
+evidence. Any other CANDIDATE still goes through shadow.
 
 **Known limits.**
 - **A later label is not re-learned.** A subject learned under a weak early label, such as the
