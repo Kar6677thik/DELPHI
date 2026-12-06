@@ -311,6 +311,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_CHASE_RETRACE_BATCH` / `DELPHI_CHASE_RETRACE_MAX_PER_RUN` | `10` / `50` | worker | doc 10 §5 step 5: open operations `CHASE_RETRACE` re-traces per transaction and per run |
 | `DELPHI_SECRET_KEY` | unset | api | Secret `delphi-app` (`openssl rand -hex 32`; 32 characters or more). Keys the Guardian's OTP digest (doc 08 §4). Required in `demo` wherever the Guardian runs; `dev` and `test` fall back to a fixed development key |
 | `DELPHI_OPE_BOOTSTRAP_RESAMPLES` / `DELPHI_OPE_MIN_ESS` / `DELPHI_OPE_MIN_SUPPORT_COVERAGE` | `1000` / `30` / `0.5` | worker | doc 12 §3: read by the learning runs once they land (#120); nothing reads them yet |
+| `DELPHI_LEARNING_DECAY` / `DELPHI_LEARNING_MAX_ESS` / `DELPHI_LEARNING_HOLDOUT_SHARE` / `DELPHI_LEARNING_MAX_SUBJECTS` | `1.0` / `500` / `0.2` / `50000` | worker | doc 12 §2: `RUN_LEARNING`'s decay, ESS cap, held-out share, and how many sessions and cases it reads (#120) |
 | `DELPHI_PUBLIC_ORIGIN` | unset | api | ConfigMap: `https://delphi.karthiksurkanti.in`. The Origin that mutating requests must carry (CSRF, doc 19 §4). Unset in development: the request's own origin |
 | `DELPHI_CLIENT_IP_HEADER` | unset | api | ConfigMap: `CF-Connecting-IP`. The header with the real client IP behind the tunnel, used for the login lockout and audit. Safe because only the node (the host tunnel) can reach the api pod (§4 NetworkPolicies) |
 | `DELPHI_SESSION_IDLE_H` / `DELPHI_SESSION_ABSOLUTE_DAYS` | `12` / `7` | api | doc 19 §2 |

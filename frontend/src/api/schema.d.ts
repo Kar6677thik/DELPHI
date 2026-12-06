@@ -1203,6 +1203,49 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Learning Run
+         * @description Queue `RUN_LEARNING` (202 with the job): a CANDIDATE KB version and its diff report from
+         *     the labelled sessions and cases not yet learned from (docs/12 §2). 409
+         *     `JOB_ALREADY_RUNNING` while one is queued or running.
+         */
+        post: operations["start_learning_run_api_v1_learning_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/learning/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Learning Run
+         * @description A run with its diff report: rows changed (old and new mean, KL, observations), the
+         *     held-out log loss under the parent and the candidate, and the selection-bias note.
+         */
+        get: operations["read_learning_run_api_v1_learning_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -2417,6 +2460,31 @@ export interface components {
             content: {
                 [key: string]: unknown;
             };
+        };
+        /** LearningRunView */
+        LearningRunView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job Id */
+            job_id: string | null;
+            /** Parent Kb Version Id */
+            parent_kb_version_id: number;
+            /** Base Kb Version Id */
+            base_kb_version_id: number;
+            /** Candidate Kb Version Id */
+            candidate_kb_version_id: number | null;
+            /** Report */
+            report: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** LienView */
         LienView: {
@@ -5263,6 +5331,68 @@ export interface operations {
                 };
                 content: {
                     "text/markdown; charset=utf-8": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    start_learning_run_api_v1_learning_runs_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_learning_run_api_v1_learning_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearningRunView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
