@@ -81,6 +81,7 @@ _CALENDAR_TOKEN = re.compile(
     r"(?<!\d)(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d)"
 )
 _DATE_TOKENS = (_ISO_DATE_TOKEN, _CLOCK_TOKEN, _CALENDAR_TOKEN, _CLOCK_AM_PM)
+_CALENDAR_DATES = (_ISO_DATE_TOKEN, _CALENDAR_TOKEN)
 # What groups a phone number's digits (``_PHONE``): up to three spaces, dots, dashes or brackets.
 _GROUPING = re.compile(r"[\s.()-]{1,3}")
 _DIGIT_BEFORE = re.compile(r"(?:\+|\d[\s.()-]{0,3})\Z")
@@ -91,20 +92,31 @@ _DIGIT_AFTER = re.compile(r"[.-]\d")
 
 
 def _without_dates(text: str) -> str:
-    """``text`` with its dates and times blanked out, for the phone check. Tokens joined only by
-    a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026 (5.30 pm)"), and a
-    unit is removed only when it stands alone: no digit within that grouping on its left, and
-    none joined by a dash or a dot on its right (``_DIGIT_AFTER``). One that is part of a longer
-    run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so its digits count toward
-    a phone number (#307 review); one whose only neighbour is on the right, past a colon, keeps
-    just its digits after that colon."""
-    spans = sorted(m.span() for pattern in _DATE_TOKENS for m in pattern.finditer(text))
+    """``text`` with its dates and times blanked out, for the phone check. A date and a time
+    joined only by a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026
+    (5.30 pm)"), but two dates never are: "1-2-2026-3-4-2026" is one run of twelve digits
+    (#307 review). A unit is removed only when it stands alone: no digit within that grouping
+    on its left, and none joined by a dash or a dot on its right (``_DIGIT_AFTER``). One that
+    is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
+    its digits count toward a phone number (#307 review); one whose only neighbour is on the
+    right, past a colon, keeps just its digits after that colon."""
+    spans = sorted(
+        (*m.span(), pattern in _CALENDAR_DATES)
+        for pattern in _DATE_TOKENS
+        for m in pattern.finditer(text)
+    )
     units: list[list[int]] = []
-    for start, end in spans:
-        if units and (start <= units[-1][1] or _GROUPING.fullmatch(text, units[-1][1], start)):
+    dated: list[bool] = []  # whether each unit holds a calendar date
+    for start, end, is_date in spans:
+        if units and (
+            start <= units[-1][1]
+            or (not (dated[-1] and is_date) and _GROUPING.fullmatch(text, units[-1][1], start))
+        ):
             units[-1][1] = max(units[-1][1], end)
+            dated[-1] = dated[-1] or is_date
         else:
             units.append([start, end])
+            dated.append(is_date)
     parts: list[str] = []
     last = 0
     for start, end in units:

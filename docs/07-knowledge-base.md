@@ -427,10 +427,10 @@ KB v1 ships three approved English variants per probe.
   them all. `GET /question-bank/variants?status=APPROVED&included=false` lists what the next
   batch would take. It locks `kb_versions` before the variants, the order the demo reset locks
   them in, so the two never deadlock.
-- **Known gap until #119.** A variant included in a CANDIDATE that is later rejected keeps its
-  `included_in_kb_version`, so no later batch takes it. That breaks §1's "never lost silently"
-  once versions can be rejected: #119's reject and rebase must clear the column for the
-  rejected version's variants (or re-include them in the rebase).
+- **A rejected batch.** Rejecting a CANDIDATE or SHADOW version (#119) clears
+  `included_in_kb_version` on the variants it included, in the same transaction, so they wait
+  for the next batch again (§1's "never lost silently"). They stay APPROVED. A rebase, when it
+  exists, must do the same or re-include them.
 - **Languages.** The job drafts English rewordings and the hi, te and ta translations: the API
   accepts all four, as doc 15's output schema does.
 - `question_variants` is demo data: the demo reset deletes it, with the KB versions after v1.

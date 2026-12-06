@@ -11,7 +11,8 @@
   sensing-class updates (docs/07 §1), none of which exists yet, so a CANDIDATE is refused.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
   becomes RETIRED.
-- **Reject:** a CANDIDATE or SHADOW version becomes REJECTED.
+- **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
+  question-bank batch put in it wait for the next batch again.
 
 Every function runs in the caller's transaction and locks the rows it changes first.
 """
@@ -40,6 +41,7 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
+from delphi.kb.question_variants import release_rejected
 from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
@@ -242,7 +244,8 @@ def rollback(
 def reject(
     session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str | None = None
 ) -> None:
-    """CANDIDATE or SHADOW → REJECTED (docs/07 §1)."""
+    """CANDIDATE or SHADOW → REJECTED (docs/07 §1). A question-bank batch's variants go back
+    to waiting for the next batch (docs/07 §9)."""
     target = _locked(session, version_id)
     if KbStatus(target.status) not in (KbStatus.CANDIDATE, KbStatus.SHADOW):
         raise _wrong_state(version_id, target.status, "CANDIDATE or SHADOW")
@@ -251,6 +254,7 @@ def reject(
         .where(kb_versions.c.id == version_id)
         .values(status=KbStatus.REJECTED.value, version=target.version + 1)
     )
+    release_rejected(session, version_id)
     record(
         session,
         clock,

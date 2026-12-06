@@ -414,6 +414,21 @@ def with_variants(kb: KnowledgeBase, approved: Sequence[VariantRecord]) -> Knowl
     return kb.model_copy(update={"question_bank": bank})
 
 
+def release_rejected(session: Session, kb_version_id: int) -> int:
+    """The variants a rejected KB version included wait for the next batch again: their
+    ``included_in_kb_version`` is cleared (docs/07 §9, "never lost silently"). The caller
+    rejects the version in the same transaction, holding its row lock: the versions before the
+    variants, as ``approve_batch`` and the demo reset lock them. Returns how many it released."""
+    q = question_variants.c
+    released = session.execute(
+        question_variants.update()
+        .where(q.included_in_kb_version == kb_version_id)
+        .values(included_in_kb_version=None)
+        .returning(q.id)
+    )
+    return len(released.all())
+
+
 def approve_batch(
     session: Session, clock: Clock, *, user: UUID, classifiers: frozenset[str]
 ) -> Batch:
