@@ -465,17 +465,29 @@ def complaint_waiting(account_id: Any, since: datetime) -> Any:
     """True while a complaint reported after ``since`` names the account and no review has opened
     since it: the complaint pass's to open. It reads what is committed when the query runs, not
     the batch's eligibility time, so a complaint reported mid-batch keeps the mule pass off the
-    account, and the next batch opens it with the complaint (#307 review)."""
+    account, and the next batch opens it with the complaint (#307 review).
+
+    Both subqueries correlate explicitly: auto-correlation reaches only the SELECT around a
+    subquery, so the review check, two levels down, would join the caller's table (``payments``)
+    afresh and match any account's review (#307 review)."""
     c, k = bank.complaints.c, cases.c
-    reviewed = exists().where(
-        k.subject_account_id == account_id,
-        k.type == CaseType.ACCOUNT_REVIEW.value,
-        or_(k.status != CaseStatus.DISPOSED.value, k.opened_at >= c.reported_at),
+    reviewed = (
+        exists()
+        .where(
+            k.subject_account_id == account_id,
+            k.type == CaseType.ACCOUNT_REVIEW.value,
+            or_(k.status != CaseStatus.DISPOSED.value, k.opened_at >= c.reported_at),
+        )
+        .correlate_except(cases)
     )
-    return exists().where(
-        c.counterparty_account_ids.contains(array([account_id])),
-        c.reported_at > since,
-        ~reviewed,
+    return (
+        exists()
+        .where(
+            c.counterparty_account_ids.contains(array([account_id])),
+            c.reported_at > since,
+            ~reviewed,
+        )
+        .correlate_except(bank.complaints)
     )
 
 
