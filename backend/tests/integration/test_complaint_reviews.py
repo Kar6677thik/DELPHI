@@ -571,10 +571,20 @@ def test_both_triggers_judge_eligibility_at_one_time(env: Env) -> None:  # noqa:
         assert any(r.source_key == "LINKED_COMPLAINTS" for r in current_records(s, case_id))
 
 
-def test_a_complaint_reported_mid_batch_keeps_the_mule_pass_off(env: Env) -> None:  # noqa: F811
+@pytest.mark.parametrize("another_review_open", [False, True])
+def test_a_complaint_reported_mid_batch_keeps_the_mule_pass_off(
+    env: Env,  # noqa: F811
+    another_review_open: bool,
+) -> None:
     """#307 review: a suspect's complaint reported after the batch's eligibility time is not seen
     by the complaint pass, but it keeps the mule pass from opening the account without it. The
-    next run opens it from the complaint, with LINKED_COMPLAINTS."""
+    next run opens it from the complaint, with LINKED_COMPLAINTS. Another credited account's
+    open review doesn't count as the suspect's (the review check is correlated to the suspect)."""
+    if another_review_open:
+        other = _account(env)
+        _score(env, other, 0.9)
+        _credit(env, other, 1_000_000, days_ago=0.2)
+        assert [r.subject_account_id for r in _mule_sweep(env)] == [other]
     suspect = _account(env)
     _score(env, suspect, 0.9)
     _credit(env, suspect, 1_000_000, days_ago=0.1)
@@ -591,7 +601,7 @@ def test_a_complaint_reported_mid_batch_keeps_the_mule_pass_off(env: Env) -> Non
     )
     first = job(cast(Any, _Ctx()))
     assert (first["complaints"], first["opened"]) == (0, 0)
-    assert _subjects(env) == set()
+    assert suspect not in _subjects(env)
     # The next run, past the complaint: the complaint pass opens it, with the complaint.
     assert job(cast(Any, _Ctx()))["complaints"] == 1
     with env.owner.connect() as conn:
