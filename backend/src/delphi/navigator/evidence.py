@@ -22,14 +22,13 @@ The narrative job (docs/15) and the simulated outreach call come next (#102 part
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 from uuid import UUID
 
 from sqlalchemy import (
-    Table,
     and_,
     any_,
     bindparam,
@@ -161,15 +160,16 @@ def learnable_cases(
     kb_version_ids: Collection[int],
     after: tuple[datetime, UUID] | None,
     limit: int,
-    learned: Table,
+    known_by: datetime,
+    unread: Callable[[Any], Any],
 ) -> list[CaseWithPrior]:
     """For a learning run (docs/12 §2): up to ``limit`` cases of ``kb_version_ids``, oldest
     first after the keyset ``after`` (``opened_at``, id), that stored their prior, have a
     current record with an outcome, whose subject (the payment, else the account) has a label
-    other than UNEXPLAINED, and that ``learned`` (a table with ``subject_type`` and
-    ``subject_id``) does not list as a CASE. The filters run in SQL, so the limit counts only
-    cases a run can learn from."""
-    c, e, lb, ln = cases.c, evidence_records.c, labels.c, learned.c
+    other than UNEXPLAINED known by ``known_by``, and for whose id column ``unread`` (the
+    caller's condition) holds. The filters run in SQL, so the limit counts only cases a run can
+    learn from."""
+    c, e, lb = cases.c, evidence_records.c, labels.c
     labelled = or_(
         and_(lb.subject_type == "PAYMENT", lb.subject_id == c.subject_payment_id),
         and_(
@@ -197,8 +197,8 @@ def learnable_cases(
             c.prior_components["p_model"] != cast(literal("{}"), JSONB),
             c.prior_components["anomaly_percentile"].as_float().is_not(None),
             exists().where(e.case_id == c.id, e.superseded_by.is_(None), e.outcome.is_not(None)),
-            exists().where(labelled, lb.hypothesis_key != UNEXPLAINED),
-            ~exists().where(ln.subject_type == "CASE", ln.subject_id == c.id),
+            exists().where(labelled, lb.hypothesis_key != UNEXPLAINED, lb.known_at <= known_by),
+            unread(c.id),
             true() if after is None else tuple_(c.opened_at, c.id) > tuple_(*after),
         )
         .order_by(c.opened_at, c.id)

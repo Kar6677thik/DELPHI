@@ -6,7 +6,7 @@ first, keyset-paged on ``(started_at, id)``. Nothing here changes a session.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -16,7 +16,6 @@ from sqlalchemy import (
     Connection,
     Float,
     Select,
-    Table,
     Text,
     and_,
     any_,
@@ -302,14 +301,15 @@ def learnable_sessions(
     kb_version_ids: Collection[int],
     after: tuple[datetime, UUID] | None,
     limit: int,
-    learned: Table,
+    known_by: datetime,
+    unread: Callable[[Any], Any],
 ) -> list[DecidedSession]:
     """For a learning run (docs/12 §2): up to ``limit`` decided sessions of ``kb_version_ids``,
     oldest first after the keyset ``after`` (``decided_at``, id), that stored their prior, have
-    a completed probe, whose payment has a label other than UNEXPLAINED, and that ``learned``
-    (a table with ``subject_type`` and ``subject_id``) does not list as a GUARDIAN_SESSION. The
-    filters run in SQL, so the limit counts only sessions a run can learn from."""
-    g, pr, lb, ln = guardian_sessions.c, probe_runs.c, labels.c, learned.c
+    a completed probe, whose payment has a label other than UNEXPLAINED known by ``known_by``,
+    and for whose id column ``unread`` (the caller's condition) holds. The filters run in SQL, so
+    the limit counts only sessions a run can learn from."""
+    g, pr, lb = guardian_sessions.c, probe_runs.c, labels.c
     query = (
         select(g.id, g.payment_id, g.p_model, g.anomaly_percentile, g.unexplained, g.decided_at)
         .where(
@@ -323,8 +323,9 @@ def learnable_sessions(
                 lb.subject_type == "PAYMENT",
                 lb.subject_id == g.payment_id,
                 lb.hypothesis_key != UNEXPLAINED,
+                lb.known_at <= known_by,
             ),
-            ~exists().where(ln.subject_type == "GUARDIAN_SESSION", ln.subject_id == g.id),
+            unread(g.id),
             true() if after is None else tuple_(g.decided_at, g.id) > tuple_(*after),
         )
         .order_by(g.decided_at, g.id)

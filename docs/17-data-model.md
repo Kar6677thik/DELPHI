@@ -208,11 +208,14 @@ shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, 
                    -- migration 0025 (#119); subject_id is a Guardian session or a case
                    -- (polymorphic, no foreign key, §1)
 
-learning_runs(id, job_id null (on delete set null), parent_kb_version_id, base_kb_version_id,
+learning_runs(id, job_id null unique (on delete set null), parent_kb_version_id, base_kb_version_id,
               candidate_kb_version_id null, report jsonb, created_at)   -- migration 0026 (#120)
 learning_contributions(subject_type, subject_id, source_key, learning_run_id (on delete cascade),
                        primary key(subject_type, subject_id, source_key))
                        -- index on learning_run_id; subject_id is a session or a case (§1)
+learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (on delete cascade),
+               primary key(subject_type, subject_id, active_kb_version_id))
+               -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),

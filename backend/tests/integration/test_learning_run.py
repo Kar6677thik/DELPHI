@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import threading
 import time
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -22,6 +22,7 @@ from delphi.learning.dirichlet import LearningParams
 from delphi.learning.run import (
     learning_contributions,
     learning_runs,
+    learning_skips,
     request_learning_run,
     run_learning,
 )
@@ -41,6 +42,9 @@ def _labelled(
     minutes: int,
     outcome: str | None,
     hypothesis: str = "GENUINE",
+    *,
+    known_at: datetime = T0,
+    source: str = "INVESTIGATOR_DISPOSITION",
 ) -> UUID:
     session_id = _decided(env, unexplained=False, minutes=minutes)
     if outcome is not None:
@@ -57,17 +61,25 @@ def _labelled(
         conn.execute(
             text(
                 "INSERT INTO delphi.labels (id, subject_type, subject_id, hypothesis_key,"
-                " label_source, known_at) VALUES (gen_random_uuid(), 'PAYMENT', :p, :h,"
-                " 'INVESTIGATOR_DISPOSITION', :t)"
+                " label_source, known_at) VALUES (gen_random_uuid(), 'PAYMENT', :p, :h, :s, :t)"
             ),
-            {"p": payment, "h": hypothesis, "t": T0 + timedelta(minutes=minutes + 1)},
+            {"p": payment, "h": hypothesis, "s": source, "t": known_at},
         )
     return session_id
 
 
-def _run(env: Env, max_subjects: int = 1_000) -> dict[str, Any]:  # noqa: F811
+def _run(
+    env: Env,  # noqa: F811
+    max_subjects: int = 1_000,
+    job_id: UUID | None = None,
+) -> dict[str, Any]:
     with env.sessions.begin() as s:
-        return run_learning(s, env.clock, job_id=None, params=PARAMS, max_subjects=max_subjects)
+        return run_learning(s, env.clock, job_id=job_id, params=PARAMS, max_subjects=max_subjects)
+
+
+def _skipped(env: Env) -> set[UUID]:  # noqa: F811
+    with env.owner.connect() as conn:
+        return {r.subject_id for r in conn.execute(select(learning_skips))}
 
 
 def _counted(env: Env) -> set[UUID]:  # noqa: F811
@@ -242,3 +254,86 @@ def test_a_second_request_waits_for_the_first_and_is_refused(env: Env) -> None: 
     racer.join(10)
     [error] = errors
     assert error.code is ProblemCode.JOB_ALREADY_RUNNING
+
+
+def test_a_label_not_yet_known_is_not_read_and_does_not_outrank_a_known_one(
+    env: Env,  # noqa: F811
+) -> None:
+    """#351 review: labels are read as known at the run's time, before precedence."""
+    later = T0 + timedelta(hours=1)
+    future = _labelled(env, 0, "ON_CALL_KNOWN_CONTACT", known_at=later)
+    outranked = _labelled(env, 1, "ON_CALL_KNOWN_CONTACT", source="NO_COMPLAINT_60D")
+    with env.owner.begin() as conn:  # an investigator's ATO label, known only later
+        payment = conn.execute(
+            select(guardian_sessions.c.payment_id).where(guardian_sessions.c.id == outranked)
+        ).scalar_one()
+        conn.execute(
+            text(
+                "INSERT INTO delphi.labels (id, subject_type, subject_id, hypothesis_key,"
+                " label_source, known_at) VALUES (gen_random_uuid(), 'PAYMENT', :p, 'ATO',"
+                " 'INVESTIGATOR_DISPOSITION', :t)"
+            ),
+            {"p": payment, "t": later},
+        )
+    first = _run(env)
+    [row] = first["top_rows"]
+    assert (first["subjects"], row["hypothesis"]) == (1, "GENUINE")  # not ATO, not yet known
+    assert _counted(env) == {outranked}
+    env.clock.advance(timedelta(hours=2))
+    assert _run(env)["subjects"] == 1 and _counted(env) == {outranked, future}
+
+
+def test_subjects_that_teach_nothing_are_skipped_not_learned(env: Env) -> None:  # noqa: F811
+    """#351 review: a label whose hypothesis ACTIVE lacks takes no held-out place, and an
+    observation the update skips is not recorded as learned. Such subjects are skipped under
+    this ACTIVE: not read again until ACTIVE changes."""
+    invalid = _labelled(env, -1, "NO_SUCH_OUTCOME")  # the oldest: it trains
+    good = [_labelled(env, m, "ON_CALL_KNOWN_CONTACT") for m in range(8)]
+    unknown = [
+        _labelled(env, m, "ON_CALL_KNOWN_CONTACT", hypothesis="APP_NOT_IN_THE_KB") for m in (8, 9)
+    ]
+    first = _run(env)
+    # Nine usable (the invalid one and the eight good); the latest good one is held out. The
+    # two with an unknown hypothesis neither train nor take its place.
+    assert (first["held_out"], first["subjects"], first["observations"]) == (1, 8, 7)
+    assert first["skipped"] == 3
+    assert _counted(env) == set(good[:7])
+    assert _skipped(env) == {invalid, *unknown}
+    second = _run(env)  # only the one held out: the skipped ones are not read again
+    assert (second["subjects"], second["held_out"], second["skipped"]) == (1, 0, 0)
+    assert _counted(env) == set(good)
+
+
+def test_a_retried_job_returns_its_run(env: Env) -> None:  # noqa: F811
+    """#351 review: one run per job (`learning_runs.job_id` is unique)."""
+    for m in range(5):
+        _labelled(env, m, "ON_CALL_KNOWN_CONTACT")
+    with env.sessions.begin() as s:
+        job = request_learning_run(
+            s, env.clock, idempotency_key=str(uuid4()), created_by=None
+        ).job_id
+    first = _run(env, job_id=job)
+    again = _run(env, job_id=job)
+    # The stored report comes back from JSON (lists, not tuples): compare what identifies it.
+    assert (again["learning_run_id"], again["candidate_kb_version_id"]) == (
+        first["learning_run_id"],
+        first["candidate_kb_version_id"],
+    )
+    assert again["subjects"] == first["subjects"] == 4
+    with env.owner.connect() as conn:
+        runs = conn.execute(select(func.count()).select_from(learning_runs)).scalar_one()
+    assert runs == 1
+
+
+def test_a_candidate_in_shadow_is_still_built_on(env: Env) -> None:  # noqa: F811
+    """#351 review: a learning candidate moved into shadow keeps its learning."""
+    for m in range(10):
+        _labelled(env, m, "ON_CALL_KNOWN_CONTACT")
+    c1 = _run(env)["candidate_kb_version_id"]
+    with env.owner.begin() as conn:
+        conn.execute(
+            update(kb_versions).where(kb_versions.c.id == c1).values(status=KbStatus.SHADOW.value)
+        )
+    second = _run(env)
+    assert second["base_kb_version_id"] == c1
+    assert _ess(env, second["candidate_kb_version_id"]) == pytest.approx(30.0)
