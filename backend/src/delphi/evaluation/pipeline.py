@@ -206,7 +206,7 @@ def evaluate(
     workers: int = WORKERS,
 ) -> tuple[Evaluation, str]:
     """docs/22 §1 on ``profile``: the run and its report."""
-    dataset = generate_dataset(generator, profile, kb=kb)
+    dataset = generate_dataset(generator, profile, kb=kb, workers=workers)
     run = evaluate_dataset(dataset, kb, generator, models, config, seed=seed, workers=workers)
     report = report_of(
         run,

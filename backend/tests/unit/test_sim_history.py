@@ -57,6 +57,18 @@ def test_generation_is_deterministic(
     )
 
 
+@pytest.mark.parametrize("personas", [False, True])
+def test_four_workers_generate_the_same_dataset_as_one(
+    config: GeneratorConfig, kb: KnowledgeBase, test_dataset: Dataset, personas: bool
+) -> None:
+    """#302: the customers are planned in worker processes, and every row, id and window
+    payment is the same as from one process."""
+    one = test_dataset if not personas else generate_dataset(config, "test", kb=kb, personas=True)
+    four = generate_dataset(config, "test", kb=kb, personas=personas, workers=4)
+    assert canonical_export(four) == canonical_export(one)
+    assert four == one
+
+
 def test_payments_stay_inside_the_history(test_dataset: Dataset) -> None:
     pop, history = test_dataset.population, test_dataset.history
     assert history.payments

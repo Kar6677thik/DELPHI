@@ -21,7 +21,7 @@ import bisect
 import heapq
 import math
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from uuid import UUID
@@ -29,6 +29,7 @@ from uuid import UUID
 import numpy as np
 
 from delphi.kb.model import ClassifierThresholds
+from delphi.platform.processes import map_chunks
 from delphi.sim.draws import IST, choice
 from delphi.sim.forwarding import Forwarder, Hop
 from delphi.sim.fraud import FraudPlan, plan_fraud
@@ -880,18 +881,17 @@ def generate_history(
     label_config: LabelConfig,
     network: MuleNetwork,
     coached_share: float,
+    workers: int = 1,
 ) -> History:
     """The history's genuine and fraud payments and salaries, decided by B1.
 
     ``targets`` are the scenarios' telemetry targets (docs/14 §5.1) and ``thresholds`` the KB's
     classifier thresholds (docs/08 §5). ``network`` holds the mule accounts, whose balances the
     history carries, and the registry listings B1 declines payments to. ``coached_share`` is
-    the share of well-coached DA and INV victims (docs/14 §5.2)."""
+    the share of well-coached DA and INV victims (docs/14 §5.2). ``workers`` > 1 plans the
+    customers in worker processes (#302); the history is the same for any number."""
     planner = _Planner(config, population, targets, thresholds)
-    genuine: list[_Intent] = []
-    instances: list[ScenarioInstance] = []
-    for index in range(len(population.customers)):
-        planner.customer(index, genuine, instances)
+    genuine, instances = _plan_customers(planner, workers)
     inside = population.history_start, population.history_end
     in_window = [i for i in genuine if population.history_end <= i.at < planner.horizon]
     genuine = sorted((i for i in genuine if inside[0] <= i.at < inside[1]), key=_intent_order)
@@ -955,6 +955,121 @@ def generate_history(
             population, (*history.payees, *(extra.payees if extra else ()))
         ),
         crm_events=(*history.crm_events, *(extra.crm_events if extra else ())),
+    )
+
+
+# Planning customers in parallel (#302). Each customer's draws come from their own keyed
+# streams, but the ids come from shared streams, one per kind, in customer order. A worker
+# therefore plans its customers with stand-in ids, and the parent swaps in the real ids, taking
+# each kind's next ones in customer order: the same ids, in the same places, as one process.
+_STANDIN = 0xD31F  # a stand-in id's top 16 bits; a drawn id is version 4, so never one of these
+_ID_STREAMS = ("payment_ids", "instance_ids", "login_ids", "new_device_ids", "new_payee_ids")
+_LOW_64 = (1 << 64) - 1
+
+
+class _StandIns(IdStream):
+    """Stand-in ids for one kind: its ``n``-th id stands for the ``n``-th real one."""
+
+    def __init__(self, code: int) -> None:  # draws nothing: no stream behind it
+        self.code = code
+        self.n = 0
+
+    def next(self) -> UUID:
+        standin = UUID(int=(_STANDIN << 112) | (self.code << 64) | self.n)
+        self.n += 1
+        return standin
+
+    def take(self, n: int) -> list[UUID]:
+        return [self.next() for _ in range(n)]
+
+
+@dataclass(frozen=True, slots=True)
+class _CustomerPart:
+    """What planning a run of customers adds to the planner, with stand-in ids."""
+
+    intents: list[_Intent]
+    instances: list[ScenarioInstance]
+    new_devices: list[Device]
+    new_payees: list[Payee]
+    habits: dict[int, float]
+    phones: dict[UUID, list[Device]]
+    trips: dict[UUID, list[tuple[datetime, datetime, str]]]
+    saved_during: dict[UUID, list[UUID]]
+    counts: tuple[int, ...]  # the stand-ins drawn, per ``_ID_STREAMS`` kind
+
+
+def _plan_part(planner: _Planner, indices: Sequence[int]) -> list[_CustomerPart]:
+    """Plan the customers ``indices``, in order, in a worker."""
+    standins = [_StandIns(code) for code in range(len(_ID_STREAMS))]
+    for name, stream in zip(_ID_STREAMS, standins, strict=True):
+        setattr(planner, name, stream)
+    planner.new_devices, planner.new_payees = [], []
+    intents: list[_Intent] = []
+    instances: list[ScenarioInstance] = []
+    for index in indices:
+        planner.customer(index, intents, instances)
+    ids = {planner.pop.customers[i].id for i in indices}
+    return [
+        _CustomerPart(
+            intents,
+            instances,
+            planner.new_devices,
+            planner.new_payees,
+            {i: planner.habits[i] for i in indices},
+            {c: p for c, p in planner.phones.items() if c in ids},
+            {c: t for c, t in planner.trips.items() if c in ids},
+            {c: s for c, s in planner.saved_during.items() if c in ids},
+            tuple(stream.n for stream in standins),
+        )
+    ]
+
+
+def _plan_customers(
+    planner: _Planner, workers: int
+) -> tuple[list[_Intent], list[ScenarioInstance]]:
+    """Every customer's planned payments and scenario instances, in customer order."""
+    intents: list[_Intent] = []
+    instances: list[ScenarioInstance] = []
+    customers = range(len(planner.pop.customers))
+    if workers <= 1:
+        for index in customers:
+            planner.customer(index, intents, instances)
+        return intents, instances
+    for part in map_chunks(_plan_part, planner, customers, workers=workers):
+        real = [
+            getattr(planner, name).take(count)
+            for name, count in zip(_ID_STREAMS, part.counts, strict=True)
+        ]
+
+        def fix(standin: UUID, real: list[list[UUID]] = real) -> UUID:
+            value = standin.int
+            if value >> 112 != _STANDIN:
+                return standin  # a population id: no stand-in
+            return real[(value >> 64) & 0xFFFF][value & _LOW_64]
+
+        intents.extend(_fixed_intent(i, fix) for i in part.intents)
+        instances.extend(replace(i, id=fix(i.id)) for i in part.instances)
+        planner.new_devices.extend(replace(d, id=fix(d.id)) for d in part.new_devices)
+        planner.new_payees.extend(replace(p, id=fix(p.id)) for p in part.new_payees)
+        planner.habits.update(part.habits)
+        planner.phones.update(
+            (c, [replace(d, id=fix(d.id)) for d in phones]) for c, phones in part.phones.items()
+        )
+        planner.trips.update(part.trips)
+        planner.saved_during.update(part.saved_during)
+    return intents, instances
+
+
+def _fixed_intent(intent: _Intent, fix: Callable[[UUID], UUID]) -> _Intent:
+    """``intent`` with the real ids for its stand-ins."""
+    login, telemetry = intent.login, intent.telemetry
+    return replace(
+        intent,
+        id=fix(intent.id),
+        device=fix(intent.device) if intent.device is not None else None,
+        instance=fix(intent.instance),
+        login=replace(login, id=fix(login.id), device_id=fix(login.device_id)) if login else None,
+        telemetry=replace(telemetry, payment_id=fix(telemetry.payment_id)) if telemetry else None,
     )
 
 

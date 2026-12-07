@@ -34,13 +34,15 @@ def generate_dataset(
     kb: KnowledgeBase,
     created_at: datetime | None = None,
     personas: bool | None = None,
+    workers: int = 1,
 ) -> Dataset:
     """The profile's dataset under KB v1's thresholds. ``created_at`` is needed for `demo`,
     whose history ends when it is created (docs/14 §2).
 
     ``personas`` adds the demo personas (docs/14 §6). By default only the profiles that
     `personas.yaml` lists get them (`demo`); the E2E stack also runs `test` with them
-    (docs/21 §1). Without personas, every other row is the same."""
+    (docs/21 §1). Without personas, every other row is the same. ``workers`` > 1 plans the
+    customers' payments in worker processes (#302): the dataset is the same for any number."""
     persona_config = load_persona_config()
     if personas is None:
         personas = profile in persona_config.profiles
@@ -63,6 +65,7 @@ def generate_dataset(
         label_config=load_label_config(),
         network=network,
         coached_share=response_config.coached_victims.share,
+        workers=workers,
     )
     accounts = (
         *population.accounts,

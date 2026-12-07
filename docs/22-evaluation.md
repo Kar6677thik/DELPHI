@@ -33,9 +33,13 @@ share the bank (payees receive from many customers, balances move), so splitting
 stream would change what it sees. Five policies on 4 workers. The pool's initializer hands each
 worker the dataset and the trained sensing: inherited under `fork` (Linux, macOS), pickled under
 `spawn` where `fork` does not exist (Windows). Both give the same outcomes. CPython's reference
-counts still copy the pages a forked worker reads. Sensing's payment features are built on the
-same workers (`delphi.platform.processes.map_chunks`, #302): each payment's row depends only on
-the customer's history snapshot, so the rows are the same for any number of workers.
+counts still copy the pages a forked worker reads. Two earlier steps use the same workers
+(`delphi.platform.processes.map_chunks`, #302), and both give the same output for any number:
+- generation plans the customers' payments in worker processes. Each customer draws from their
+  own keyed streams; the ids come from one stream per kind in customer order, so a worker plans
+  with stand-in ids and the parent swaps in the real ones in that order;
+- sensing builds the payment features there: each row depends only on the customer's history
+  snapshot.
 
 **Measured (#261, 4 cores, 15 GiB).** RSS and PSS are summed over the parent and its workers,
 sampled every 0.2 s during the replay.
