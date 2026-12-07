@@ -154,7 +154,9 @@ the planner's: a net of −0.4 is stored as 0 and joins E, and 100.6 against 99.
 that the tie-break may settle the other way. Each row is therefore checked against its own log,
 with the session's pinned ε: a GREEDY row's action must be the rebuilt a*, and the logged
 propensity must equal (1 − ε)·[a = a*] + ε / |E_i|. A row that disagrees is left out and counted
-as `rebuild_mismatch` in the report. Runs now store the planner's E (#319); reading it, and
+as `rebuild_mismatch` in the report, and so is a row whose rebuilt E is empty (a lower-tier net
+rounded down to −1 becomes the rebuilt a* while the planner's own nets round to 0, #333). Runs
+now store the planner's E (#319); reading it, and
 keeping the rebuild only for runs from before migration 0029, comes next.
 "Greedy under candidate KB" re-plans each context with a learning run's candidate KB, so it
 arrives with the learning runs (§2); the other targets need only the logged row
