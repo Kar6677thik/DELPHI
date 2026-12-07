@@ -30,7 +30,7 @@ class CaseSummary(_Out):
 
 class VariantOption(_Out):
     key: str
-    text: str
+    text: str = Field(min_length=1)
 
 
 class QuestionVariant(_Out):

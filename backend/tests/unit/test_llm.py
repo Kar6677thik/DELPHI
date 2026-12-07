@@ -199,6 +199,18 @@ def test_a_blank_question_fails_the_schema_and_the_validators() -> None:
     assert "te: the question is empty" in result.failures
 
 
+def test_a_blank_option_fails_the_schema_and_the_validators() -> None:
+    """#307 review: an empty option label is refused as an empty question is, and a blank one
+    by the validators (the table checks only the question)."""
+    with pytest.raises(ValidationError):
+        VariantOption(key="FAMILY", text="")
+    blank = _variants(["FAMILY", "SHOPPING"])
+    assert validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE).passed
+    blank.variants[0].options[1].text = "   "
+    result = validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE)
+    assert result.failures == ("te: an option's text is empty",)
+
+
 def _variants(keys: list[str], text: str = "What is this payment for?") -> QuestionVariants:
     options = [VariantOption(key=k, text=k.lower()) for k in keys]
     return QuestionVariants(variants=[QuestionVariant(language="te", text=text, options=options)])
