@@ -1225,6 +1225,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/trace-analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Trace Analytics */
+        get: operations["read_trace_analytics_api_v1_learning_trace_analytics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -1246,6 +1263,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgreementView */
+        AgreementView: {
+            /** Requests */
+            requests: number;
+            /** Top Ranked */
+            top_ranked: number;
+            /** Rate */
+            rate: number | null;
+        };
         /**
          * AlertAction
          * @enum {string}
@@ -1857,6 +1883,15 @@ export interface components {
             /** Override Rationale */
             override_rationale?: string | null;
         };
+        /** DispositionTimeView */
+        DispositionTimeView: {
+            /** Case Type */
+            case_type: string;
+            /** Disposed */
+            disposed: number;
+            /** Median Minutes */
+            median_minutes: number;
+        };
         /** DraftIssue */
         DraftIssue: {
             /** Path */
@@ -2304,6 +2339,15 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+        };
+        /** HeatmapCellView */
+        HeatmapCellView: {
+            /** Source Key */
+            source_key: string;
+            /** Position */
+            position: number;
+            /** Requests */
+            requests: number;
         };
         /**
          * Ineligible
@@ -3043,6 +3087,29 @@ export interface components {
             /** Case Count */
             case_count: number;
         };
+        /** StalledCaseView */
+        StalledCaseView: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** Longest Gap Minutes */
+            longest_gap_minutes: number;
+        };
+        /** StallsView */
+        StallsView: {
+            /** Stall Minutes */
+            stall_minutes: number;
+            /** Cases */
+            cases: number;
+            /** Stalled */
+            stalled: number;
+            /** Share */
+            share: number | null;
+            /** Longest */
+            longest: components["schemas"]["StalledCaseView"][];
+        };
         /** StartChase */
         StartChase: {
             /** Complaint Id */
@@ -3125,6 +3192,30 @@ export interface components {
             /** Acknowledged At */
             acknowledged_at: string | null;
         };
+        /** TraceAnalyticsView */
+        TraceAnalyticsView: {
+            /** Window Days */
+            window_days: number;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            agreement: components["schemas"]["AgreementView"];
+            /** Heatmap Positions */
+            heatmap_positions: number;
+            /** Order Heatmap */
+            order_heatmap: components["schemas"]["HeatmapCellView"][];
+            stalls: components["schemas"]["StallsView"];
+            /** Time To Disposition */
+            time_to_disposition: components["schemas"]["DispositionTimeView"][];
+            uncertainty: components["schemas"]["UncertaintyView"];
+        };
         /** TraceBatch */
         TraceBatch: {
             /** Events */
@@ -3159,6 +3250,17 @@ export interface components {
          * @enum {string}
          */
         TraceType: "CASE_OPENED" | "CASE_VIEWED" | "EVIDENCE_REQUESTED" | "EVIDENCE_VIEWED" | "NARRATIVE_EXPANDED" | "WCMM_VIEWED" | "DISPOSITION" | "DD_PACK_VIEWED";
+        /** UncertaintyView */
+        UncertaintyView: {
+            /** Records */
+            records: number;
+            /** Entropy Reduced Bits */
+            entropy_reduced_bits: number;
+            /** Evidence Minutes */
+            evidence_minutes: number;
+            /** Bits Per Minute */
+            bits_per_minute: number | null;
+        };
         /**
          * UpdateUser
          * @description Only the fields present change.
@@ -5301,6 +5403,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LearningRunView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_trace_analytics_api_v1_learning_trace_analytics_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceAnalyticsView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

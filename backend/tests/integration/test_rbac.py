@@ -30,6 +30,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("GET", "/api/v1/ready"): PUBLIC,
     ("GET", "/api/v1/status"): Permission.VIEW,
     ("GET", "/api/v1/metrics/summary"): Permission.VIEW,
+    ("GET", "/api/v1/learning/trace-analytics"): Permission.VIEW,
     ("POST", "/api/v1/auth/login"): PUBLIC,
     ("POST", "/api/v1/auth/logout"): SIGNED_IN,
     ("GET", "/api/v1/auth/me"): SIGNED_IN,
