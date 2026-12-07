@@ -410,6 +410,7 @@ class CaseWithPrior:
     anomaly_percentile: float
     unexplained: bool
     amount_at_stake_paise: int
+    opened_at: datetime | None = None
 
 
 def cases_with_prior(session: Session, *, since: datetime, limit: int) -> list[CaseWithPrior]:
@@ -426,6 +427,7 @@ def cases_with_prior(session: Session, *, since: datetime, limit: int) -> list[C
             c.prior_components,
             c.unexplained,
             c.amount_at_stake_paise,
+            c.opened_at,
         )
         .where(
             c.opened_at >= since,
@@ -447,6 +449,7 @@ def cases_with_prior(session: Session, *, since: datetime, limit: int) -> list[C
             float(r.prior_components["anomaly_percentile"]),
             bool(r.unexplained),
             int(r.amount_at_stake_paise),
+            r.opened_at,
         )
         for r in rows
     ]

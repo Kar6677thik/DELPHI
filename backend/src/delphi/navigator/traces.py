@@ -7,7 +7,7 @@ the console showed for it), ``DISPOSITION`` (``dispose``) and ``DD_PACK_VIEWED``
 the view events (``CLIENT_TYPES``) in batches through ``POST /cases/{id}/trace-events``; a client
 can never write an action event, so the analytics' actions are the server's record.
 
-The Learning page's trace analytics read these rows (docs/12 §6); nothing here aggregates them.
+The Learning page's trace analytics read these rows (docs/12 §6) in ``trace_analytics``.
 """
 
 from __future__ import annotations

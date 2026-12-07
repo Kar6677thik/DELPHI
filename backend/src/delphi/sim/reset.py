@@ -58,6 +58,11 @@ _MS_PER_S = 1000
 # The demo's rows, deleted children first: (schema.table, its creation-time column).
 RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
+    # A learning run before its CANDIDATE version (#120); its contributions go with it.
+    ("delphi.learning_runs", "created_at"),
+    # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
+    # version's evaluations of deleted sessions and cases are demo data too).
+    ("delphi.shadow_evaluations", "at"),
     # The Scout's (#117): drafts before their clusters, clusters before their runs.
     ("delphi.typology_drafts", "created_at"),
     ("delphi.scout_clusters", "created_at"),
@@ -73,6 +78,7 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.guardian_sessions", "started_at"),  # probe_runs go with them (ON DELETE CASCADE)
     ("delphi.labels", "created_at"),
     ("delphi.review_sweep_failures", "created_at"),
+    ("delphi.question_variants", "created_at"),  # points at kb_versions and llm_calls
     ("delphi.kb_versions", "created_at"),
     ("sim_truth.payment_truth", "created_at"),
     ("sim_truth.scenario_instances", "created_at"),
@@ -101,6 +107,8 @@ CASCADED_TABLES: frozenset[str] = frozenset(
         "delphi.liens",  # with its chase operation (and its candidate)
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)
+        "delphi.learning_contributions",  # with its learning run (#120)
+        "delphi.learning_skips",  # with its learning run (#120)
     }
 )
 # Locked against writers for the reset's transaction: the tables it deletes from, the ones that
@@ -216,6 +224,23 @@ def _undeliver_labels(session: Session, marker: Marker) -> int:
 
 
 def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
+    # A variant drafted before the seed but batched into a KB version after it is kept, while
+    # its version goes: it is approved but not yet in a version again (#307 review). The
+    # column has no ON DELETE, so without this the delete below would fail every time.
+    variants = table(
+        "question_variants", column("included_in_kb_version"), column("created_at"), schema="delphi"
+    )
+    versions = table("kb_versions", column("id"), column("created_at"), schema="delphi")
+    session.execute(
+        variants.update()
+        .where(
+            variants.c.created_at <= marker,
+            variants.c.included_in_kb_version.in_(
+                select(versions.c.id).where(versions.c.created_at > marker)
+            ),
+        )
+        .values(included_in_kb_version=None)
+    )
     deleted: dict[str, int] = {}
     for name, created in RESET_TABLES:
         schema, table_name = name.split(".")

@@ -47,7 +47,10 @@ from delphi.kb.canonical import content_sha256
 from delphi.kb.issues import KbValidationError
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
+from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, ensure_kb_v1
+from delphi.learning.dirichlet import LearningParams
+from delphi.learning.jobs import register_learning_jobs
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
@@ -344,6 +347,17 @@ def worker_registry(
         clock=platform.clock,
         git_sha=settings.version,
     )
+    register_learning_jobs(
+        registry,
+        sessions=platform.sessions,
+        clock=platform.clock,
+        params=LearningParams(
+            decay=settings.learning_decay,
+            max_ess=settings.learning_max_ess,
+            holdout_share=settings.learning_holdout_share,
+        ),
+        max_subjects=settings.learning_max_subjects,
+    )
     llm = LlmService(
         platform.sessions,
         platform.clock,
@@ -359,6 +373,9 @@ def worker_registry(
         campaign_limits=CampaignLimits.of(settings),
         p_mule_fallback=load_sensing_config().features.mule_score_fallback,
         review_limits=SweepLimits.of(settings),
+    )
+    register_question_variant_jobs(
+        registry, sessions=platform.sessions, clock=platform.clock, llm=llm
     )
     register_scout_jobs(
         registry,
@@ -384,6 +401,7 @@ def worker_registry(
         pool_size=settings.db_pool_size,
         connect_timeout_s=settings.db_connect_timeout_s,
         application_name="delphi-worker-sim",
+        ping_idle_s=settings.db_ping_idle_s,
     )
     register_sim_jobs(
         registry,

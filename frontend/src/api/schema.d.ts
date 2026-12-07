@@ -339,6 +339,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/kb/versions/{version_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Kb Version
+         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
+         *     (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
+         *     longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
+         *     its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
+         *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
+         *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
+         *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
+         *     other status (any other CANDIDATE, which can't be shadowed either).
+         */
+        post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kb/versions/{version_id}/rollback": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rollback Kb Version
+         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.
+         */
+        post: operations["rollback_kb_version_api_v1_kb_versions__version_id__rollback_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/kb/versions/{version_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Kb Version
+         * @description CANDIDATE or SHADOW → REJECTED (docs/07 §1). A typology draft's SHADOW version is
+         *     rejected with its draft (`POST /typology-drafts/{id}/reject`).
+         */
+        post: operations["reject_kb_version_api_v1_kb_versions__version_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/kb/versions/{version_id}/diff": {
         parameters: {
             query?: never;
@@ -371,6 +439,113 @@ export interface paths {
          * @description The version as the `kb/` YAML tree, zipped (docs/07 §1).
          */
         get: operations["export_kb_version_api_v1_kb_versions__version_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Variants
+         * @description Drafted variants, oldest first, each with the ACTIVE KB's English original (docs/18 §2).
+         *     ``status=PENDING_REVIEW`` is the review queue; ``status=APPROVED&included=false`` is what
+         *     "Approve batch" would take.
+         */
+        get: operations["read_variants_api_v1_question_bank_variants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Variants
+         * @description Queue an ``LLM_QUESTION_VARIANTS`` job: one draft per language for the probe (docs/15
+         *     §1). 404 when the ACTIVE KB's question bank has no such probe.
+         */
+        post: operations["generate_variants_api_v1_question_bank_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants/{variant_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Variant
+         * @description APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW
+         *     an APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the
+         *     next batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in
+         *     any other state, 422 for an edit on anything but an approval, an edit with a link or a phone
+         *     number (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one).
+         */
+        post: operations["review_variant_api_v1_question_bank_variants__variant_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/approve-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Variants
+         * @description docs/07 §9 "Approve batch": every APPROVED variant not yet included goes into one new
+         *     CANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409
+         *     when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming
+         *     each variant at fault by its id, for the FDE to withdraw.
+         */
+        post: operations["approve_variants_api_v1_question_bank_approve_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants/{variant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Variant */
+        get: operations["read_variant_api_v1_question_bank_variants__variant_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -831,6 +1006,96 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/shadow": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Shadow Typology Draft
+         * @description docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
+         *     ACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer
+         *     reviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its
+         *     current revision, or while another version is in shadow; 422 with `errors` if it breaks a
+         *     KB rule.
+         */
+        post: operations["shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Promote Typology Draft
+         * @description docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the
+         *     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
+         *     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
+         *     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
+         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW.
+         */
+        post: operations["promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/reject": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Reject Typology Draft
+         * @description Reject a draft with a reason; one in shadow takes its SHADOW version with it. 409 for a
+         *     draft already promoted, rejected or superseded.
+         */
+        post: operations["reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/typology-drafts/{draft_id}/shadow-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Shadow Report
+         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+         *     an unknown draft, 409 for one that never entered shadow.
+         */
+        get: operations["read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guardian/sessions": {
         parameters: {
             query?: never;
@@ -1050,6 +1315,66 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Learning Run
+         * @description Queue `RUN_LEARNING` (202 with the job): a CANDIDATE KB version and its diff report from
+         *     the labelled sessions and cases not yet learned from (docs/12 §2). 409
+         *     `JOB_ALREADY_RUNNING` while one is queued or running.
+         */
+        post: operations["start_learning_run_api_v1_learning_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/learning/runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Learning Run
+         * @description A run with its diff report: rows changed (old and new mean, KL, observations), the
+         *     held-out log loss under the parent and the candidate, and the selection-bias note.
+         */
+        get: operations["read_learning_run_api_v1_learning_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/learning/trace-analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Trace Analytics */
+        get: operations["read_trace_analytics_api_v1_learning_trace_analytics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -1071,6 +1396,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgreementView */
+        AgreementView: {
+            /** Requests */
+            requests: number;
+            /** Top Ranked */
+            top_ranked: number;
+            /** Rate */
+            rate: number | null;
+        };
         /**
          * AlertAction
          * @enum {string}
@@ -1131,6 +1465,18 @@ export interface components {
             B1: string;
             /** B2 */
             B2: string;
+        };
+        /** BatchView */
+        BatchView: {
+            /** Kb Version Id */
+            kb_version_id: number;
+            /** Variant Count */
+            variant_count: number;
+            /**
+             * Variant Ids
+             * @description The first 100 of the variants' ids, oldest first; variant_count says how many the version holds.
+             */
+            variant_ids: string[];
         };
         /** BiometricAnswer */
         BiometricAnswer: {
@@ -1657,6 +2003,11 @@ export interface components {
          */
         DdPackFormat: "json" | "html";
         /**
+         * Decision
+         * @enum {string}
+         */
+        Decision: "APPROVE" | "REJECT" | "WITHDRAW";
+        /**
          * DiffOp
          * @enum {string}
          */
@@ -1681,6 +2032,15 @@ export interface components {
             note?: string | null;
             /** Override Rationale */
             override_rationale?: string | null;
+        };
+        /** DispositionTimeView */
+        DispositionTimeView: {
+            /** Case Type */
+            case_type: string;
+            /** Disposed */
+            disposed: number;
+            /** Median Minutes */
+            median_minutes: number;
         };
         /** DraftIssue */
         DraftIssue: {
@@ -1767,6 +2127,12 @@ export interface components {
             } | null;
             /** Backtested Revision */
             backtested_revision: number | null;
+            /** Shadow Kb Version Id */
+            shadow_kb_version_id: number | null;
+            /** Approved By */
+            approved_by: string | null;
+            /** Rejected Reason */
+            rejected_reason: string | null;
             /**
              * Created At
              * Format: date-time
@@ -1988,6 +2354,23 @@ export interface components {
             /** Risk Change Paise */
             risk_change_paise: number;
         };
+        /** GenerateQueued */
+        GenerateQueued: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Created */
+            created: boolean;
+        };
+        /** GenerateRequest */
+        GenerateRequest: {
+            /** Probe Key */
+            probe_key: string;
+            /** Languages */
+            languages: ("en" | "hi" | "te" | "ta")[];
+        };
         /** GuardianSessionPage */
         GuardianSessionPage: {
             /** Items */
@@ -2124,6 +2507,15 @@ export interface components {
              */
             started_at: string;
         };
+        /** HeatmapCellView */
+        HeatmapCellView: {
+            /** Source Key */
+            source_key: string;
+            /** Position */
+            position: number;
+            /** Requests */
+            requests: number;
+        };
         /**
          * Ineligible
          * @description Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables.
@@ -2259,6 +2651,31 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** LearningRunView */
+        LearningRunView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job Id */
+            job_id: string | null;
+            /** Parent Kb Version Id */
+            parent_kb_version_id: number;
+            /** Base Kb Version Id */
+            base_kb_version_id: number;
+            /** Candidate Kb Version Id */
+            candidate_kb_version_id: number | null;
+            /** Report */
+            report: {
+                [key: string]: unknown;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** LienView */
         LienView: {
             /**
@@ -2385,6 +2802,30 @@ export interface components {
         OptionAnswer: {
             /** Option Key */
             option_key: string;
+        };
+        /** OptionView */
+        OptionView: {
+            /** Key */
+            key: string;
+            /** Text */
+            text: string;
+        };
+        /** OptionalReasonRequest */
+        OptionalReasonRequest: {
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
+         * OriginalView
+         * @description The ACTIVE KB's canonical English variant, shown beside a draft (docs/18 §2).
+         */
+        OriginalView: {
+            /** Variant Id */
+            variant_id: string;
+            /** Text */
+            text: string;
+            /** Options */
+            options: components["schemas"]["OptionView"][];
         };
         /** OtpAnswer */
         OtpAnswer: {
@@ -2733,7 +3174,7 @@ export interface components {
          * ProblemCode
          * @enum {string}
          */
-        ProblemCode: "VALIDATION_FAILED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CSRF_REJECTED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INVALID_STATE_TRANSITION" | "VERSION_CONFLICT" | "RATE_LIMITED" | "INVALID_CLIENT_SIGNALS" | "PROBE_NOT_AWAITING" | "KB_VALIDATION_FAILED" | "FOUR_EYES_REQUIRED" | "SHADOW_INSUFFICIENT" | "KB_STALE_PARENT" | "JOB_ALREADY_RUNNING" | "NOT_INITIALISED" | "INTERNAL";
+        ProblemCode: "VALIDATION_FAILED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CSRF_REJECTED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INVALID_STATE_TRANSITION" | "VERSION_CONFLICT" | "RATE_LIMITED" | "INVALID_CLIENT_SIGNALS" | "PROBE_NOT_AWAITING" | "KB_VALIDATION_FAILED" | "FOUR_EYES_REQUIRED" | "SHADOW_INSUFFICIENT" | "KB_STALE_PARENT" | "LEARNING_GUARD" | "JOB_ALREADY_RUNNING" | "NOT_INITIALISED" | "INTERNAL";
         /** ProblemFieldError */
         ProblemFieldError: {
             /** Path */
@@ -2742,6 +3183,11 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /** PromoteRequest */
+        PromoteRequest: {
+            /** Override Reason */
+            override_reason?: string | null;
         };
         /** QueueItemView */
         QueueItemView: {
@@ -2783,10 +3229,34 @@ export interface components {
                 [key: string]: components["schemas"]["CheckView"];
             };
         };
+        /** ReasonRequest */
+        ReasonRequest: {
+            /** Reason */
+            reason: string;
+        };
+        /** RejectDraftRequest */
+        RejectDraftRequest: {
+            /** Reason */
+            reason: string;
+        };
         /** ReleaseLien */
         ReleaseLien: {
             /** Reason */
             reason: string;
+        };
+        /** ReviewRequest */
+        ReviewRequest: {
+            decision: components["schemas"]["Decision"];
+            /**
+             * Edited Text
+             * @description APPROVE only: the question text as approved, replacing the draft's
+             */
+            edited_text?: string | null;
+            /**
+             * Reason
+             * @description WITHDRAW only, and needed there: why the approval is taken back
+             */
+            reason?: string | null;
         };
         /**
          * Role
@@ -2813,6 +3283,46 @@ export interface components {
          * @enum {string}
          */
         SessionStatus: "CREATED" | "PASSIVE_PROBING" | "PLANNING" | "AWAITING_CUSTOMER" | "DECIDED" | "CANCELLED_BY_CUSTOMER";
+        /** ShadowDisagreementView */
+        ShadowDisagreementView: {
+            /** Subject Type */
+            subject_type: string;
+            /**
+             * Subject Id
+             * Format: uuid
+             */
+            subject_id: string;
+            /** Shadow Decision */
+            shadow_decision: string;
+            /** Would Select First */
+            would_select_first: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** ShadowReportView */
+        ShadowReportView: {
+            /** Kb Version Id */
+            kb_version_id: number;
+            /** Status */
+            status: string;
+            /** Evaluations */
+            evaluations: number;
+            /** Agreeing */
+            agreeing: number;
+            /** Agreement Rate */
+            agreement_rate: number | null;
+            /** New Hypotheses */
+            new_hypotheses: string[];
+            /** Attributed To New */
+            attributed_to_new: number;
+            /** Disagreements */
+            disagreements: components["schemas"]["ShadowDisagreementView"][];
+            /** Shadow Only Sources */
+            shadow_only_sources: string[];
+        };
         /** SharedEntity */
         SharedEntity: {
             /** Kind */
@@ -2821,6 +3331,29 @@ export interface components {
             value: string;
             /** Case Count */
             case_count: number;
+        };
+        /** StalledCaseView */
+        StalledCaseView: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** Longest Gap Minutes */
+            longest_gap_minutes: number;
+        };
+        /** StallsView */
+        StallsView: {
+            /** Stall Minutes */
+            stall_minutes: number;
+            /** Cases */
+            cases: number;
+            /** Stalled */
+            stalled: number;
+            /** Share */
+            share: number | null;
+            /** Longest */
+            longest: components["schemas"]["StalledCaseView"][];
         };
         /** StartChase */
         StartChase: {
@@ -2904,6 +3437,30 @@ export interface components {
             /** Acknowledged At */
             acknowledged_at: string | null;
         };
+        /** TraceAnalyticsView */
+        TraceAnalyticsView: {
+            /** Window Days */
+            window_days: number;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            agreement: components["schemas"]["AgreementView"];
+            /** Heatmap Positions */
+            heatmap_positions: number;
+            /** Order Heatmap */
+            order_heatmap: components["schemas"]["HeatmapCellView"][];
+            stalls: components["schemas"]["StallsView"];
+            /** Time To Disposition */
+            time_to_disposition: components["schemas"]["DispositionTimeView"][];
+            uncertainty: components["schemas"]["UncertaintyView"];
+        };
         /** TraceBatch */
         TraceBatch: {
             /** Events */
@@ -2938,6 +3495,17 @@ export interface components {
          * @enum {string}
          */
         TraceType: "CASE_OPENED" | "CASE_VIEWED" | "EVIDENCE_REQUESTED" | "EVIDENCE_VIEWED" | "NARRATIVE_EXPANDED" | "WCMM_VIEWED" | "DISPOSITION" | "DD_PACK_VIEWED";
+        /** UncertaintyView */
+        UncertaintyView: {
+            /** Records */
+            records: number;
+            /** Entropy Reduced Bits */
+            entropy_reduced_bits: number;
+            /** Evidence Minutes */
+            evidence_minutes: number;
+            /** Bits Per Minute */
+            bits_per_minute: number | null;
+        };
         /**
          * UpdateUser
          * @description Only the fields present change.
@@ -2972,6 +3540,55 @@ export interface components {
             created_at: string;
             /** Version */
             version: number;
+        };
+        /** VariantPage */
+        VariantPage: {
+            /** Items */
+            items: components["schemas"]["VariantView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * VariantStatus
+         * @enum {string}
+         */
+        VariantStatus: "PENDING_REVIEW" | "APPROVED" | "REJECTED";
+        /** VariantView */
+        VariantView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Probe Key */
+            probe_key: string;
+            /**
+             * Language
+             * @enum {string}
+             */
+            language: "en" | "hi" | "te" | "ta";
+            /** Text */
+            text: string;
+            /** Options */
+            options: components["schemas"]["OptionView"][];
+            status: components["schemas"]["VariantStatus"];
+            /** Generated By */
+            generated_by: string;
+            /** Llm Call Id */
+            llm_call_id: string | null;
+            /** Reviewed By */
+            reviewed_by: string | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Included In Kb Version */
+            included_in_kb_version: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** @description the ACTIVE KB's English variant 1 of the probe; null if it has none */
+            original: components["schemas"]["OriginalView"] | null;
         };
     };
     responses: never;
@@ -3594,6 +4211,111 @@ export interface operations {
             };
         };
     };
+    promote_kb_version_api_v1_kb_versions__version_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PromoteRequest"] | null;
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rollback_kb_version_api_v1_kb_versions__version_id__rollback_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_kb_version_api_v1_kb_versions__version_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                version_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OptionalReasonRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["KbVersionView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_kb_diff_api_v1_kb_versions__version_id__diff_get: {
         parameters: {
             query?: {
@@ -3646,6 +4368,173 @@ export interface operations {
                 };
                 content: {
                     "application/zip": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_variants_api_v1_question_bank_variants_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["VariantStatus"] | null;
+                probe_key?: string | null;
+                included?: boolean | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    generate_variants_api_v1_question_bank_generate_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateQueued"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    review_variant_api_v1_question_bank_variants__variant_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_variants_api_v1_question_bank_approve_batch_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_variant_api_v1_question_bank_variants__variant_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
@@ -4437,6 +5326,136 @@ export interface operations {
             };
         };
     };
+    shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RejectDraftRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowReportView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_sessions_api_v1_guardian_sessions_get: {
         parameters: {
             query?: {
@@ -4820,6 +5839,99 @@ export interface operations {
                 };
                 content: {
                     "text/markdown; charset=utf-8": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    start_learning_run_api_v1_learning_runs_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JobView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_learning_run_api_v1_learning_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearningRunView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_trace_analytics_api_v1_learning_trace_analytics_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceAnalyticsView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

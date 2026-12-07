@@ -23,6 +23,7 @@ LIST_ROUTES = [
     "/api/v1/scout/clusters",
     "/api/v1/kb/versions",
     "/api/v1/jobs",
+    "/api/v1/question-bank/variants",
 ]
 
 

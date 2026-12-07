@@ -32,11 +32,14 @@ from delphi.api.parsing import (
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
+from delphi.kb.lifecycle import lifecycle_lock, shadow_report
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
+from delphi.platform.settings import Environment
 from delphi.platform.wiring import Platform
 from delphi.scout.api import (
+    EDITABLE,
     DraftInvalidError,
     DraftPatch,
     DraftStatus,
@@ -47,8 +50,11 @@ from delphi.scout.api import (
     edit_draft,
     get_draft,
     list_drafts,
+    promote_draft,
     queue_items,
+    reject_draft,
     scout_clusters,
+    shadow_draft,
     stored_spec,
     typology_drafts,
     validate_draft,
@@ -298,11 +304,17 @@ class DraftView(BaseModel):
     last_edited_by: UUID | None
     backtest_report: dict[str, Any] | None
     backtested_revision: int | None
+    # docs/11 §5–6: the SHADOW (then ACTIVE) KB version it became, who approved it, and why it
+    # was rejected.
+    shadow_kb_version_id: int | None
+    approved_by: UUID | None
+    rejected_reason: str | None
     created_at: datetime
     updated_at: datetime
     version: int
     # The current spec checked against ACTIVE + the draft (docs/11 §3): what still stops it
-    # being backtested. A CANDIDATE lacks at least a key and a colour.
+    # being backtested. A CANDIDATE lacks at least a key and a colour. Empty once it can no
+    # longer be edited (a promoted draft's key is ACTIVE's own hypothesis then).
     issues: list[DraftIssue]
 
 
@@ -312,7 +324,8 @@ class DraftPage(BaseModel):
 
 
 def _draft_view(row: Any, kb: Any) -> DraftView:
-    issues = validate_draft(kb, stored_spec(row))
+    editable = DraftStatus(row.status) in EDITABLE
+    issues = validate_draft(kb, stored_spec(row)) if editable else []
     return DraftView(
         id=row.id,
         cluster_id=row.cluster_id,
@@ -323,6 +336,9 @@ def _draft_view(row: Any, kb: Any) -> DraftView:
         last_edited_by=row.last_edited_by,
         backtest_report=row.backtest_report,
         backtested_revision=row.backtested_revision,
+        shadow_kb_version_id=row.shadow_kb_version_id,
+        approved_by=row.approved_by,
+        rejected_reason=row.rejected_reason,
         created_at=row.created_at,
         updated_at=row.updated_at,
         version=row.version,
@@ -468,3 +484,130 @@ def request_backtest(
             err.detail,
             errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
         )
+
+
+class RejectDraftRequest(BaseModel):
+    reason: str = Field(min_length=1, max_length=2000)
+
+
+@router.post("/typology-drafts/{draft_id}/shadow", response_model=DraftView)
+def shadow_typology_draft(
+    draft_id: UUID,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
+) -> JSONResponse:
+    """docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
+    ACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer
+    reviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its
+    current revision, or while another version is in shadow; 422 with `errors` if it breaks a
+    KB rule."""
+    expected = if_match_version(
+        if_match, missing="Putting a draft in shadow needs an If-Match header with its ETag."
+    )
+    platform = _platform(request)
+    try:
+        with platform.sessions.begin() as session:
+            # Before ACTIVE is read: a promotion or rollback meanwhile would leave the new
+            # SHADOW on a stale parent, holding the only shadow slot.
+            lifecycle_lock(session)
+            active = active_version(session)
+            if active is None:
+                raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+            row = shadow_draft(
+                session,
+                platform.clock,
+                active,
+                draft_id,
+                expected_version=expected,
+                by=principal.user_id,
+            )
+            view = _draft_view(row, active.kb)
+    except DraftInvalidError as err:
+        return problem(
+            request,
+            ProblemCode.VALIDATION_FAILED,
+            err.detail,
+            errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
+        )
+    return _with_etag(view)
+
+
+@router.post("/typology-drafts/{draft_id}/promote", response_model=DraftView)
+def promote_typology_draft(
+    draft_id: UUID,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+) -> JSONResponse:
+    """docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the
+    draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
+    an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
+    `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
+    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW."""
+    platform = _platform(request)
+    with platform.sessions.begin() as session:
+        row = promote_draft(
+            session,
+            platform.clock,
+            draft_id,
+            by=principal.user_id,
+            demo=platform.settings.env is Environment.DEMO,
+        )
+        view = _draft_view(row, _kb(session))
+    return _with_etag(view)
+
+
+@router.post("/typology-drafts/{draft_id}/reject", response_model=DraftView)
+def reject_typology_draft(
+    draft_id: UUID,
+    body: RejectDraftRequest,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+) -> JSONResponse:
+    """Reject a draft with a reason; one in shadow takes its SHADOW version with it. 409 for a
+    draft already promoted, rejected or superseded."""
+    platform = _platform(request)
+    with platform.sessions.begin() as session:
+        row = reject_draft(
+            session, platform.clock, draft_id, by=principal.user_id, reason=body.reason
+        )
+        view = _draft_view(row, _kb(session))
+    return _with_etag(view)
+
+
+class ShadowDisagreementView(BaseModel):
+    subject_type: str
+    subject_id: UUID
+    shadow_decision: str
+    would_select_first: str | None
+    at: datetime
+
+
+class ShadowReportView(BaseModel):
+    kb_version_id: int
+    status: str
+    evaluations: int
+    agreeing: int
+    agreement_rate: float | None
+    new_hypotheses: list[str]
+    attributed_to_new: int  # evaluations whose most probable hypothesis is a new one
+    disagreements: list[ShadowDisagreementView]  # the latest 50
+    # Enabled only in the shadow: never asked while it was in shadow (docs/11 §5).
+    shadow_only_sources: list[str]
+
+
+@router.get("/typology-drafts/{draft_id}/shadow-report")
+def read_shadow_report(
+    draft_id: UUID,
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+) -> ShadowReportView:
+    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+    an unknown draft, 409 for one that never entered shadow."""
+    with _platform(request).sessions() as session:
+        row = get_draft(session, draft_id)
+        if row.shadow_kb_version_id is None:
+            raise DelphiError(
+                "This draft has not been in shadow.", code=ProblemCode.INVALID_STATE_TRANSITION
+            )
+        return ShadowReportView.model_validate(shadow_report(session, row.shadow_kb_version_id))

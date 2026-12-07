@@ -30,6 +30,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("GET", "/api/v1/ready"): PUBLIC,
     ("GET", "/api/v1/status"): Permission.VIEW,
     ("GET", "/api/v1/metrics/summary"): Permission.VIEW,
+    ("GET", "/api/v1/learning/trace-analytics"): Permission.VIEW,
     ("POST", "/api/v1/auth/login"): PUBLIC,
     ("POST", "/api/v1/auth/logout"): SIGNED_IN,
     ("GET", "/api/v1/auth/me"): SIGNED_IN,
@@ -50,9 +51,19 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("POST", "/api/v1/admin/demo/scenarios/{story}/run"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/admin/sensing/train"): Permission.ADMIN,
     ("GET", "/api/v1/kb/versions"): Permission.VIEW,
+    ("POST", "/api/v1/learning/runs"): Permission.FDE,
+    ("GET", "/api/v1/learning/runs/{run_id}"): Permission.VIEW,
     ("GET", "/api/v1/kb/versions/{version_id}"): Permission.VIEW,
     ("GET", "/api/v1/kb/versions/{version_id}/diff"): Permission.VIEW,
     ("GET", "/api/v1/kb/versions/{version_id}/export"): Permission.VIEW,
+    ("POST", "/api/v1/kb/versions/{version_id}/promote"): Permission.FDE,
+    ("POST", "/api/v1/kb/versions/{version_id}/rollback"): Permission.FDE,
+    ("POST", "/api/v1/kb/versions/{version_id}/reject"): Permission.FDE,
+    ("GET", "/api/v1/question-bank/variants"): Permission.VIEW,
+    ("GET", "/api/v1/question-bank/variants/{variant_id}"): Permission.VIEW,
+    ("POST", "/api/v1/question-bank/generate"): Permission.FDE,
+    ("POST", "/api/v1/question-bank/variants/{variant_id}/review"): Permission.FDE,
+    ("POST", "/api/v1/question-bank/approve-batch"): Permission.FDE,
     ("GET", "/api/v1/campaigns"): Permission.VIEW,
     ("GET", "/api/v1/campaigns/{campaign_id}"): Permission.VIEW,
     ("GET", "/api/v1/cases"): Permission.VIEW,
@@ -81,6 +92,10 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("GET", "/api/v1/typology-drafts/{draft_id}"): Permission.VIEW,
     ("PATCH", "/api/v1/typology-drafts/{draft_id}"): Permission.FDE,
     ("POST", "/api/v1/typology-drafts/{draft_id}/backtest"): Permission.FDE,
+    ("POST", "/api/v1/typology-drafts/{draft_id}/shadow"): Permission.FDE,
+    ("POST", "/api/v1/typology-drafts/{draft_id}/promote"): Permission.FDE,
+    ("POST", "/api/v1/typology-drafts/{draft_id}/reject"): Permission.FDE,
+    ("GET", "/api/v1/typology-drafts/{draft_id}/shadow-report"): Permission.VIEW,
     ("POST", "/api/v1/guardian/sessions"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/guardian/sessions/{session_id}/probe-responses"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/guardian/sessions/{session_id}/cancel"): Permission.DEMO_DRIVE,
@@ -170,6 +185,7 @@ def test_access(
         .replace("{action}", "send")
         .replace("{session_id}", str(uuid4()))
         .replace("{story}", "S1")
+        .replace("{variant_id}", str(uuid4()))
     )
     if (method, path) in {("POST", "/api/v1/auth/logout")}:
         # Signing out would end this module's shared session; check access with a probe

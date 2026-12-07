@@ -37,6 +37,18 @@ triggers and the console come with M5 (#103, #109).
   `DELPHI_REVIEW_SWEEP_BATCH` reviews (25), each under a 30 s statement timeout and 16 MB
   `work_mem`, and at most `DELPHI_REVIEW_SWEEP_MAX_PER_RUN` reviews (100) per run; the next run
   carries on. A run that finds another one sweeping (advisory lock 50) skips.
+- Each batch judges eligibility once: both triggers use the same time for their candidates
+  (back-off ended, complaint reported, credit received), so an account whose back-off ends
+  mid-batch is not opened by the mule trigger without its complaint (#307 review).
+- The mule trigger also skips an account named by a complaint the complaint trigger has yet to
+  open: reported within the lookback, with no review opened since. It reads what is committed
+  when its query runs, so an account whose complaint arrives mid-batch is left to the complaint
+  trigger, and the next batch or run opens it with the complaint (#307 review). A complaint that
+  commits after the mule trigger has opened the account's review is not added to that review.
+  The complaint trigger opens a new review for it only if it was reported after that review
+  opened (`reported_at` later than `opened_at`), once that review is disposed and while the
+  complaint is within the lookback. A complaint reported earlier is not attached to that review,
+  and opens no review of its own.
 - **One bad account cannot block the sweep (#290).** Each candidate opens in a savepoint. If its
   open fails (an error in the evidence fetch or the case insert, say), only that account rolls
   back: the failure is recorded in `review_sweep_failures` (attempts, last error, next attempt)
@@ -238,6 +250,27 @@ Trace analytics shown on the Learning page (doc 12 §6):
 - **Stalls**: cases with a gap > 10 minutes (real time) between consecutive actions, and median
   time-to-disposition by case type.
 - **Uncertainty reduced per investigator minute**: Σ entropy reduction ÷ Σ evidence minutes.
+
+How they are computed (`delphi.navigator.trace_analytics`, #122). These settle what the list
+leaves open; they don't change any definition:
+
+- **Investigators only.** Every figure counts the events with a user. The engine's
+  (`CASE_OPENED`, an evidence fetch no one asked for) are not an investigator's choice.
+- **Agreement rate.** `rank_shown` 1 over all `EVIDENCE_REQUESTED`. A source the console did not
+  rank (`rank_shown` null) is not the top; a refresh counts like any request.
+- **Order heatmap.** A request's position counts its case's earlier investigator requests, even
+  before the window. Positions from `DELPHI_TRACE_HEATMAP_POSITIONS` (8) on share the last column.
+- **Stalls.** The gap is between consecutive investigator events of the case, in the window, up
+  to the case's disposition. So the wait before anyone opens a case is queue time, not a stall,
+  and a read after the disposition (the DD pack opened the next day, a view of the closed case)
+  is not work on it: it neither stalls the case nor counts it. The threshold is
+  `DELPHI_TRACE_STALL_MINUTES` (10). The server stamps its own events with the wall clock; the
+  console's view events carry the browser's time, kept between the case's opening and now. The
+  `DELPHI_TRACE_STALL_LIST_LIMIT` (10) longest gaps are listed. Time to disposition is the
+  `DISPOSITION` event's `seconds_since_opened`; its median is continuous, as on the Overview.
+- **Uncertainty per minute.** As the evaluation computes it (doc 22 §4): Σ (H(before) − H(after))
+  over the evidence records investigators requested, superseded ones included (a refresh is work
+  done), ÷ Σ each source's `expected_minutes` in the case's pinned KB.
 
 ## 6. Coercion protocol extras
 

@@ -302,7 +302,7 @@ def test_live_transfers_due_before_the_seed_are_reset_too(seeded: Bank) -> None:
     before = _state(seeded)
     seeded.clock.advance(timedelta(minutes=1))
     with seeded.sim.begin() as conn:
-        moved = advance_transfers(conn, seeded.clock.now(), held=lambda _conn, _ids: {})
+        moved = advance_transfers(conn, seeded.clock, held=lambda _conn, _ids: {})
     executed = [m.schedule_id for m in moved if m.moved_paise > 0]
     assert executed
     with seeded.owner.connect() as conn:
@@ -350,6 +350,45 @@ def test_a_second_reset_at_once_skips(seeded: Bank) -> None:
         job = _reset(seeded)
     assert job["status"] == JobStatus.SUCCEEDED
     assert job["result"] == {"skipped": "another demo reset is running"}
+
+
+def test_a_kept_variant_batched_after_the_seed_is_unbatched(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """#307 review: a variant approved before the seed and batched into a KB version after it
+    keeps its row, but no longer points at the version the reset deletes."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    variant = uuid4()
+    with seeded.owner.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO delphi.question_variants (id, probe_key, language, text, options,"
+                " status, generated_by, reviewed_at, created_at) VALUES (:id, 'PURPOSE_QUESTION',"
+                " 'te', 'A Telugu wording', '[]'::jsonb, 'APPROVED', 'HUMAN', :at, :at)"
+            ),
+            {"id": variant, "at": marker - timedelta(hours=1)},
+        )
+    seeded.clock.advance(timedelta(minutes=1))
+    with seeded.sessions.begin() as s:
+        batched = insert_version(
+            s, seeded.clock, kb, status=KbStatus.CANDIDATE, change_summary="batch"
+        )
+        s.execute(
+            text("UPDATE delphi.question_variants SET included_in_kb_version = :v WHERE id = :id"),
+            {"v": batched, "id": variant},
+        )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kept = conn.execute(
+            text(
+                "SELECT status, included_in_kb_version FROM delphi.question_variants WHERE id = :id"
+            ),
+            {"id": variant},
+        ).one()
+        gone = conn.execute(select(kb_versions.c.id).where(kb_versions.c.id == batched)).first()
+    assert tuple(kept) == ("APPROVED", None) and gone is None
 
 
 def test_a_campaign_recompute_in_flight_finishes_before_the_reset(seeded: Bank) -> None:

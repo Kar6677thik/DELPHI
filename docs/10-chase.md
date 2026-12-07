@@ -204,6 +204,10 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
   - `CHASE_RETRACE` re-traces each OPEN operation once `retrace_interval_min` (its KB version's)
     has passed since its last trace (`retrace_due`). New candidates are added, existing ones are
     refreshed, and liens are untouched. The trace uses the dataset profile's visibility lag (§2).
+    A candidate the new trace no longer returns (its taint moved on, or fell below
+    `min_trace_inr`) keeps its row, which a lien may point at, with taint 0 and no score: it is
+    neither ranked nor recommended, and lists last. Its hop, balance and `traced_at` stay those
+    of the last trace that found taint there (#323).
   - **Bounded after #263:** the due operations are picked in SQL (the interval per KB version),
     least recently traced first, `FOR UPDATE SKIP LOCKED`, at most
     `DELPHI_CHASE_RETRACE_BATCH` (10) per transaction under a 30 s statement timeout and 16 MB
@@ -216,7 +220,11 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
   - `SIM_TICK` step 1 (`sim.tick`, registered when `DELPHI_SIMULATION_ENABLED`) executes the
     ring's due transfers. A mule moves only what its balance holds beyond its PLACED liens (doc 14
     §9), so a liened amount stays put. The tick takes the payers' lien-account locks (class 52)
-    before reading their liens, so an approval racing it waits for it.
+    before reading their liens, so an approval racing it waits for it. One tick runs at a time
+    (advisory lock 62, `pg_try_advisory_xact_lock`): a tick that finds it taken moves nothing and
+    the next one carries on, so a funding transfer and the one spending it never run out of
+    order. The rows a tick writes are stamped with a clock read after the due rows are locked,
+    so a seed committed meanwhile never looks newer than them to the demo reset (#323).
 - **Bank effect:** the simulated bank holds liened money back from the ring's live transfers
   (`SIM_TICK`, above). Other debits (a customer's own payments) are not held back yet.
 

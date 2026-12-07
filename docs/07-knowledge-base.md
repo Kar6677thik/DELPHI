@@ -45,6 +45,9 @@ CANDIDATE ───┤                                   │                    
   (re-run the learning update, re-apply the question approvals, re-apply the typology draft, or
   re-apply the manual edit) and creates a new CANDIDATE/SHADOW. The stale version is marked
   REJECTED with the reason `superseded by rebase`. Changes are therefore never lost silently.
+  The one exception is a learning run. Its re-run learns only from subjects no run has learned
+  from yet, so the observations a stale or rejected learning candidate learned are dropped, not
+  learned again. doc 12 §2 lists this under its known limits.
   When a SHADOW version is promoted, any other CANDIDATE versions become stale by this rule.
 - Invariants, enforced by partial unique indexes: exactly one `ACTIVE`, at most one `SHADOW`.
 - Every session, case, evidence record and chase operation stores the `kb_version_id` it used.
@@ -318,7 +321,7 @@ scout:
   lookback_days: 30
   auto_trigger_new_items: 10
   shadow_min_sessions: 200
-  shadow_min_sessions_demo: 10            # used when DELPHI_TIME_MODE=DEMO
+  shadow_min_sessions_demo: 10            # used when DELPHI_ENV=demo
   # cluster_selection_epsilon: 1.0       # docs/11 §2; a model default (#117), so KB v1 omits it and
                                           # keeps its hash; a later version may set it
   # f3_window_h: 24                      # docs/11 §2: the customer events read for an item's F3
@@ -336,7 +339,8 @@ multiplied by `demo_time_scale` when the single switch `DELPHI_TIME_MODE=DEMO` i
 `REAL`, the factor is 1). Under the evaluation's `VirtualClock`, the factor is also 1, and
 simulated customers answer after their sampled latency in virtual time, so nothing waits. Human
 interaction timeouts (`active_probe_response_timeout_s`, `session_max_duration_s`) are never
-scaled. `DELPHI_ENV` is only a label for logs.
+scaled. `DELPHI_ENV` labels the logs and selects the shadow minimum (`demo`:
+`scout.shadow_min_sessions_demo`, doc 11 §6); `DELPHI_TIME_MODE` is the separate time switch.
 
 Derived probe costs in KB v1 (₹): passive 0.05; OTP 32.50; BIOMETRIC 24.00; PURPOSE 26.00;
 each SPELL_BREAKER 157.50; COOLING_OFF 450.00; COLLECT_INTENT_CHECK 25.00.
@@ -401,6 +405,55 @@ KB v1 ships three approved English variants per probe.
   CANDIDATE KB version (parent = ACTIVE) containing the approved variants. An FDE promotes it
   (doc 07 §1). Until then, the variants are never served. To keep them across demo resets,
   export the version and commit it to `kb/`.
+
+**Implementation (#110).** `delphi.kb.question_variants`, API in doc 16 "KB":
+- **Drafting.** `POST /question-bank/generate {probe_key, languages}` queues
+  `LLM_QUESTION_VARIANTS`. The job sends the ACTIVE KB's canonical English variant (the APPROVED
+  `en` variant with the lowest `variant_id`) and the languages to the model (`QUESTION_VARIANTS`,
+  doc 15). It stores the first variant for each language asked for as `PENDING_REVIEW`, linked to
+  its `llm_calls` row, and drops the rest. With no model (the kill switch, the budget, or output
+  that fails doc 15 §5) nothing is drafted. A retried job finds the variants its earlier attempt
+  stored (`job_id`). The drafts are written only while the attempt still holds the job (doc 04
+  §5.4, `JobContext.owns`), so an attempt whose lease ran out during the model call writes
+  nothing beside its successor's.
+- **Review.** `POST /question-bank/variants/{id}/review`: APPROVE, optionally with
+  `edited_text` (the question only; the options stay the draft's), or REJECT. Only a
+  `PENDING_REVIEW` variant can be reviewed (else 409). An edit must pass doc 15 §5 rule 6 (no
+  link, no phone number, 1–300 characters), and a rejection takes no edit (422). Each review is
+  audited (`question_variant.reviewed`, with the original text when edited).
+- **Withdraw.** The same endpoint with `{decision: WITHDRAW, reason}` takes an approval back: an
+  APPROVED variant that no KB version holds yet becomes REJECTED, so the next batch can go ahead
+  without it. Any other variant is 409, one in a KB version included (reject that version
+  instead, and it waits for the next batch again). A withdrawal needs a reason, and only a
+  withdrawal takes one (422). It is audited (`question_variant.withdrawn`) with the reason and
+  what was approved: the text, the approver and the time.
+- **Approve batch** appends every APPROVED variant not yet included to the ACTIVE KB's question
+  bank, APPROVED, with the next id in the probe's series (`PQ-te-1`, …), validates the result
+  as any KB version (doc 07 §3), and stores it as a CANDIDATE (parent = ACTIVE). When the
+  result breaks a KB rule, or a variant's probe is no longer in the ACTIVE question bank, nothing
+  is stored: `422 KB_VALIDATION_FAILED` names each variant at fault by its id, with the rule, so
+  the FDE can withdraw it and batch the rest. The variants record the version
+  (`included_in_kb_version`), so the next batch has nothing to bundle until new ones are
+  approved (409). The batch has no cap: each variant in it was approved one by one, and the
+  version must hold them all. What grows with it is bounded: the included variants are updated
+  by id in one array parameter (`= ANY(:ids)`), and the response and the audit entry
+  (`question_variants.batched`) carry the count and the first 100 ids. `GET
+  /question-bank/variants?status=APPROVED&included=false` lists what the next batch would take.
+  It locks `kb_versions` before the variants, the order the demo reset locks them in, so the
+  two never deadlock.
+- **Promotion.** `POST /kb/versions/{id}/promote` refuses a batch's CANDIDATE
+  (`409 INVALID_STATE_TRANSITION`). §1 allows it straight to ACTIVE; that promotion comes as a
+  separate change, on `kb.lifecycle.activate_candidate`, with a question-bank guard.
+- **A rejected batch.** Rejecting a CANDIDATE or SHADOW version (#119) clears
+  `included_in_kb_version` on the variants it included, in the same transaction, so they wait
+  for the next batch again (§1's "never lost silently"). They stay APPROVED. A rebase, when it
+  exists, must do the same or re-include them.
+- **Languages.** The job drafts English rewordings and the hi, te and ta translations: the API
+  accepts all four, as doc 15's output schema does.
+- `question_variants` is demo data: the demo reset deletes it, with the KB versions after v1.
+  A variant drafted before the seed is kept, and if a batch after the seed included it, the
+  reset clears its `included_in_kb_version` (that version is deleted), so it waits for the
+  next batch again (#307).
 
 Canonical English (variant 1) and option keys:
 

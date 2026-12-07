@@ -958,6 +958,172 @@
         }
       }
     },
+    "/api/v1/kb/versions/{version_id}/promote": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Promote Kb Version",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE, which can't be shadowed either).",
+        "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/PromoteRequest"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "title": "Body"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/versions/{version_id}/rollback": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Rollback Kb Version",
+        "description": "RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.",
+        "operationId": "rollback_kb_version_api_v1_kb_versions__version_id__rollback_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/kb/versions/{version_id}/reject": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Reject Kb Version",
+        "description": "CANDIDATE or SHADOW → REJECTED (docs/07 §1). A typology draft's SHADOW version is\nrejected with its draft (`POST /typology-drafts/{id}/reject`).",
+        "operationId": "reject_kb_version_api_v1_kb_versions__version_id__reject_post",
+        "parameters": [
+          {
+            "name": "version_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "title": "Version Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OptionalReasonRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KbVersionView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/kb/versions/{version_id}/diff": {
       "get": {
         "tags": [
@@ -1043,6 +1209,324 @@
             "description": "The YAML tree",
             "content": {
               "application/zip": {}
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/variants": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Read Variants",
+        "description": "Drafted variants, oldest first, each with the ACTIVE KB's English original (docs/18 §2).\n``status=PENDING_REVIEW`` is the review queue; ``status=APPROVED&included=false`` is what\n\"Approve batch\" would take.",
+        "operationId": "read_variants_api_v1_question_bank_variants_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/VariantStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "probe_key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Probe Key"
+            }
+          },
+          {
+            "name": "included",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Included"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/generate": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Generate Variants",
+        "description": "Queue an ``LLM_QUESTION_VARIANTS`` job: one draft per language for the probe (docs/15\n§1). 404 when the ACTIVE KB's question bank has no such probe.",
+        "operationId": "generate_variants_api_v1_question_bank_generate_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GenerateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GenerateQueued"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/variants/{variant_id}/review": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Review Variant",
+        "description": "APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW\nan APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the\nnext batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in\nany other state, 422 for an edit on anything but an approval, an edit with a link or a phone\nnumber (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one).",
+        "operationId": "review_variant_api_v1_question_bank_variants__variant_id__review_post",
+        "parameters": [
+          {
+            "name": "variant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Variant Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ReviewRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/approve-batch": {
+      "post": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Approve Variants",
+        "description": "docs/07 §9 \"Approve batch\": every APPROVED variant not yet included goes into one new\nCANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409\nwhen none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming\neach variant at fault by its id, for the FDE to withdraw.",
+        "operationId": "approve_variants_api_v1_question_bank_approve_batch_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BatchView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/question-bank/variants/{variant_id}": {
+      "get": {
+        "tags": [
+          "kb"
+        ],
+        "summary": "Read Variant",
+        "operationId": "read_variant_api_v1_question_bank_variants__variant_id__get",
+        "parameters": [
+          {
+            "name": "variant_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Variant Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/VariantView"
+                }
+              }
             }
           },
           "default": {
@@ -2503,6 +2987,208 @@
         }
       }
     },
+    "/api/v1/typology-drafts/{draft_id}/shadow": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Shadow Typology Draft",
+        "description": "docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside\nACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer\nreviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its\ncurrent revision, or while another version is in shadow; 422 with `errors` if it breaks a\nKB rule.",
+        "operationId": "shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/promote": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Promote Typology Draft",
+        "description": "docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the\ndraft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even\nan ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,\n`…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and\n`INVALID_STATE_TRANSITION` unless it is IN_SHADOW.",
+        "operationId": "promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/reject": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Reject Typology Draft",
+        "description": "Reject a draft with a reason; one in shadow takes its SHADOW version with it. 409 for a\ndraft already promoted, rejected or superseded.",
+        "operationId": "reject_typology_draft_api_v1_typology_drafts__draft_id__reject_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RejectDraftRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/typology-drafts/{draft_id}/shadow-report": {
+      "get": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Read Shadow Report",
+        "description": "docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for\nan unknown draft, 409 for one that never entered shadow.",
+        "operationId": "read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShadowReportView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/guardian/sessions": {
       "get": {
         "tags": [
@@ -3214,6 +3900,145 @@
         }
       }
     },
+    "/api/v1/learning/runs": {
+      "post": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Start Learning Run",
+        "description": "Queue `RUN_LEARNING` (202 with the job): a CANDIDATE KB version and its diff report from\nthe labelled sessions and cases not yet learned from (docs/12 §2). 409\n`JOB_ALREADY_RUNNING` while one is queued or running.",
+        "operationId": "start_learning_run_api_v1_learning_runs_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/learning/runs/{run_id}": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Learning Run",
+        "description": "A run with its diff report: rows changed (old and new mean, KL, observations), the\nheld-out log loss under the parent and the candidate, and the selection-bias note.",
+        "operationId": "read_learning_run_api_v1_learning_runs__run_id__get",
+        "parameters": [
+          {
+            "name": "run_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Run Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningRunView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/v1/learning/trace-analytics": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Trace Analytics",
+        "operationId": "read_trace_analytics_api_v1_learning_trace_analytics_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceAnalyticsView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -3262,6 +4087,36 @@
   },
   "components": {
     "schemas": {
+      "AgreementView": {
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "top_ranked": {
+            "type": "integer",
+            "title": "Top Ranked"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "top_ranked",
+          "rate"
+        ],
+        "title": "AgreementView"
+      },
       "AlertAction": {
         "type": "string",
         "enum": [
@@ -3401,6 +4256,34 @@
         ],
         "title": "Baselines",
         "description": "What B1 and B2 (docs/22 §2) would have done with this payment (docs/08 §6). B2's\n``OTP_STEP_UP`` releases only if the OTP passes."
+      },
+      "BatchView": {
+        "properties": {
+          "kb_version_id": {
+            "type": "integer",
+            "title": "Kb Version Id"
+          },
+          "variant_count": {
+            "type": "integer",
+            "title": "Variant Count"
+          },
+          "variant_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Variant Ids",
+            "description": "The first 100 of the variants' ids, oldest first; variant_count says how many the version holds."
+          }
+        },
+        "type": "object",
+        "required": [
+          "kb_version_id",
+          "variant_count",
+          "variant_ids"
+        ],
+        "title": "BatchView"
       },
       "BiometricAnswer": {
         "properties": {
@@ -4821,6 +5704,15 @@
         ],
         "title": "DdPackFormat"
       },
+      "Decision": {
+        "type": "string",
+        "enum": [
+          "APPROVE",
+          "REJECT",
+          "WITHDRAW"
+        ],
+        "title": "Decision"
+      },
       "DiffOp": {
         "type": "string",
         "enum": [
@@ -4905,6 +5797,29 @@
         ],
         "title": "DispositionRequest",
         "description": "docs/16: `{decision, typology?, confidence (1–5), note?, override_rationale?}`."
+      },
+      "DispositionTimeView": {
+        "properties": {
+          "case_type": {
+            "type": "string",
+            "title": "Case Type"
+          },
+          "disposed": {
+            "type": "integer",
+            "title": "Disposed"
+          },
+          "median_minutes": {
+            "type": "number",
+            "title": "Median Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_type",
+          "disposed",
+          "median_minutes"
+        ],
+        "title": "DispositionTimeView"
       },
       "DraftIssue": {
         "properties": {
@@ -5210,6 +6125,40 @@
             ],
             "title": "Backtested Revision"
           },
+          "shadow_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Shadow Kb Version Id"
+          },
+          "approved_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Approved By"
+          },
+          "rejected_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rejected Reason"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -5243,6 +6192,9 @@
           "last_edited_by",
           "backtest_report",
           "backtested_revision",
+          "shadow_kb_version_id",
+          "approved_by",
+          "rejected_reason",
           "created_at",
           "updated_at",
           "version",
@@ -5771,6 +6723,57 @@
         "title": "FlipView",
         "description": "docs/06 §12: the most likely single evidence outcome that would change the decision."
       },
+      "GenerateQueued": {
+        "properties": {
+          "job_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Job Id"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job_id",
+          "created"
+        ],
+        "title": "GenerateQueued"
+      },
+      "GenerateRequest": {
+        "properties": {
+          "probe_key": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Probe Key"
+          },
+          "languages": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "en",
+                "hi",
+                "te",
+                "ta"
+              ]
+            },
+            "type": "array",
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Languages"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "probe_key",
+          "languages"
+        ],
+        "title": "GenerateRequest"
+      },
       "GuardianSessionPage": {
         "properties": {
           "items": {
@@ -6208,6 +7211,29 @@
           "started_at"
         ],
         "title": "HealthView"
+      },
+      "HeatmapCellView": {
+        "properties": {
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_key",
+          "position",
+          "requests"
+        ],
+        "title": "HeatmapCellView"
       },
       "Ineligible": {
         "type": "string",
@@ -6650,6 +7676,67 @@
         ],
         "title": "KbVersionView"
       },
+      "LearningRunView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "parent_kb_version_id": {
+            "type": "integer",
+            "title": "Parent Kb Version Id"
+          },
+          "base_kb_version_id": {
+            "type": "integer",
+            "title": "Base Kb Version Id"
+          },
+          "candidate_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Kb Version Id"
+          },
+          "report": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Report"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "parent_kb_version_id",
+          "base_kb_version_id",
+          "candidate_kb_version_id",
+          "report",
+          "created_at"
+        ],
+        "title": "LearningRunView"
+      },
       "LienView": {
         "properties": {
           "id": {
@@ -6979,6 +8066,69 @@
           "option_key"
         ],
         "title": "OptionAnswer"
+      },
+      "OptionView": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "text"
+        ],
+        "title": "OptionView"
+      },
+      "OptionalReasonRequest": {
+        "properties": {
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "title": "OptionalReasonRequest"
+      },
+      "OriginalView": {
+        "properties": {
+          "variant_id": {
+            "type": "string",
+            "title": "Variant Id"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/OptionView"
+            },
+            "type": "array",
+            "title": "Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "variant_id",
+          "text",
+          "options"
+        ],
+        "title": "OriginalView",
+        "description": "The ACTIVE KB's canonical English variant, shown beside a draft (docs/18 §2)."
       },
       "OtpAnswer": {
         "properties": {
@@ -7999,6 +9149,7 @@
           "FOUR_EYES_REQUIRED",
           "SHADOW_INSUFFICIENT",
           "KB_STALE_PARENT",
+          "LEARNING_GUARD",
           "JOB_ALREADY_RUNNING",
           "NOT_INITIALISED",
           "INTERNAL"
@@ -8027,6 +9178,24 @@
           "message"
         ],
         "title": "ProblemFieldError"
+      },
+      "PromoteRequest": {
+        "properties": {
+          "override_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Reason"
+          }
+        },
+        "type": "object",
+        "title": "PromoteRequest"
       },
       "QueueItemView": {
         "properties": {
@@ -8137,6 +9306,36 @@
         ],
         "title": "ReadinessView"
       },
+      "ReasonRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "ReasonRequest"
+      },
+      "RejectDraftRequest": {
+        "properties": {
+          "reason": {
+            "type": "string",
+            "maxLength": 2000,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "title": "RejectDraftRequest"
+      },
       "ReleaseLien": {
         "properties": {
           "reason": {
@@ -8152,6 +9351,45 @@
           "reason"
         ],
         "title": "ReleaseLien"
+      },
+      "ReviewRequest": {
+        "properties": {
+          "decision": {
+            "$ref": "#/components/schemas/Decision"
+          },
+          "edited_text": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Edited Text",
+            "description": "APPROVE only: the question text as approved, replacing the draft's"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "WITHDRAW only, and needed there: why the approval is taken back"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "decision"
+        ],
+        "title": "ReviewRequest"
       },
       "Role": {
         "type": "string",
@@ -8203,6 +9441,117 @@
         ],
         "title": "SessionStatus"
       },
+      "ShadowDisagreementView": {
+        "properties": {
+          "subject_type": {
+            "type": "string",
+            "title": "Subject Type"
+          },
+          "subject_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Subject Id"
+          },
+          "shadow_decision": {
+            "type": "string",
+            "title": "Shadow Decision"
+          },
+          "would_select_first": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Would Select First"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject_type",
+          "subject_id",
+          "shadow_decision",
+          "would_select_first",
+          "at"
+        ],
+        "title": "ShadowDisagreementView"
+      },
+      "ShadowReportView": {
+        "properties": {
+          "kb_version_id": {
+            "type": "integer",
+            "title": "Kb Version Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "evaluations": {
+            "type": "integer",
+            "title": "Evaluations"
+          },
+          "agreeing": {
+            "type": "integer",
+            "title": "Agreeing"
+          },
+          "agreement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement Rate"
+          },
+          "new_hypotheses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "New Hypotheses"
+          },
+          "attributed_to_new": {
+            "type": "integer",
+            "title": "Attributed To New"
+          },
+          "disagreements": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowDisagreementView"
+            },
+            "type": "array",
+            "title": "Disagreements"
+          },
+          "shadow_only_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Shadow Only Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kb_version_id",
+          "status",
+          "evaluations",
+          "agreeing",
+          "agreement_rate",
+          "new_hypotheses",
+          "attributed_to_new",
+          "disagreements",
+          "shadow_only_sources"
+        ],
+        "title": "ShadowReportView"
+      },
       "SharedEntity": {
         "properties": {
           "kind": {
@@ -8225,6 +9574,68 @@
           "case_count"
         ],
         "title": "SharedEntity"
+      },
+      "StalledCaseView": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Case Id"
+          },
+          "longest_gap_minutes": {
+            "type": "number",
+            "title": "Longest Gap Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "longest_gap_minutes"
+        ],
+        "title": "StalledCaseView"
+      },
+      "StallsView": {
+        "properties": {
+          "stall_minutes": {
+            "type": "number",
+            "title": "Stall Minutes"
+          },
+          "cases": {
+            "type": "integer",
+            "title": "Cases"
+          },
+          "stalled": {
+            "type": "integer",
+            "title": "Stalled"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "longest": {
+            "items": {
+              "$ref": "#/components/schemas/StalledCaseView"
+            },
+            "type": "array",
+            "title": "Longest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stall_minutes",
+          "cases",
+          "stalled",
+          "share",
+          "longest"
+        ],
+        "title": "StallsView"
       },
       "StartChase": {
         "properties": {
@@ -8464,6 +9875,64 @@
         ],
         "title": "TicketView"
       },
+      "TraceAnalyticsView": {
+        "properties": {
+          "window_days": {
+            "type": "integer",
+            "title": "Window Days"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "agreement": {
+            "$ref": "#/components/schemas/AgreementView"
+          },
+          "heatmap_positions": {
+            "type": "integer",
+            "title": "Heatmap Positions"
+          },
+          "order_heatmap": {
+            "items": {
+              "$ref": "#/components/schemas/HeatmapCellView"
+            },
+            "type": "array",
+            "title": "Order Heatmap"
+          },
+          "stalls": {
+            "$ref": "#/components/schemas/StallsView"
+          },
+          "time_to_disposition": {
+            "items": {
+              "$ref": "#/components/schemas/DispositionTimeView"
+            },
+            "type": "array",
+            "title": "Time To Disposition"
+          },
+          "uncertainty": {
+            "$ref": "#/components/schemas/UncertaintyView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "window_days",
+          "since",
+          "as_of",
+          "agreement",
+          "heatmap_positions",
+          "order_heatmap",
+          "stalls",
+          "time_to_disposition",
+          "uncertainty"
+        ],
+        "title": "TraceAnalyticsView"
+      },
       "TraceBatch": {
         "properties": {
           "events": {
@@ -8551,6 +10020,41 @@
           "DD_PACK_VIEWED"
         ],
         "title": "TraceType"
+      },
+      "UncertaintyView": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "entropy_reduced_bits": {
+            "type": "number",
+            "title": "Entropy Reduced Bits"
+          },
+          "evidence_minutes": {
+            "type": "number",
+            "title": "Evidence Minutes"
+          },
+          "bits_per_minute": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bits Per Minute"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "entropy_reduced_bits",
+          "evidence_minutes",
+          "bits_per_minute"
+        ],
+        "title": "UncertaintyView"
       },
       "UpdateUser": {
         "properties": {
@@ -8649,6 +10153,164 @@
           "version"
         ],
         "title": "UserView"
+      },
+      "VariantPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/VariantView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "VariantPage"
+      },
+      "VariantStatus": {
+        "type": "string",
+        "enum": [
+          "PENDING_REVIEW",
+          "APPROVED",
+          "REJECTED"
+        ],
+        "title": "VariantStatus"
+      },
+      "VariantView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "probe_key": {
+            "type": "string",
+            "title": "Probe Key"
+          },
+          "language": {
+            "type": "string",
+            "enum": [
+              "en",
+              "hi",
+              "te",
+              "ta"
+            ],
+            "title": "Language"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "options": {
+            "items": {
+              "$ref": "#/components/schemas/OptionView"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "status": {
+            "$ref": "#/components/schemas/VariantStatus"
+          },
+          "generated_by": {
+            "type": "string",
+            "title": "Generated By"
+          },
+          "llm_call_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Llm Call Id"
+          },
+          "reviewed_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed By"
+          },
+          "reviewed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reviewed At"
+          },
+          "included_in_kb_version": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Included In Kb Version"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "original": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OriginalView"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the ACTIVE KB's English variant 1 of the probe; null if it has none"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "probe_key",
+          "language",
+          "text",
+          "options",
+          "status",
+          "generated_by",
+          "llm_call_id",
+          "reviewed_by",
+          "reviewed_at",
+          "included_in_kb_version",
+          "created_at",
+          "original"
+        ],
+        "title": "VariantView"
       }
     }
   }

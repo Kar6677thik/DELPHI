@@ -292,6 +292,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_METRICS_PORT` | `9000` | api, worker | — |
 | `DELPHI_DB_POOL_SIZE` | `5` | api, worker | 2 to 50, plus as many again in overflow. At least 2 because a `RUN_BACKTEST` holds two connections while it replays (the transaction with lock 57 and its read snapshot, doc 11 §4), and the lease heartbeat needs one more |
 | `DELPHI_DB_CONNECT_TIMEOUT_S` | `5` | api, worker | — |
+| `DELPHI_DB_PING_IDLE_S` | `5` | api, worker | A pooled connection idle this long is checked before use; `0` checks every checkout. One used more recently isn't: if the database restarted in between, the statement that finds out fails, and the pool then replaces all its connections (#285) |
 | `DELPHI_READY_DB_TIMEOUT_MS` | `500` | api | doc 20 §3 |
 | `DELPHI_JOB_LEASE_S` / `DELPHI_JOB_RETRY_BACKOFF_S` / `DELPHI_JOB_MAX_ATTEMPTS` | `60` / `30` / `3` | worker | doc 04 §5.4 |
 | `DELPHI_WORKER_DEFAULT_CONCURRENCY` / `DELPHI_WORKER_FAST_CONCURRENCY` | `2` / `1` | worker | doc 04 §5.4 |
@@ -310,6 +311,9 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_CHASE_RETRACE_BATCH` / `DELPHI_CHASE_RETRACE_MAX_PER_RUN` | `10` / `50` | worker | doc 10 §5 step 5: open operations `CHASE_RETRACE` re-traces per transaction and per run |
 | `DELPHI_SECRET_KEY` | unset | api | Secret `delphi-app` (`openssl rand -hex 32`; 32 characters or more). Keys the Guardian's OTP digest (doc 08 §4). Required in `demo` wherever the Guardian runs; `dev` and `test` fall back to a fixed development key |
 | `DELPHI_OPE_BOOTSTRAP_RESAMPLES` / `DELPHI_OPE_MIN_ESS` / `DELPHI_OPE_MIN_SUPPORT_COVERAGE` | `1000` / `30` / `0.5` | worker | doc 12 §3: read by the learning runs once they land (#120); nothing reads them yet |
+| `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` | `0.02` | api | doc 12 §2: how much worse (nats) a learning candidate's held-out log loss may be than its parent's before promoting it needs an override reason (#120) |
+| `DELPHI_LEARNING_DECAY` / `DELPHI_LEARNING_MAX_ESS` / `DELPHI_LEARNING_HOLDOUT_SHARE` / `DELPHI_LEARNING_MAX_SUBJECTS` | `1.0` / `500` / `0.2` / `50000` | worker | doc 12 §2: `RUN_LEARNING`'s decay, ESS cap, held-out share, and how many sessions and cases it reads (#120) |
+| `DELPHI_TRACE_STALL_MINUTES` / `DELPHI_TRACE_HEATMAP_POSITIONS` / `DELPHI_TRACE_STALL_LIST_LIMIT` / `DELPHI_TRACE_ANALYTICS_CACHE_S` / `DELPHI_TRACE_ANALYTICS_WAIT_S` / `DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` | `10` / `8` / `10` / `60` / `10` / `5000` | api | doc 09 §5, doc 12 §6 (#122): the investigator trace analytics' stall threshold, heatmap columns, listed stalls, cache, how long a request waits for another's refresh before 429, and the cut-off for each of a refresh's statements |
 | `DELPHI_PUBLIC_ORIGIN` | unset | api | ConfigMap: `https://delphi.karthiksurkanti.in`. The Origin that mutating requests must carry (CSRF, doc 19 §4). Unset in development: the request's own origin |
 | `DELPHI_CLIENT_IP_HEADER` | unset | api | ConfigMap: `CF-Connecting-IP`. The header with the real client IP behind the tunnel, used for the login lockout and audit. Safe because only the node (the host tunnel) can reach the api pod (§4 NetworkPolicies) |
 | `DELPHI_SESSION_IDLE_H` / `DELPHI_SESSION_ABSOLUTE_DAYS` | `12` / `7` | api | doc 19 §2 |

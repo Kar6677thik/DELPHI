@@ -62,6 +62,9 @@ function draft(overrides: Partial<DraftView> = {}): DraftView {
     last_edited_by: '00000000-0000-4000-8000-000000000003',
     backtest_report: null,
     backtested_revision: null,
+    shadow_kb_version_id: null,
+    approved_by: null,
+    rejected_reason: null,
     created_at: '2026-11-25T10:00:00Z',
     updated_at: '2026-11-25T11:00:00Z',
     version: 4,
@@ -617,6 +620,229 @@ describe('the typology draft editor', () => {
     expect(await within(section).findByText('No such job.')).toBeVisible();
     expect(within(section).getByText(/Checking whether it left a new report/)).toBeVisible();
     expect(within(section).queryByText(/report is below/)).toBeNull();
+  });
+
+  it('puts a backtested draft in shadow, then says what promotion needs (#119)', async () => {
+    serve(draft({ status: 'BACKTESTED', backtest_report: REPORT, backtested_revision: 2 }));
+    let posted = '';
+    let ifMatch: string | null = null;
+    const inShadow = draft({ status: 'IN_SHADOW', shadow_kb_version_id: 7 });
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(
+          posted
+            ? inShadow
+            : draft({ status: 'BACKTESTED', backtest_report: REPORT, backtested_revision: 2 }),
+        ),
+      ),
+      http.post('/api/v1/typology-drafts/:id/shadow', ({ request }) => {
+        posted = new URL(request.url).pathname;
+        ifMatch = request.headers.get('If-Match');
+        return HttpResponse.json(inShadow);
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.click(within(section).getByRole('button', { name: 'Put revision 2 in shadow' }));
+    expect(await within(section).findByText(/In shadow as KB version 7/)).toBeVisible();
+    expect(posted).toBe(`/api/v1/typology-drafts/${DRAFT_ID}/shadow`);
+    expect(ifMatch).toBe('"4"'); // the version this page showed (#362)
+    expect(within(section).getByRole('link', { name: 'See KB version 7' })).toHaveAttribute(
+      'href',
+      '/kb?v=7',
+    );
+    expect(within(section).getByRole('button', { name: 'Promote to the KB in use' })).toBeVisible();
+  });
+
+  it('refuses to shadow a revision changed since the page loaded it, and shows the new one', async () => {
+    const backtested = (revision: number, version: number) =>
+      draft({
+        status: 'BACKTESTED',
+        backtest_report: REPORT,
+        backtested_revision: revision,
+        revision,
+        version,
+      });
+    let refused = false;
+    serve(backtested(2, 4));
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(refused ? backtested(3, 6) : backtested(2, 4)),
+      ),
+      http.post('/api/v1/typology-drafts/:id/shadow', ({ request }) => {
+        refused = true;
+        return problem(
+          412,
+          'Precondition Failed',
+          'VERSION_CONFLICT',
+          'The draft changed since you loaded it; reload it and review it again.',
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.click(within(section).getByRole('button', { name: 'Put revision 2 in shadow' }));
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not put the draft in shadow');
+    expect(alert).toHaveTextContent('review it again');
+    // The refetch shows the revision now backtested, so the next click names it.
+    expect(
+      await within(section).findByRole('button', { name: 'Put revision 3 in shadow' }),
+    ).toBeVisible();
+  });
+
+  /** A draft in shadow as KB version 7 that the signed-in engineer never edited. */
+  const shadowed = (extra: Partial<DraftView> = {}) =>
+    draft({ status: 'IN_SHADOW', shadow_kb_version_id: 7, editors: [], ...extra });
+
+  async function confirmPromotion() {
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.click(within(section).getByRole('button', { name: 'Promote to the KB in use' }));
+    const confirm = within(section).getByRole('group', { name: 'Confirm' });
+    return { user, section, confirm };
+  }
+
+  it('promotes after a confirmation naming the version retired and the one taking over', async () => {
+    let promoted = false;
+    serve(shadowed());
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(promoted ? shadowed({ status: 'PROMOTED' }) : shadowed()),
+      ),
+      http.post('/api/v1/typology-drafts/:id/promote', () => {
+        promoted = true;
+        return HttpResponse.json(shadowed({ status: 'PROMOTED' }));
+      }),
+    );
+    const { user, section, confirm } = await confirmPromotion();
+    expect(confirm).toHaveTextContent(
+      'KB version 1 is retired, and KB version 7 decides every later session.',
+    );
+    expect(promoted).toBe(false);
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, promote it' }));
+    expect(await within(section).findByText(/Promoted as KB version 7\./)).toBeVisible();
+    expect(promoted).toBe(true);
+  });
+
+  it.each([
+    ['FOUR_EYES_REQUIRED', 'Four-eyes: someone who has not edited this change must approve it.'],
+    ['SHADOW_INSUFFICIENT', 'Promotion needs 200 shadow evaluations; KB version 7 has 12.'],
+    ['KB_STALE_PARENT', 'KB version 7 was built on version 1, but version 3 is ACTIVE now.'],
+    ['INVALID_STATE_TRANSITION', 'Draft is PROMOTED, not IN_SHADOW.'],
+  ])('shows why a promotion was refused (%s)', async (code, detail) => {
+    serve(shadowed());
+    server.use(
+      http.post('/api/v1/typology-drafts/:id/promote', ({ request }) =>
+        problem(409, 'Conflict', code, detail, request.url),
+      ),
+    );
+    const { user, section, confirm } = await confirmPromotion();
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, promote it' }));
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not promote the draft');
+    expect(alert).toHaveTextContent(detail);
+    expect(alert).toHaveTextContent(code);
+  });
+
+  it('keeps the promotion buttons disabled while it is pending', async () => {
+    serve(shadowed());
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.post('/api/v1/typology-drafts/:id/promote', async () => {
+        await held;
+        return HttpResponse.json(shadowed({ status: 'PROMOTED' }));
+      }),
+    );
+    const { user, confirm } = await confirmPromotion();
+    const yes = within(confirm).getByRole('button', { name: 'Yes, promote it' });
+    await user.click(yes);
+    await waitFor(() => {
+      expect(yes).toBeDisabled();
+    });
+    expect(within(confirm).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    release();
+  });
+
+  it('tells an engineer who edited the draft that someone else promotes it', async () => {
+    serve(shadowed({ editors: ['00000000-0000-4000-8000-000000000003'] })); // the fde user
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await waitFor(() => {
+      expect(
+        within(section).getByRole('button', { name: 'Promote to the KB in use' }),
+      ).toBeDisabled();
+    });
+    expect(within(section).getByText(/another engineer approves its promotion/)).toBeVisible();
+  });
+
+  it('rejects a draft only with a reason and a confirmation, and shows it', async () => {
+    serve();
+    let body: unknown = null;
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(
+          body === null ? draft() : draft({ status: 'REJECTED', rejected_reason: 'Too broad.' }),
+        ),
+      ),
+      http.post('/api/v1/typology-drafts/:id/reject', async ({ request }) => {
+        body = await request.json();
+        return HttpResponse.json(draft({ status: 'REJECTED', rejected_reason: 'Too broad.' }));
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    const reject = within(section).getByRole('button', { name: 'Reject the draft' });
+    expect(reject).toBeDisabled();
+    await user.type(within(section).getByLabelText('Reason for rejecting'), 'Too broad.');
+    await user.click(reject);
+    const confirm = within(section).getByRole('group', { name: 'Confirm' });
+    expect(confirm).toHaveTextContent('The draft is rejected for good.');
+    expect(body).toBeNull();
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, reject it' }));
+    // One full stop, though the reason ends in one.
+    expect(await within(section).findByText('Rejected: Too broad.')).toBeVisible();
+    expect(body).toEqual({ reason: 'Too broad.' });
+  });
+
+  it('says a draft in shadow takes its shadow version with it, and shows a refused reject', async () => {
+    serve(shadowed());
+    server.use(
+      http.post('/api/v1/typology-drafts/:id/reject', ({ request }) =>
+        problem(409, 'Conflict', 'INVALID_STATE_TRANSITION', 'Draft is PROMOTED.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.type(within(section).getByLabelText('Reason for rejecting'), 'Too broad');
+    await user.click(within(section).getByRole('button', { name: 'Reject the draft' }));
+    const confirm = within(section).getByRole('group', { name: 'Confirm' });
+    expect(confirm).toHaveTextContent('its shadow, KB version 7, with it');
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, reject it' }));
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not reject the draft');
+    expect(alert).toHaveTextContent('Draft is PROMOTED.');
+  });
+
+  it('announces where the draft stands (#361)', async () => {
+    serve(shadowed());
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    expect(within(section).getByRole('status')).toHaveTextContent(/In shadow as KB version 7/);
+  });
+
+  it('shows a viewer where the draft stands, with no lifecycle actions', async () => {
+    setMockSession('viewer');
+    serve(shadowed());
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    expect(within(section).getByText(/In shadow as KB version 7/)).toBeVisible();
+    expect(within(section).queryByRole('button')).toBeNull();
+    expect(within(section).queryByLabelText('Reason for rejecting')).toBeNull();
   });
 
   it('shows a viewer the draft with its inputs disabled', async () => {

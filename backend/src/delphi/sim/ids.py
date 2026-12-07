@@ -13,6 +13,9 @@ import uuid
 from delphi.sim.rng import keyed_rng
 
 _UUID_BYTES = 16
+# Ids drawn per refill: consecutive draws of a stream are its bytes in order, so drawing ahead
+# gives the same ids as one draw per id, at a fraction of the calls (#302).
+_CHUNK_IDS = 256
 
 
 class IdStream:
@@ -21,13 +24,26 @@ class IdStream:
     def __init__(self, seed: int, kind: str) -> None:
         self.kind = kind
         self._rng = keyed_rng(seed, "id", kind)
+        self._buffer = b""
+        self._at = 0
+
+    def _bytes(self, n: int) -> bytes:
+        """The stream's next ``n`` bytes, from the buffer first."""
+        if self._at + n > len(self._buffer):
+            short = self._at + n - len(self._buffer)
+            ahead = max(short, _UUID_BYTES * _CHUNK_IDS)
+            self._buffer = self._buffer[self._at :] + self._rng.bytes(ahead)
+            self._at = 0
+        out = self._buffer[self._at : self._at + n]
+        self._at += n
+        return out
 
     def next(self) -> uuid.UUID:
-        return uuid.UUID(bytes=self._rng.bytes(_UUID_BYTES), version=4)
+        return uuid.UUID(bytes=self._bytes(_UUID_BYTES), version=4)
 
     def take(self, n: int) -> list[uuid.UUID]:
-        """The next ``n`` ids: the same as ``n`` calls to ``next()``, in one draw."""
-        raw = self._rng.bytes(_UUID_BYTES * n)
+        """The next ``n`` ids: the same as ``n`` calls to ``next()``."""
+        raw = self._bytes(_UUID_BYTES * n)
         return [
             uuid.UUID(bytes=raw[i : i + _UUID_BYTES], version=4)
             for i in range(0, len(raw), _UUID_BYTES)

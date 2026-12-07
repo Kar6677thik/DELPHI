@@ -110,7 +110,10 @@ its own transaction:
   draws the same numbers without persisting generator state.
 - **The decision** (step 9) sets the payment's status through `sim.api.apply_guardian_decision`,
   opens the case through `navigator.api.open_case` (idempotent for the same session), sets the
-  Scout flag, and writes the audit entry and the event in the same transaction.
+  Scout flag, and writes the audit entry and the event in the same transaction. With a KB version
+  in shadow, it first evaluates the shadow on the session (doc 11 §5, #119). That is about five
+  queries and one `plan_step` in a savepoint, before the payment, case and audit writes, and it
+  never blocks the decision. The fail-safe (`ENGINE_ERROR`) skips it.
 - **Concurrency and resume.** `plan` locks the session row; if a PENDING run already exists
   (a crash between planning and issuing) it returns that run instead of choosing again. `passive`
   also resumes a session left in PASSIVE_PROBING, and applies its results only to the session
