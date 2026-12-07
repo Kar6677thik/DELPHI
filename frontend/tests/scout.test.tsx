@@ -787,6 +787,13 @@ describe('the typology draft editor', () => {
     expect(alert).toHaveTextContent('Draft is PROMOTED.');
   });
 
+  it('announces where the draft stands (#361)', async () => {
+    serve(shadowed());
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    expect(within(section).getByRole('status')).toHaveTextContent(/In shadow as KB version 7/);
+  });
+
   it('shows a viewer where the draft stands, with no lifecycle actions', async () => {
     setMockSession('viewer');
     serve(shadowed());
