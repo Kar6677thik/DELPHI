@@ -297,3 +297,32 @@ def test_circular_median_matches_the_numpy_version_exactly() -> None:
             if rng.random() < 0.3:  # ties and the wrap-around
                 hours = np.round(hours) % 24
             assert circular_median(hours) == _circular_median_numpy(hours)
+
+
+@pytest.mark.parametrize(
+    ("saved", "counted"),
+    [
+        (timedelta(days=7), True),  # exactly a week before: inside the window
+        (timedelta(days=7, microseconds=1), False),
+        (timedelta(microseconds=1), True),
+        (timedelta(0), False),  # saved at as_of: not there yet
+    ],
+)
+def test_new_payees_7d_window_edges(config: FeatureConfig, saved: timedelta, counted: bool) -> None:
+    history = _history(payee_added_at_us={"z": to_us(AS_OF - saved)})
+    features = build_payment_features(_payment(payee_account_id="other"), history, config)
+    assert features["new_payees_7d"] == float(counted)
+
+
+def test_a_shared_history_gives_each_payment_the_same_features(config: FeatureConfig) -> None:
+    """#302: the offline path scores every payment of a customer against one history, whose
+    derived arrays are computed once. Scoring in any order, or twice, changes nothing."""
+    history = _history()
+    payments = [
+        _payment(id=f"p{i}", initiated_at_us=int(at) + 1)
+        for i, at in enumerate(history.payment_at_us)
+    ]
+    fresh = [build_payment_features(p, _history(), config) for p in payments]
+    shared = [build_payment_features(p, history, config) for p in reversed(payments)][::-1]
+    assert shared == fresh
+    assert [build_payment_features(p, history, config) for p in payments] == fresh

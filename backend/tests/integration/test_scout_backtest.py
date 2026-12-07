@@ -589,6 +589,12 @@ def test_the_loads_use_their_indexes(env: Env, candidate: UUID) -> None:  # noqa
     sessions = [p for p in statements if "FROM delphi.guardian_sessions" in p[0]]
     plans = [plan(*p) for p in sessions]
     assert any("guardian_sessions_unexplained_decided_idx" in p for p in plans), plans
-    assert any("guardian_sessions_reference_decided_idx" in p for p in plans), plans
+    # The other branch (decided, not unexplained) is served by 0020's reference index or by
+    # 0027's index on all decided sessions (#353); on this small table either may win.
+    reference = ("guardian_sessions_reference_decided_idx", "guardian_sessions_decided_idx")
+    assert any(
+        "guardian_sessions_unexplained_decided_idx" not in p and any(i in p for i in reference)
+        for p in plans
+    ), plans
     label = next(p for p in statements if "FROM delphi.labels" in p[0])
     assert "labels_subject_source_key" in plan(*label)

@@ -31,6 +31,7 @@ Where docs/13 §3 is silent (the gap fills, also listed there):
 from __future__ import annotations
 
 import math
+from bisect import bisect_left
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -145,12 +146,29 @@ class CustomerHistory:
     limit_increase_at_us: IntArray = field(default_factory=_empty)
     # Derived: each payee's first index in ``payment_payee`` ("paid before?" in O(1)).
     first_payment_index: Mapping[str, int] = field(init=False, repr=False, compare=False)
+    # Derived once per history, not once per payment (#302): the amounts in rupees, the saved
+    # payees' times in order, and the payments' local hours for each UTC offset asked for.
+    payment_amount_inr: NDArray[np.float64] = field(init=False, repr=False, compare=False)
+    payee_added_sorted_us: IntArray = field(init=False, repr=False, compare=False)
+    _local_hours_by_offset: dict[int, list[float]] = field(init=False, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         first: dict[str, int] = {}
         for i, payee in enumerate(self.payment_payee):
             first.setdefault(payee, i)
         object.__setattr__(self, "first_payment_index", first)
+        object.__setattr__(self, "payment_amount_inr", self.payment_amount_paise / _PAISE_PER_INR)
+        added = np.sort(np.fromiter(self.payee_added_at_us.values(), dtype=np.int64))
+        object.__setattr__(self, "payee_added_sorted_us", added)
+        object.__setattr__(self, "_local_hours_by_offset", {})
+
+    def payment_local_hours(self, offset_minutes: int) -> list[float]:
+        """Every payment's local clock hour, in payment order (computed once per offset)."""
+        hours = self._local_hours_by_offset.get(offset_minutes)
+        if hours is None:
+            hours = _local_hours(self.payment_at_us, offset_minutes).tolist()
+            self._local_hours_by_offset[offset_minutes] = hours
+        return hours
 
 
 def _days(us: int) -> float:
@@ -168,15 +186,27 @@ def circular_median(hours: NDArray[np.float64]) -> float:
     The hours are rotated so the cut is at 0, the ordinary median is taken, and the result is
     rotated back. [23.5, 23.7, 0.5, 0.6] gives about 0.1, not the linear median's 12.
     """
-    # In plain Python: it runs once per payment on a few dozen hours, where NumPy's per-call
-    # overhead was most of its cost (#302). Each step is the same float operation as before.
-    ordered = sorted(float(h) % _HOURS_PER_DAY for h in np.asarray(hours, dtype=np.float64))
+    return _circular_median_of_sorted(
+        sorted(float(h) % _HOURS_PER_DAY for h in np.asarray(hours, dtype=np.float64))
+    )
+
+
+def _circular_median_of_sorted(ordered: list[float]) -> float:
+    """``circular_median`` of hours already in [0, 24) and sorted.
+
+    In plain Python: it runs once per payment on a few dozen hours, where NumPy's per-call
+    overhead was most of its cost (#302). The rotated hours need no second sort: the hours from
+    the cut on come first, shifted down by ``cut``, then those below it, shifted up by 24 - cut.
+    Both shifts keep the order, and every value is the same float ``(h - cut) % 24`` gives.
+    """
     n = len(ordered)
     gaps = [ordered[i + 1] - ordered[i] for i in range(n - 1)]
     gaps.append(ordered[0] + _HOURS_PER_DAY - ordered[-1])  # the last one wraps around
     widest = max(range(n), key=gaps.__getitem__)  # the first of equal gaps, as argmax
     cut = ordered[(widest + 1) % n]
-    rotated = sorted((h - cut) % _HOURS_PER_DAY for h in ordered)
+    split = bisect_left(ordered, cut)
+    rotated = [(h - cut) % _HOURS_PER_DAY for h in ordered[split:]]
+    rotated += [(h - cut) % _HOURS_PER_DAY for h in ordered[:split]]
     middle = n // 2
     median = rotated[middle] if n % 2 else (rotated[middle - 1] + rotated[middle]) / 2
     return (median + cut) % _HOURS_PER_DAY
@@ -184,7 +214,7 @@ def circular_median(hours: NDArray[np.float64]) -> float:
 
 def _since(at_us: IntArray, start_us: int, end: int) -> slice:
     """The indices of events with ``start_us <= at < end`` (``end`` = the earlier-events cut)."""
-    return slice(int(np.searchsorted(at_us, start_us, "left")), end)
+    return slice(int(at_us.searchsorted(start_us, "left")), end)
 
 
 def build_payment_features(
@@ -197,8 +227,8 @@ def build_payment_features(
     baseline_us = config.baseline_days * _US_PER_DAY
 
     # The customer's earlier payments (strictly before as_of).
-    n = int(np.searchsorted(history.payment_at_us, as_of, "left"))
-    at, amounts_inr = history.payment_at_us[:n], history.payment_amount_paise[:n] / _PAISE_PER_INR
+    n = int(history.payment_at_us.searchsorted(as_of, "left"))
+    at, amounts_inr = history.payment_at_us[:n], history.payment_amount_inr[:n]
     in_30d = amounts_inr[_since(at, as_of - baseline_us, n)]
     day = _since(at, as_of - _US_PER_DAY, n)
     in_24h = amounts_inr[day]
@@ -215,7 +245,8 @@ def build_payment_features(
         else float(_local_hours(as_of, config.local_utc_offset_minutes))
     )
     if n:
-        median = circular_median(_local_hours(at, config.local_utc_offset_minutes))
+        hours = history.payment_local_hours(config.local_utc_offset_minutes)[:n]
+        median = _circular_median_of_sorted(sorted(hours))
         gap = abs(hour - median) % _HOURS_PER_DAY
         hour_deviation = min(gap, _HOURS_PER_DAY - gap)
     else:
@@ -236,7 +267,8 @@ def build_payment_features(
             not ever_paid and payee_age_us < baseline_us
         )
     week_ago = as_of - _NEW_PAYEES_DAYS * _US_PER_DAY
-    new_payees_7d = sum(1 for t in history.payee_added_at_us.values() if week_ago <= t < as_of)
+    added_sorted = history.payee_added_sorted_us
+    new_payees_7d = _count(added_sorted, as_of) - _count(added_sorted, week_ago)
 
     # The device the session runs on: only the customer's own devices have an age.
     first_seen = history.device_first_seen_us.get(payment.device_id or "")
@@ -244,7 +276,7 @@ def build_payment_features(
     device_age_days = min(_days(device_age_us), config.device_age_cap_days)
 
     # Logins: is the last one, before this payment, from a city never seen before?
-    logins = int(np.searchsorted(history.login_at_us, as_of, "left"))
+    logins = int(history.login_at_us.searchsorted(as_of, "left"))
     cities = history.login_city[:logins]
     login_new_city = logins > 1 and cities[-1] not in cities[:-1]
 
@@ -267,7 +299,7 @@ def build_payment_features(
         "payee_p_mule": payment.payee_p_mule,
         "device_age_days": device_age_days,
         "is_new_device": float(device_age_days < config.new_device_days),
-        "count_10m": float(n - int(np.searchsorted(at, as_of - _TEN_MINUTES_US, "left"))),
+        "count_10m": float(n - int(at.searchsorted(as_of - _TEN_MINUTES_US, "left"))),
         "count_24h": float(in_24h.size),
         "sum_24h_ratio_30d": float(in_24h.sum()) / max(daily_mean_30d, floor),
         "distinct_payees_24h": float(len(set(history.payment_payee[day]))),
@@ -284,7 +316,7 @@ def build_payment_features(
 
 
 def _count(at_us: IntArray, as_of: int) -> int:
-    return int(np.searchsorted(at_us, as_of, "left"))
+    return int(at_us.searchsorted(as_of, "left"))
 
 
 # --------------------------------------------------------------------------- account features
