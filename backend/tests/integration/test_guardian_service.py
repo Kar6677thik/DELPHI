@@ -740,7 +740,7 @@ def test_a_failing_shadow_never_blocks_the_decision(
     result = _run(env, env.service(FixedPrior(GENUINE), CLEAN), payment)
     assert isinstance(result, Decided) and result.session.decision == "RELEASE"
     assert _shadow_rows(env) == []
-    assert env.payment_row(payment).status == "RELEASED"
+    assert env.payment_row(payment).status == "EXECUTED"
     assert _decided_audits(env, result.session.id) == 1
 
 

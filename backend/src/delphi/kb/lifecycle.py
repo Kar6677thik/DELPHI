@@ -275,8 +275,11 @@ def shadow_version(session: Session) -> int | None:
     ).scalar_one_or_none()
 
 
-# Each subject's latest evaluation of the version: a subject evaluated more than once counts once.
-_LATEST = """
+# Both read each subject's latest evaluation of the version, so a subject evaluated more than once
+# counts once. A subject is attributed to the hypothesis its posterior makes the most probable; a
+# tie goes to the first key in alphabetical order, so the count is deterministic.
+_SHADOW_COUNTS = text(
+    """
 WITH latest AS (
   SELECT DISTINCT ON (subject_type, subject_id)
          id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
@@ -284,12 +287,6 @@ WITH latest AS (
   WHERE kb_version_id = :version_id
   ORDER BY subject_type, subject_id, at DESC, id DESC
 )
-"""
-# A subject is attributed to the hypothesis its posterior makes the most probable; a tie goes to
-# the first key in alphabetical order, so the count is deterministic.
-_SHADOW_COUNTS = text(
-    _LATEST
-    + """
 SELECT count(*) AS evaluations,
        count(*) FILTER (WHERE agrees) AS agreeing,
        count(*) FILTER (WHERE (
@@ -300,8 +297,14 @@ FROM latest
 """
 ).bindparams(bindparam("new", type_=ARRAY(Text)))
 _SHADOW_DISAGREEMENTS = text(
-    _LATEST
-    + """
+    """
+WITH latest AS (
+  SELECT DISTINCT ON (subject_type, subject_id)
+         id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
+  FROM delphi.shadow_evaluations
+  WHERE kb_version_id = :version_id
+  ORDER BY subject_type, subject_id, at DESC, id DESC
+)
 SELECT subject_type, subject_id, decision, would_select_first, at
 FROM latest
 WHERE NOT agrees
