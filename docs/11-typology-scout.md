@@ -311,6 +311,12 @@ merchant; amounts ₹2,000–₹50,000. KB v1 has no typology for it, so these s
 high P(UNEXPLAINED), because `BELIEVES_RECEIVING_MONEY` has likelihood 0.01 under every known
 hypothesis and 0.25 under ∅.
 
+**Known failure ([TD-6](tech-debt.md)).** Measured on `demo`, 3 of 15 of these sessions reach
+P(UNEXPLAINED) ≥ 0.35 (ENG-S4 wants 70%): most payments score an anomaly percentile q below doc
+06 §11's ramp, so the prior opens almost no UNEXPLAINED mass. Until that is fixed (#359), the
+demo must not promise that the collect-refund sessions reach the Scout queue, nor a cluster of
+≥ 10 in step 1.
+
 Script:
 
 1. Run Scout → one cluster of ≥ 10 → candidate "Customer believes they are receiving money

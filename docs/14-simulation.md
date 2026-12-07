@@ -460,6 +460,11 @@ On the `demo` profile under KB v1, at least 70% of `UPI_COLLECT_REFUND` sessions
 P(UNEXPLAINED) ≥ 0.35. If they do not, tune **only** the collect-refund telemetry and answer
 generation (not the KB) until they do, and record the change in the generator changelog.
 
+Not met yet: on `demo` 3 of 15 sessions reach the threshold. Most of these payments score an
+anomaly percentile below doc 06 §11's ramp, which no telemetry or answer tuning can raise, and
+even with that percentile at 0.99 the share is 0.47. S-4 is a known failure until #359 settles
+q ([TD-6](tech-debt.md)).
+
 ## 6. Personas (demo profile)
 
 | Persona | Facts | Scripted behaviour |
