@@ -964,7 +964,7 @@
           "kb"
         ],
         "summary": "Promote Kb Version",
-        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE is shadowed first).",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE, which can't be shadowed either).",
         "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
         "parameters": [
           {
@@ -1401,7 +1401,7 @@
           "kb"
         ],
         "summary": "Review Variant",
-        "description": "APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, audited.\n404 for an unknown variant, 409 once it was reviewed, 422 for an edit on a rejection or an\nedit with a link or a phone number (docs/15 §5).",
+        "description": "APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW\nan APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the\nnext batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in\nany other state, 422 for an edit on anything but an approval, an edit with a link or a phone\nnumber (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one).",
         "operationId": "review_variant_api_v1_question_bank_variants__variant_id__review_post",
         "parameters": [
           {
@@ -1455,7 +1455,7 @@
           "kb"
         ],
         "summary": "Approve Variants",
-        "description": "docs/07 §9 \"Approve batch\": every APPROVED variant not yet included goes into one new\nCANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409\nwhen none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule.",
+        "description": "docs/07 §9 \"Approve batch\": every APPROVED variant not yet included goes into one new\nCANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409\nwhen none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming\neach variant at fault by its id, for the FDE to withdraw.",
         "operationId": "approve_variants_api_v1_question_bank_approve_batch_post",
         "parameters": [
           {
@@ -4263,18 +4263,24 @@
             "type": "integer",
             "title": "Kb Version Id"
           },
+          "variant_count": {
+            "type": "integer",
+            "title": "Variant Count"
+          },
           "variant_ids": {
             "items": {
               "type": "string",
               "format": "uuid"
             },
             "type": "array",
-            "title": "Variant Ids"
+            "title": "Variant Ids",
+            "description": "The first 100 of the variants' ids, oldest first; variant_count says how many the version holds."
           }
         },
         "type": "object",
         "required": [
           "kb_version_id",
+          "variant_count",
           "variant_ids"
         ],
         "title": "BatchView"
@@ -5702,7 +5708,8 @@
         "type": "string",
         "enum": [
           "APPROVE",
-          "REJECT"
+          "REJECT",
+          "WITHDRAW"
         ],
         "title": "Decision"
       },
@@ -9362,6 +9369,19 @@
             ],
             "title": "Edited Text",
             "description": "APPROVE only: the question text as approved, replacing the draft's"
+          },
+          "reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reason",
+            "description": "WITHDRAW only, and needed there: why the approval is taken back"
           }
         },
         "additionalProperties": false,

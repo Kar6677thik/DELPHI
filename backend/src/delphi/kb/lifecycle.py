@@ -7,8 +7,11 @@
   still be ACTIVE (``KB_STALE_PARENT``), enough shadow evaluations (``SHADOW_INSUFFICIENT``:
   ``scout.shadow_min_sessions``, ``…_demo`` in DEMO), and an approver the caller allows
   (``FOUR_EYES_REQUIRED``; the typology draft's editors for a draft, docs/11 §6).
-  CANDIDATE → ACTIVE directly is reserved for learning runs, question-bank approvals and
-  sensing-class updates (docs/07 §1), none of which exists yet, so a CANDIDATE is refused.
+  ``promote`` refuses a CANDIDATE: nothing moves a CANDIDATE to SHADOW.
+- **Activate a candidate:** CANDIDATE → ACTIVE directly (``activate_candidate``), which
+  docs/07 §1 allows for learning runs, question-bank approvals and sensing-class updates, each
+  behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
+  question-bank batch's CANDIDATE waits for its own guarded promotion.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
   becomes RETIRED.
 - **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
@@ -144,9 +147,10 @@ def promote(
     status = KbStatus(target.status)
     if status is KbStatus.CANDIDATE:
         raise DelphiError(
-            f"KB version {version_id} is a CANDIDATE: shadow it first. Only learning runs, "
-            "question-bank approvals and sensing-class updates may go straight to ACTIVE "
-            "(docs/07 §1).",
+            f"KB version {version_id} is a CANDIDATE, and only a SHADOW version is promoted "
+            "this way. A CANDIDATE goes straight to ACTIVE only through its producer's guarded "
+            "promotion (docs/07 §1), which learning runs have and question-bank batches don't "
+            "have yet.",
             code=ProblemCode.INVALID_STATE_TRANSITION,
         )
     if status is not KbStatus.SHADOW:

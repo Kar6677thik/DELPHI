@@ -147,15 +147,15 @@ is not built yet.
 | GET `/kb/versions/{id}/export` | `view` | zip of the YAML tree, laid out as `kb/` (doc 07 §2); loading it gives the same `content_sha256` |
 | POST `/kb/versions` | `fde` | manual edit: `{parent_id, patch (losses/costs/guardrails/classifier thresholds only), change_summary}` → CANDIDATE |
 | POST `/kb/versions/{id}/shadow` | `fde` | CANDIDATE→SHADOW |
-| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION` (shadow it first) |
+| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION`: nothing moves a CANDIDATE to SHADOW, and a question-bank batch's CANDIDATE waits for its own guarded promotion (doc 07 §9) |
 | POST `/kb/versions/{id}/rebase` | `fde` | "Recreate on current ACTIVE" → `KB_REBASE` job |
 | POST `/kb/versions/{id}/rollback` | `fde` | RETIRED→ACTIVE, `{reason}` |
 | POST `/kb/versions/{id}/reject` | `fde` | `{reason?}`; CANDIDATE or SHADOW → REJECTED. A typology draft's version: reject the draft (409 here) |
 | GET `/question-bank/variants?status=PENDING_REVIEW&probe_key=&included=` | `view` | `{items, next_cursor}`, oldest first; each item carries `original`, the ACTIVE KB's English variant 1 of its probe. `status=APPROVED&included=false` lists what the next batch would take |
 | GET `/question-bank/variants/{id}` | `view` | one variant, as in the list |
 | POST `/question-bank/generate` | `fde` | `{probe_key, languages[]}` → 202 `{job_id, created}` (`LLM_QUESTION_VARIANTS`); 404 for a probe the ACTIVE question bank lacks; `Idempotency-Key` |
-| POST `/question-bank/variants/{id}/review` | `fde` | `{decision: APPROVE\|REJECT, edited_text?}`; audited; 409 unless `PENDING_REVIEW`; 422 for an edit on a rejection or one with a link or a phone number |
-| POST `/question-bank/approve-batch` | `fde` | bundles all APPROVED-but-unincluded variants into a CANDIDATE KB version (doc 07 §9) → 201 `{kb_version_id, variant_ids}`; 409 when none waits; `Idempotency-Key` |
+| POST `/question-bank/variants/{id}/review` | `fde` | `{decision: APPROVE\|REJECT\|WITHDRAW, edited_text?, reason?}`; audited. APPROVE and REJECT take a `PENDING_REVIEW` variant; WITHDRAW takes an APPROVED one that no KB version holds yet, with a `reason`, and makes it REJECTED (doc 07 §9); 409 for any other state; 422 for an edit on anything but an approval, one with a link or a phone number, or a withdrawal without a reason (only a withdrawal takes one) |
+| POST `/question-bank/approve-batch` | `fde` | bundles all APPROVED-but-unincluded variants into a CANDIDATE KB version (doc 07 §9) → 201 `{kb_version_id, variant_count, variant_ids}` (the first 100 ids, oldest first); 409 when none waits; `422 KB_VALIDATION_FAILED` when the result breaks a KB rule, naming each variant at fault by its id, for the FDE to withdraw; `Idempotency-Key` |
 
 ### Learning, evaluation, metrics
 

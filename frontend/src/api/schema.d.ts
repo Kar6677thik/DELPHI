@@ -357,7 +357,7 @@ export interface paths {
          *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
          *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
          *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE is shadowed first).
+         *     other status (any other CANDIDATE, which can't be shadowed either).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -501,9 +501,11 @@ export interface paths {
         put?: never;
         /**
          * Review Variant
-         * @description APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, audited.
-         *     404 for an unknown variant, 409 once it was reviewed, 422 for an edit on a rejection or an
-         *     edit with a link or a phone number (docs/15 §5).
+         * @description APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW
+         *     an APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the
+         *     next batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in
+         *     any other state, 422 for an edit on anything but an approval, an edit with a link or a phone
+         *     number (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one).
          */
         post: operations["review_variant_api_v1_question_bank_variants__variant_id__review_post"];
         delete?: never;
@@ -525,7 +527,8 @@ export interface paths {
          * Approve Variants
          * @description docs/07 §9 "Approve batch": every APPROVED variant not yet included goes into one new
          *     CANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409
-         *     when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule.
+         *     when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming
+         *     each variant at fault by its id, for the FDE to withdraw.
          */
         post: operations["approve_variants_api_v1_question_bank_approve_batch_post"];
         delete?: never;
@@ -1467,7 +1470,12 @@ export interface components {
         BatchView: {
             /** Kb Version Id */
             kb_version_id: number;
-            /** Variant Ids */
+            /** Variant Count */
+            variant_count: number;
+            /**
+             * Variant Ids
+             * @description The first 100 of the variants' ids, oldest first; variant_count says how many the version holds.
+             */
             variant_ids: string[];
         };
         /** BiometricAnswer */
@@ -1998,7 +2006,7 @@ export interface components {
          * Decision
          * @enum {string}
          */
-        Decision: "APPROVE" | "REJECT";
+        Decision: "APPROVE" | "REJECT" | "WITHDRAW";
         /**
          * DiffOp
          * @enum {string}
@@ -3244,6 +3252,11 @@ export interface components {
              * @description APPROVE only: the question text as approved, replacing the draft's
              */
             edited_text?: string | null;
+            /**
+             * Reason
+             * @description WITHDRAW only, and needed there: why the approval is taken back
+             */
+            reason?: string | null;
         };
         /**
          * Role

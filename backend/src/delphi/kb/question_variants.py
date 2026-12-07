@@ -8,11 +8,14 @@ The in-app route for new wordings and translations of a question probe:
    no model (the kill switch, the budget, or every output failing validation), no variant is
    drafted: ``QUESTION_VARIANTS`` has no template.
 2. An FDE reviews each one (``review``): APPROVE, optionally with an edited question text, or
-   REJECT. Only PENDING_REVIEW variants can be reviewed, and every review is audited.
+   REJECT. Only PENDING_REVIEW variants can be reviewed, and every review is audited. An
+   APPROVED variant that no KB version holds yet can be withdrawn (WITHDRAW, with a reason): it
+   becomes REJECTED, so a batch it would break can go ahead without it.
 3. "Approve batch" (``approve_batch``) adds every APPROVED variant not yet included to the
    ACTIVE KB's question bank, as APPROVED, and stores the result as a CANDIDATE KB version
-   (parent = ACTIVE), validated as any KB version is. Promoting it is the KB lifecycle's
-   (docs/07 §1, #119).
+   (parent = ACTIVE), validated as any KB version is. When the result breaks a KB rule, the
+   422 names the variants at fault by id, for the FDE to withdraw. Promoting it is the KB
+   lifecycle's (docs/07 §1, #119).
 
 Nothing in ``question_variants`` is ever served: the Guardian serves only the question bank of
 the KB version a session is pinned to, so a variant reaches a customer only once a reviewed KB
@@ -37,11 +40,13 @@ from sqlalchemy import (
     Table,
     Text,
     and_,
+    any_,
+    bindparam,
     or_,
     select,
 )
 from sqlalchemy import text as sql_text
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -52,6 +57,7 @@ from delphi.kb.model import (
     QuestionOption,
     QuestionVariant,
 )
+from delphi.kb.issues import Issue
 from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
 from delphi.kb.validate import validate_kb
 from delphi.llm.port import Purpose
@@ -96,6 +102,9 @@ LANGUAGES: tuple[Language, ...] = get_args(Language)
 CANONICAL_LANGUAGE: Language = "en"
 APPROVED: Literal["APPROVED"] = "APPROVED"
 _NUMBERED = re.compile(r"^(?P<prefix>.+)-(?P<lang>[a-z]{2})-(?P<n>\d+)$")
+# How many of a batch's variant ids its response and its audit entry list, oldest first. Both
+# carry the count too; the KB version holds every variant, and each variant records the version.
+BATCH_IDS_SHOWN = 100
 
 
 class VariantStatus(StrEnum):
@@ -110,8 +119,9 @@ class GeneratedBy(StrEnum):
 
 
 class Decision(StrEnum):
-    APPROVE = "APPROVE"
-    REJECT = "REJECT"
+    APPROVE = "APPROVE"  # a PENDING_REVIEW variant
+    REJECT = "REJECT"  # a PENDING_REVIEW variant
+    WITHDRAW = "WITHDRAW"  # an APPROVED variant no KB version holds yet, with a reason
 
 
 @dataclass(frozen=True, slots=True)
@@ -149,9 +159,11 @@ class VariantRecord:
 
 @dataclass(frozen=True, slots=True)
 class Batch:
-    """What "approve batch" made: the CANDIDATE KB version and the variants it holds."""
+    """What "approve batch" made: the CANDIDATE KB version, how many variants it holds, and the
+    first ``BATCH_IDS_SHOWN`` of their ids, oldest first."""
 
     kb_version_id: int
+    variant_count: int
     variant_ids: list[UUID]
 
 
@@ -325,24 +337,32 @@ def review(
     *,
     reviewer: UUID,
     edited_text: str | None = None,
+    reason: str | None = None,
 ) -> VariantRecord:
-    """APPROVE (optionally with an edited question text) or REJECT a PENDING_REVIEW variant,
-    audited. 404 for an unknown variant, 409 once it was reviewed, 422 for an edit on a
-    rejection or an edited text that breaks docs/15 §5 rule 6."""
+    """APPROVE (optionally with an edited question text) or REJECT a PENDING_REVIEW variant, or
+    WITHDRAW an APPROVED one that no KB version holds yet, with a reason; audited. 404 for an
+    unknown variant, 409 for a variant in any other state, 422 for an edit on anything but an
+    approval, an edited text that breaks docs/15 §5 rule 6, or a withdrawal without a reason (a
+    reason goes with a withdrawal only)."""
+    if edited_text is not None and decision is not Decision.APPROVE:
+        raise DelphiError("Only an approval can edit the text.", code=ProblemCode.VALIDATION_FAILED)
+    if (reason is not None) != (decision is Decision.WITHDRAW):
+        raise DelphiError(
+            "A withdrawal needs a reason, and only a withdrawal takes one.",
+            code=ProblemCode.VALIDATION_FAILED,
+        )
     q = question_variants.c
     row = session.execute(
         select(question_variants).where(q.id == variant_id).with_for_update()
     ).one_or_none()
     if row is None:
         raise NotFoundError(f"No question variant {variant_id}.")
+    if reason is not None:
+        return _withdraw(session, clock, row, by=reviewer, reason=reason)
     if row.status != VariantStatus.PENDING_REVIEW.value:
         raise InvalidStateTransitionError(f"The variant is already {row.status}.")
     text = row.text
     if edited_text is not None:
-        if decision is Decision.REJECT:
-            raise DelphiError(
-                "Only an approval can edit the text.", code=ProblemCode.VALIDATION_FAILED
-            )
         text = edited_text.strip()
         issues = variant_text_issues(text)
         if not text or len(text) > VARIANT_MAX_CHARS:
@@ -379,6 +399,48 @@ def review(
     return reviewed
 
 
+def _withdraw(session: Session, clock: Clock, row: Any, *, by: UUID, reason: str) -> VariantRecord:
+    """APPROVED → REJECTED, for a variant that no KB version holds yet: the FDE takes the
+    approval back, so the next batch can go ahead without it (docs/07 §9, #307 review). The
+    audit entry keeps what was approved: the text, who approved it, and when. ``row`` is locked."""
+    if not reason.strip():
+        raise DelphiError("A withdrawal needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    if row.status != VariantStatus.APPROVED.value:
+        raise InvalidStateTransitionError(
+            f"Only an APPROVED variant can be withdrawn, and this one is {row.status}."
+        )
+    if row.included_in_kb_version is not None:
+        raise InvalidStateTransitionError(
+            f"The variant is in KB version {row.included_in_kb_version}. Reject that version "
+            "instead: the variant then waits for the next batch, and can be withdrawn."
+        )
+    session.execute(
+        question_variants.update()
+        .where(question_variants.c.id == row.id)
+        .values(status=VariantStatus.REJECTED.value, reviewed_by=by, reviewed_at=clock.now())
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="question_variant.withdrawn",
+        entity_type="question_variant",
+        entity_id=str(row.id),
+        payload={
+            "reason": reason.strip(),
+            "probe_key": row.probe_key,
+            "language": row.language,
+            "text": row.text,
+            "approved_by": str(row.reviewed_by) if row.reviewed_by is not None else None,
+            "approved_at": row.reviewed_at.isoformat() if row.reviewed_at is not None else None,
+        },
+    )
+    withdrawn = get_variant(session, row.id)
+    assert withdrawn is not None
+    return withdrawn
+
+
 def _next_variant_id(entry: QuestionBankEntry, language: str) -> str:
     """The next id in the entry's ``<prefix>-<language>-<n>`` series (``PQ-te-1`` after none)."""
     prefix = entry.probe_key
@@ -393,16 +455,23 @@ def _next_variant_id(entry: QuestionBankEntry, language: str) -> str:
     return f"{prefix}-{language}-{max(numbers) + 1}"
 
 
-def with_variants(kb: KnowledgeBase, approved: Sequence[VariantRecord]) -> KnowledgeBase:
-    """``kb`` with each approved variant appended, APPROVED, to its probe's question bank."""
+def with_variants(
+    kb: KnowledgeBase, approved: Sequence[VariantRecord]
+) -> tuple[KnowledgeBase, dict[UUID, str]]:
+    """``kb`` with each approved variant appended, APPROVED, to its probe's question bank, and
+    the ``variant_id`` each one was given. 422 ``KB_VALIDATION_FAILED`` naming the variants
+    whose probe the question bank lacks."""
     bank = dict(kb.question_bank)
+    missing = [v for v in approved if v.probe_key not in bank]
+    if missing:
+        raise DelphiError(
+            "The ACTIVE KB has no question probe for these variants, so no version was made. "
+            f"Withdraw them and approve the batch again: {_named(missing)}.",
+            code=ProblemCode.KB_VALIDATION_FAILED,
+        )
+    given: dict[UUID, str] = {}
     for v in approved:
-        entry = bank.get(v.probe_key)
-        if entry is None:
-            raise DelphiError(
-                f"The ACTIVE KB has no question probe {v.probe_key!r}.",
-                code=ProblemCode.VALIDATION_FAILED,
-            )
+        entry = bank[v.probe_key]
         added = QuestionVariant(
             variant_id=_next_variant_id(entry, v.language),
             language=v.language,
@@ -411,7 +480,36 @@ def with_variants(kb: KnowledgeBase, approved: Sequence[VariantRecord]) -> Knowl
             options=tuple(QuestionOption(key=o["key"], text=o["text"]) for o in v.options),
         )
         bank[v.probe_key] = entry.model_copy(update={"variants": (*entry.variants, added)})
-    return kb.model_copy(update={"question_bank": bank})
+        given[v.id] = added.variant_id
+    return kb.model_copy(update={"question_bank": bank}), given
+
+
+def _listed(items: Sequence[str]) -> str:
+    """The first ``BATCH_IDS_SHOWN`` of ``items``, and how many more there are."""
+    shown = "; ".join(items[:BATCH_IDS_SHOWN])
+    more = len(items) - BATCH_IDS_SHOWN
+    return f"{shown}; and {more} more" if more > 0 else shown
+
+
+def _named(variants: Sequence[VariantRecord]) -> str:
+    return _listed([f"{v.id} ({v.probe_key}, {v.language})" for v in variants])
+
+
+def _offending(
+    issues: Sequence[Issue], approved: Sequence[VariantRecord], given: Mapping[UUID, str]
+) -> str:
+    """The 422's detail: each issue under the variant it is about, by the variant's id (the
+    FDE withdraws by it), not the ``variant_id`` the batch gave it (``PQ-te-1``)."""
+    by_path = {f"question_bank/{v.probe_key}.yaml:{given[v.id]}": v for v in approved}
+    found: list[str] = []
+    for issue in issues:
+        v = by_path.get(issue.path)
+        about = f"variant {v.id} ({v.probe_key}, {v.language})" if v is not None else issue.path
+        found.append(f"{about}: [{issue.code}] {issue.message}")
+    return (
+        "The approved variants break a KB rule, so no version was made. Withdraw the variants "
+        f"named and approve the batch again: {_listed(found)}."
+    )
 
 
 def release_rejected(session: Session, kb_version_id: int) -> int:
@@ -419,14 +517,12 @@ def release_rejected(session: Session, kb_version_id: int) -> int:
     ``included_in_kb_version`` is cleared (docs/07 §9, "never lost silently"). The caller
     rejects the version in the same transaction, holding its row lock: the versions before the
     variants, as ``approve_batch`` and the demo reset lock them. Returns how many it released."""
-    q = question_variants.c
     released = session.execute(
         question_variants.update()
-        .where(q.included_in_kb_version == kb_version_id)
+        .where(question_variants.c.included_in_kb_version == kb_version_id)
         .values(included_in_kb_version=None)
-        .returning(q.id)
     )
-    return len(released.all())
+    return int(released.rowcount)  # type: ignore[attr-defined]
 
 
 def approve_batch(
@@ -434,14 +530,16 @@ def approve_batch(
 ) -> Batch:
     """docs/07 §9 "Approve batch": every APPROVED variant not yet included goes into a new
     CANDIDATE KB version, parent = ACTIVE, validated as any KB version is. 409 when there is
-    none; 422 with the issues when the result breaks a KB rule."""
+    none; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming each variant at
+    fault by its id."""
     q = question_variants.c
     # The KB versions before the variants, the order the demo reset locks them in: locking the
     # variants first and then waiting to insert the version could deadlock with a reset that
     # holds the versions and waits for the variants (#307 review).
     session.execute(sql_text(f"LOCK TABLE {kb_versions.fullname} IN ROW EXCLUSIVE MODE"))
-    # No cap: every row here was approved one by one by an FDE engineer, so the set is as large
-    # as the reviews since the last batch, and the new KB version must hold all of them anyway.
+    # No cap on the batch: every row here was approved one by one by an FDE engineer, so the set
+    # is as large as the reviews since the last batch, and the new version must hold them all.
+    # What grows with it stays bounded: one array parameter below, and BATCH_IDS_SHOWN ids.
     rows = session.execute(
         select(question_variants)
         .where(q.status == VariantStatus.APPROVED.value, q.included_in_kb_version.is_(None))
@@ -452,12 +550,11 @@ def approve_batch(
         raise InvalidStateTransitionError("No approved variant is waiting for a KB version.")
     approved = [VariantRecord.of(r) for r in rows]
     parent_id, kb = _active_kb(session)
-    candidate = with_variants(kb, approved)
+    candidate, given = with_variants(kb, approved)
     issues = validate_kb(candidate, classifiers)
     if issues:
         raise DelphiError(
-            "The variants break a KB rule: " + "; ".join(str(i) for i in issues),
-            code=ProblemCode.KB_VALIDATION_FAILED,
+            _offending(issues, approved, given), code=ProblemCode.KB_VALIDATION_FAILED
         )
     probes = sorted({v.probe_key for v in approved})
     version_id = insert_version(
@@ -473,9 +570,13 @@ def approve_batch(
         created_by=user,
     )
     ids = [v.id for v in approved]
+    # The rows locked above, by id in one array parameter. Not by status: a variant approved
+    # since the select is APPROVED and unincluded too, but this version doesn't hold it.
+    locked = any_(bindparam("ids", ids, type_=ARRAY(PG_UUID(as_uuid=True))))
     session.execute(
-        question_variants.update().where(q.id.in_(ids)).values(included_in_kb_version=version_id)
+        question_variants.update().where(q.id == locked).values(included_in_kb_version=version_id)
     )
+    shown = ids[:BATCH_IDS_SHOWN]
     record(
         session,
         clock,
@@ -484,9 +585,9 @@ def approve_batch(
         action="question_variants.batched",
         entity_type="kb_version",
         entity_id=str(version_id),
-        payload={"variant_ids": [str(i) for i in ids]},
+        payload={"variant_count": len(ids), "variant_ids": [str(i) for i in shown]},
     )
-    return Batch(version_id, ids)
+    return Batch(version_id, len(ids), shown)
 
 
 def register_question_variant_jobs(
