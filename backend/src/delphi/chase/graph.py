@@ -4,9 +4,9 @@ carried it, from the operation's last trace.
 Each trace and re-trace stores its flows (``store_flows``); ``operation_graph`` reads them back
 with the reported payments, so a read never traces again and the graph matches the stored
 candidates. The reported payments are the hop-0 → hop-1 edges: the victim's account is hop 0.
-A reported cash-out has no payee on the graph (the money left) unless that payee is a
-candidate, and a reported payment is never also an onward edge, even when the tracer carried
-taint through it.
+A reported cash-out has no payee on the graph (the money left) unless the last trace still
+holds its taint there, and a reported payment is never also an onward edge, even when the
+tracer carried taint through it.
 """
 
 from __future__ import annotations
@@ -122,11 +122,12 @@ def operation_graph(
             select(k.account_id, k.taint_paise, k.p_mule).where(k.operation_id == operation_id)
         )
     }
-    # A reported cash-out's money left the accounts: no payee on the graph, unless the trace
-    # still holds its taint there as a candidate (#383), as the graph shows every candidate.
+    # A reported cash-out's money left the accounts: no payee on the graph, unless the last
+    # trace still holds its taint there (#383). A candidate a re-trace kept at zero for its
+    # lien does not count: the row is history, not where the money is now.
     payee = {
         r.id: None
-        if r.channel == CASH_OUT_CHANNEL and r.payee_account_id not in held
+        if r.channel == CASH_OUT_CHANNEL and held.get(r.payee_account_id, (0, None))[0] <= 0
         else r.payee_account_id
         for r in reported
     }

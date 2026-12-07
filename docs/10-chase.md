@@ -270,8 +270,8 @@ and the graph matches the stored candidates:
   its taint now (the candidate's, else 0) and its `p_mule`;
 - **edges** are the reported payments (`reported`), then the onward transfers, oldest first. Each
   has the taint it carried. Its payee is null when the money was cashed out (a reported
-  `CASH_OUT` payment too, unless the trace still holds its taint at the payee as a candidate:
-  the graph shows every candidate, #383) or is still in flight. A reported payment the tracer also carried
+  `CASH_OUT` payment too, unless the last trace still holds its taint at the payee (a candidate
+  with taint now above zero; a row a re-trace kept at zero for a lien does not count), #383) or is still in flight. A reported payment the tracer also carried
   taint through is drawn once, as reported. The onward transfers, newest first, are the demo's
   live feed.
 
