@@ -529,6 +529,31 @@ describe('the question bank review', () => {
     expect(draft).toBeEnabled();
   });
 
+  it('keeps Draft off while its job cannot be read, until it is gone', async () => {
+    serve([]);
+    let reply: 'unreadable' | 'gone' = 'unreadable';
+    server.use(
+      http.get('/api/v1/jobs/:id', ({ request }) =>
+        reply === 'unreadable'
+          ? problem(403, 'Forbidden', 'FORBIDDEN', 'Not allowed.', request.url)
+          : problem(404, 'Not Found', 'NOT_FOUND', 'No job with this id.', request.url),
+      ),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByRole('option', { name: 'Collect intent check' });
+    const draft = screen.getByRole('button', { name: 'Draft' });
+    await user.click(draft);
+    expect(await screen.findByText("Could not read the job's progress")).toBeVisible();
+    // The job may still be running: a second one now would leave its drafts unrefreshed.
+    expect(draft).toBeDisabled();
+    expect(screen.getByText(/Draft waits until this job's progress can be read/)).toBeVisible();
+    reply = 'gone';
+    await user.click(screen.getByRole('button', { name: 'Check again' }));
+    await waitFor(() => {
+      expect(draft).toBeEnabled();
+    });
+  });
+
   it('reuses the batch key only while the same variants wait', async () => {
     const first = variant({ status: 'APPROVED' });
     const second = variant({ id: '01930000-0000-7000-8000-0000000000b9', status: 'APPROVED' });

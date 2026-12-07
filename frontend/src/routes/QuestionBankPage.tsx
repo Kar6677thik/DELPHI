@@ -1,5 +1,6 @@
 import { useState } from 'react';
 
+import { isNotFound } from '../api/client';
 import { isFinished } from '../api/demo';
 import { useActiveKbVersionId, useKbContent } from '../api/kb';
 import {
@@ -80,12 +81,12 @@ function Draft() {
   const followed = useFollowDrafting(generate.data?.job_id);
   const ended = followed.data?.status;
   // One drafting job at a time: the page follows only its latest job, so a second Draft while
-  // the first runs would leave the first one's drafts unrefreshed (#308 review). A job that
-  // can't be read doesn't block for good ("Check again" is offered).
+  // the first may still run would leave the first one's drafts unrefreshed (#308 review). A job
+  // whose progress can't be read may still be running, so Draft waits for "Check again". Only a
+  // job the server no longer has (404, say after a demo reset) frees it: it can't draft any more.
+  const gone = followed.isError && isNotFound(followed.error);
   const drafting =
-    generate.isSuccess &&
-    !followed.isError &&
-    (followed.data === undefined || !isFinished(followed.data));
+    generate.isSuccess && !gone && (followed.data === undefined || !isFinished(followed.data));
   const questions = useQuestionProbes();
   const [chosen, setProbe] = useState<string | null>(null);
   // Only a probe the ACTIVE KB still asks: after a KB change the choice falls back to the first.
@@ -167,6 +168,11 @@ function Draft() {
         </p>
       )}
       <JobFollowAlert job={followed} />
+      {followed.isError && !gone && (
+        <p className="mt-2 text-[12px] text-muted">
+          Draft waits until this job&apos;s progress can be read, so its drafts are not missed.
+        </p>
+      )}
     </div>
   );
 }
