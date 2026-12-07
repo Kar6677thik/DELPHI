@@ -2794,6 +2794,50 @@
         }
       }
     },
+    "/api/v1/typology-drafts/{draft_id}/shadow-report": {
+      "get": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Read Shadow Report",
+        "description": "docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for\nan unknown draft, 409 for one that never entered shadow.",
+        "operationId": "read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ShadowReportView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/guardian/sessions": {
       "get": {
         "tags": [
@@ -8854,6 +8898,117 @@
           "CANCELLED_BY_CUSTOMER"
         ],
         "title": "SessionStatus"
+      },
+      "ShadowDisagreementView": {
+        "properties": {
+          "subject_type": {
+            "type": "string",
+            "title": "Subject Type"
+          },
+          "subject_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Subject Id"
+          },
+          "shadow_decision": {
+            "type": "string",
+            "title": "Shadow Decision"
+          },
+          "would_select_first": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Would Select First"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject_type",
+          "subject_id",
+          "shadow_decision",
+          "would_select_first",
+          "at"
+        ],
+        "title": "ShadowDisagreementView"
+      },
+      "ShadowReportView": {
+        "properties": {
+          "kb_version_id": {
+            "type": "integer",
+            "title": "Kb Version Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "evaluations": {
+            "type": "integer",
+            "title": "Evaluations"
+          },
+          "agreeing": {
+            "type": "integer",
+            "title": "Agreeing"
+          },
+          "agreement_rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Agreement Rate"
+          },
+          "new_hypotheses": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "New Hypotheses"
+          },
+          "attributed_to_new": {
+            "type": "integer",
+            "title": "Attributed To New"
+          },
+          "disagreements": {
+            "items": {
+              "$ref": "#/components/schemas/ShadowDisagreementView"
+            },
+            "type": "array",
+            "title": "Disagreements"
+          },
+          "shadow_only_sources": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Shadow Only Sources"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kb_version_id",
+          "status",
+          "evaluations",
+          "agreeing",
+          "agreement_rate",
+          "new_hypotheses",
+          "attributed_to_new",
+          "disagreements",
+          "shadow_only_sources"
+        ],
+        "title": "ShadowReportView"
       },
       "SharedEntity": {
         "properties": {

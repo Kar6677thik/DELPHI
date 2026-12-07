@@ -963,6 +963,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/shadow-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Shadow Report
+         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+         *     an unknown draft, 409 for one that never entered shadow.
+         */
+        get: operations["read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guardian/sessions": {
         parameters: {
             query?: never;
@@ -3078,6 +3099,46 @@ export interface components {
          * @enum {string}
          */
         SessionStatus: "CREATED" | "PASSIVE_PROBING" | "PLANNING" | "AWAITING_CUSTOMER" | "DECIDED" | "CANCELLED_BY_CUSTOMER";
+        /** ShadowDisagreementView */
+        ShadowDisagreementView: {
+            /** Subject Type */
+            subject_type: string;
+            /**
+             * Subject Id
+             * Format: uuid
+             */
+            subject_id: string;
+            /** Shadow Decision */
+            shadow_decision: string;
+            /** Would Select First */
+            would_select_first: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** ShadowReportView */
+        ShadowReportView: {
+            /** Kb Version Id */
+            kb_version_id: number;
+            /** Status */
+            status: string;
+            /** Evaluations */
+            evaluations: number;
+            /** Agreeing */
+            agreeing: number;
+            /** Agreement Rate */
+            agreement_rate: number | null;
+            /** New Hypotheses */
+            new_hypotheses: string[];
+            /** Attributed To New */
+            attributed_to_new: number;
+            /** Disagreements */
+            disagreements: components["schemas"]["ShadowDisagreementView"][];
+            /** Shadow Only Sources */
+            shadow_only_sources: string[];
+        };
         /** SharedEntity */
         SharedEntity: {
             /** Kind */
@@ -4945,6 +5006,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowReportView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

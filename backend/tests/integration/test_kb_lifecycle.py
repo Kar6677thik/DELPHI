@@ -5,19 +5,20 @@ minimum, the stale-parent rule), and a RETIRED version can be rolled back."""
 
 from __future__ import annotations
 
+import json
 import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
 from delphi.api.security import Permission, Principal, current_principal
-from delphi.kb.lifecycle import promote
+from delphi.kb.lifecycle import count_shadow_evaluations, promote, shadow_report
 from delphi.kb.store import KbStatus, active_version, get_version, insert_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
@@ -405,3 +406,82 @@ def test_a_promotion_racing_a_shadow_waits_and_keeps_the_drafts_rule(
     racer.join(10)
     [answer] = results
     assert answer.status_code == 409 and answer.json()["code"] == "FOUR_EYES_REQUIRED"
+
+
+def test_the_shadow_report_compares_the_shadow_with_active(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """docs/11 §5: agreement with ACTIVE, the disagreements, and what the new typology explains."""
+    editor = as_user()
+    assert editor.get(f"{DRAFTS}/{candidate}/shadow-report").status_code == 409  # not in shadow
+    _backtested(env, editor, candidate)
+    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    new = {"APP_COLLECT_REFUND": 0.7, "GENUINE": 0.3}
+    old = {"APP_COLLECT_REFUND": 0.1, "GENUINE": 0.9}
+    with env.owner.begin() as conn:
+        for posterior, decision, agrees in (
+            (new, "HOLD_FOR_REVIEW", False),
+            (old, "RELEASE", True),
+            (old, "RELEASE", True),
+            (new, "PROTECTIVE_HOLD", True),
+        ):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.shadow_evaluations (kb_version_id, subject_type,"
+                    " subject_id, posterior, decision, agrees, at)"
+                    " VALUES (:v, 'GUARDIAN_SESSION', gen_random_uuid(), CAST(:p AS jsonb), :d,"
+                    " :a, now())"
+                ),
+                {"v": version_id, "p": json.dumps(posterior), "d": decision, "a": agrees},
+            )
+    report = editor.get(f"{DRAFTS}/{candidate}/shadow-report")
+    assert report.status_code == 200, report.text
+    body = report.json()
+    assert (body["evaluations"], body["agreeing"], body["agreement_rate"]) == (4, 3, 0.75)
+    assert body["new_hypotheses"] == ["APP_COLLECT_REFUND"] and body["attributed_to_new"] == 2
+    [disagreement] = body["disagreements"]
+    assert disagreement["shadow_decision"] == "HOLD_FOR_REVIEW"
+    assert body["shadow_only_sources"] == []  # VALID enables no source
+
+
+def test_the_report_counts_each_subject_once_and_names_shadow_only_sources(
+    env: Env,  # noqa: F811
+) -> None:
+    """A subject evaluated twice counts once, by its latest evaluation, in the report and in the
+    promotion minimum; a source ACTIVE has disabled and the shadow enables is listed."""
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        source = active.kb.sources["COLLECT_INTENT_CHECK"]
+        assert not source.enabled
+        kb = active.kb.model_copy(
+            update={
+                "sources": {
+                    **active.kb.sources,
+                    "COLLECT_INTENT_CHECK": source.model_copy(update={"enabled": True}),
+                }
+            }
+        )
+        version_id = insert_version(
+            s, env.clock, kb, status=KbStatus.SHADOW, change_summary="x", parent_id=active.id
+        )
+    subject = uuid4()
+    with env.owner.begin() as conn:
+        for agrees, at in ((False, "2026-01-01T00:00:00Z"), (True, "2026-01-02T00:00:00Z")):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.shadow_evaluations (kb_version_id, subject_type,"
+                    " subject_id, posterior, decision, agrees, at)"
+                    " VALUES (:v, 'GUARDIAN_SESSION', :s, '{\"GENUINE\": 1.0}', 'RELEASE', :a,"
+                    " CAST(:at AS timestamptz))"
+                ),
+                {"v": version_id, "s": subject, "a": agrees, "at": at},
+            )
+    _evaluations(env, version_id, 1)
+    with env.sessions() as s:
+        report = shadow_report(s, version_id)
+        assert count_shadow_evaluations(s, version_id) == 2
+    assert (report["evaluations"], report["agreeing"], report["disagreements"]) == (2, 2, [])
+    assert report["shadow_only_sources"] == ["COLLECT_INTENT_CHECK"]
