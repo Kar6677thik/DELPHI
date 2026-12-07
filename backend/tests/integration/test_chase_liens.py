@@ -203,10 +203,13 @@ def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(
     candidate."""
     client, _ = writer
     victim = _account(env, "DLPH", 100_000, customer=True)
+    held_op = ""
     for amount_inr, held in ((30_000, True), (100, False)):  # ₹100: under the trace floor
         cash = _account(env, "DLPH", 0)
         source = _pay(env, victim, cash, amount_inr, minutes=20, channel="CASH_OUT")
         op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+        if held:
+            held_op = op["id"]
         [edge] = op["graph"]["edges"]
         assert edge["payment_id"] == str(source) and edge["reported"]
         nodes = {n["account_id"] for n in op["graph"]["nodes"]}
@@ -215,6 +218,16 @@ def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(
         assert (str(cash) in candidates) is held
         assert edge["to_account_id"] == (str(cash) if held else None)
         assert (str(cash) in nodes) is held
+    # A re-trace that no longer reaches the payee keeps its candidate row at zero (for a lien
+    # that names it): that row is no destination for the cash-out (#377 review).
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.chase_candidates SET taint_paise = 0 WHERE operation_id = :o"),
+            {"o": held_op},
+        )
+    view = client.get(f"/api/v1/chase/operations/{held_op}", headers=BROWSER).json()
+    [edge] = view["graph"]["edges"]
+    assert edge["to_account_id"] is None
 
 
 def test_the_amount_is_recomputed_at_approval(
