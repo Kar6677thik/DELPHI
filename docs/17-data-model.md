@@ -121,6 +121,8 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
                   started_at, decided_at null, case_id null, baseline_decisions jsonb,
                   dd_pack_complete bool, version)
    -- migration 0010 (#94); case_id's foreign key to cases is added by the cases migration (#97)
+   -- 0027 (#353): partial index (decided_at, id) where status = 'DECIDED', for the learning
+   -- run's keyset read (cases use cases_opened_at_idx)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
            net_value_paise, cost_paise, variant_id null, language null, raw_response jsonb,
