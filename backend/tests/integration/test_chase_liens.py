@@ -194,21 +194,27 @@ def test_a_reported_payment_is_drawn_once_and_not_as_an_onward_transfer(
     assert {n["account_id"] for n in op["graph"]["nodes"]} >= {str(internal), str(external)}
 
 
-def test_a_reported_cash_out_has_no_payee_on_the_graph(
+def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811
 ) -> None:
-    """#377 review, docs/10 §7: a cashed-out payment's payee is null, as for an onward one, so
-    the cash account is not drawn as a node."""
+    """#377 review, #383, docs/10 §7: a cashed-out payment's payee is null, as for an onward
+    one, unless the trace still holds its taint there as a candidate: the graph shows every
+    candidate."""
     client, _ = writer
     victim = _account(env, "DLPH", 100_000, customer=True)
-    cash = _account(env, "DLPH", 0)
-    source = _pay(env, victim, cash, 30_000, minutes=20, channel="CASH_OUT")
-    op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
-    [edge] = op["graph"]["edges"]
-    assert edge["payment_id"] == str(source) and edge["reported"]
-    assert edge["to_account_id"] is None
-    assert str(cash) not in {n["account_id"] for n in op["graph"]["nodes"]}
+    for amount_inr, held in ((30_000, True), (100, False)):  # ₹100: under the trace floor
+        cash = _account(env, "DLPH", 0)
+        source = _pay(env, victim, cash, amount_inr, minutes=20, channel="CASH_OUT")
+        op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+        [edge] = op["graph"]["edges"]
+        assert edge["payment_id"] == str(source) and edge["reported"]
+        nodes = {n["account_id"] for n in op["graph"]["nodes"]}
+        candidates = {c["account_id"] for c in op["candidates"]}
+        assert candidates <= nodes
+        assert (str(cash) in candidates) is held
+        assert edge["to_account_id"] == (str(cash) if held else None)
+        assert (str(cash) in nodes) is held
 
 
 def test_the_amount_is_recomputed_at_approval(

@@ -4,8 +4,9 @@ carried it, from the operation's last trace.
 Each trace and re-trace stores its flows (``store_flows``); ``operation_graph`` reads them back
 with the reported payments, so a read never traces again and the graph matches the stored
 candidates. The reported payments are the hop-0 → hop-1 edges: the victim's account is hop 0.
-A reported cash-out has no payee on the graph (the money left), and a reported payment is never
-also an onward edge, even when the tracer carried taint through it.
+A reported cash-out has no payee on the graph (the money left) unless that payee is a
+candidate, and a reported payment is never also an onward edge, even when the tracer carried
+taint through it.
 """
 
 from __future__ import annotations
@@ -114,8 +115,21 @@ def operation_graph(
         if account is not None and hop is not None:
             hops[account] = min(hops.get(account, hop), hop)
 
-    # A reported cash-out's money left the bank's accounts: no payee on the graph.
-    payee = {r.id: None if r.channel == CASH_OUT_CHANNEL else r.payee_account_id for r in reported}
+    k = chase_candidates.c
+    held: dict[UUID, tuple[int, float | None]] = {
+        c.account_id: (int(c.taint_paise), c.p_mule)
+        for c in session.execute(
+            select(k.account_id, k.taint_paise, k.p_mule).where(k.operation_id == operation_id)
+        )
+    }
+    # A reported cash-out's money left the accounts: no payee on the graph, unless the trace
+    # still holds its taint there as a candidate (#383), as the graph shows every candidate.
+    payee = {
+        r.id: None
+        if r.channel == CASH_OUT_CHANNEL and r.payee_account_id not in held
+        else r.payee_account_id
+        for r in reported
+    }
     # A reported payment the tracer also carried taint through (two reported payments in a
     # chain) is drawn once, as reported, and is not an onward transfer in the feed.
     reported_ids = {r.id for r in reported}
@@ -126,13 +140,6 @@ def operation_graph(
     for r in flows:
         reach(r.from_account_id, r.from_hop)
         reach(r.to_account_id, r.to_hop)
-    k = chase_candidates.c
-    held: dict[UUID, tuple[int, float | None]] = {
-        c.account_id: (int(c.taint_paise), c.p_mule)
-        for c in session.execute(
-            select(k.account_id, k.taint_paise, k.p_mule).where(k.operation_id == operation_id)
-        )
-    }
     banks = account_banks(session, list(hops))
     nodes = [
         _node(account, hop, banks[account], held.get(account)) for account, hop in hops.items()
