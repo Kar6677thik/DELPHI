@@ -47,7 +47,8 @@ triggers and the console come with M5 (#103, #109).
   commits after the mule trigger has opened the account's review is not added to that review.
   The complaint trigger opens a new review for it only if it was reported after that review
   opened (`reported_at` later than `opened_at`), once that review is disposed and while the
-  complaint is within the lookback. A complaint reported earlier counts as covered by that review.
+  complaint is within the lookback. A complaint reported earlier is not attached to that review,
+  and opens no review of its own.
 - **One bad account cannot block the sweep (#290).** Each candidate opens in a savepoint. If its
   open fails (an error in the evidence fetch or the case insert, say), only that account rolls
   back: the failure is recorded in `review_sweep_failures` (attempts, last error, next attempt)
