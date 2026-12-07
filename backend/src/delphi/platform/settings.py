@@ -196,6 +196,9 @@ class Settings(BaseSettings):
     learning_max_ess: float = Field(default=500.0, ge=2, le=500)
     learning_holdout_share: float = Field(default=0.2, ge=0, lt=1)
     learning_max_subjects: int = Field(default=50_000, ge=1, le=1_000_000)
+    # docs/12 §2: a learning candidate whose held-out log loss is worse than its parent's by
+    # more than this (nats) needs an override reason to be promoted
+    learning_promotion_max_loss_increase: float = Field(default=0.02, ge=0, le=10)
     # Investigator trace analytics on the Learning page (docs/09 §5, docs/12 §6, #122).
     trace_stall_minutes: float = Field(default=10.0, gt=0, le=24 * 60)
     trace_heatmap_positions: int = Field(default=8, ge=2, le=50)

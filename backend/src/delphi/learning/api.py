@@ -16,6 +16,7 @@ from delphi.learning.ope import (
     myopic_greedy,
     uniform,
 )
+from delphi.learning.promotion import promote_learning_candidate
 from delphi.learning.run import StoredLearningRun, get_learning_run, request_learning_run
 from delphi.platform.settings import Settings
 
@@ -34,6 +35,7 @@ __all__ = [
     "logged_probe",
     "myopic_greedy",
     "ope_config",
+    "promote_learning_candidate",
     "request_learning_run",
     "uniform",
 ]
