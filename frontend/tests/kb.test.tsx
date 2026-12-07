@@ -1,10 +1,10 @@
-import { screen, within } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { afterAnswer, parseKb, separation } from '../src/api/kb';
 import { keyText } from '../src/lib/format';
-import { setMockSession } from './mocks/handlers';
+import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
 
@@ -198,5 +198,150 @@ describe('/kb', () => {
     expect(
       within(changes).getByText('hypotheses.GENUINE.likelihoods.CALL_STATUS.ess'),
     ).toBeVisible();
+  });
+});
+
+describe('rolling a version back (#119)', () => {
+  const ONCE_ACTIVE = '2026-11-10T00:00:00Z';
+
+  /** v2 ACTIVE; v1 RETIRED (once ACTIVE unless `never`); `rollback` answers the POST. */
+  function serveRetired(
+    rollback: (request: Request) => Promise<Response> | Response,
+    never = false,
+  ) {
+    const row = (id: number) => ({
+      ...version(id, id === 1 ? 'RETIRED' : 'ACTIVE', id === 1 ? null : 1),
+      activated_at: id === 1 && never ? null : ONCE_ACTIVE,
+    });
+    server.use(
+      http.get('/api/v1/kb/versions', () =>
+        HttpResponse.json({ items: [row(2), row(1)], next_cursor: null }),
+      ),
+      http.get('/api/v1/kb/versions/:id', ({ params }) =>
+        HttpResponse.json({
+          ...row(Number(params.id)),
+          approved_by: null,
+          retired_at: null,
+          rollback_reason: null,
+          content: CONTENT,
+        }),
+      ),
+      http.get('/api/v1/kb/versions/:id/diff', () =>
+        HttpResponse.json({ version_id: 2, against_id: 1, changes: [] }),
+      ),
+      http.post('/api/v1/kb/versions/:id/rollback', ({ request }) => rollback(request)),
+    );
+  }
+
+  const rolledBack = () =>
+    HttpResponse.json({
+      ...version(1, 'ACTIVE', null),
+      activated_at: ONCE_ACTIVE,
+      approved_by: null,
+      retired_at: null,
+      rollback_reason: 'misattributions',
+      content: CONTENT,
+    });
+
+  async function askToRollBack() {
+    const { user } = renderApp('/kb?v=1');
+    const card = await screen.findByRole('region', { name: 'Roll back' });
+    const button = within(card).getByRole('button', { name: 'Roll back to v1' });
+    expect(button).toBeDisabled();
+    await user.type(within(card).getByLabelText('Reason'), 'misattributions');
+    await user.click(button);
+    return { user, card };
+  }
+
+  it('rolls a retired version back only after a confirmation naming the one retired', async () => {
+    setMockSession('fde');
+    let body: unknown = null;
+    serveRetired(async (request) => {
+      body = await request.json();
+      return rolledBack();
+    });
+    const { user, card } = await askToRollBack();
+    const confirm = within(card).getByRole('group', { name: 'Confirm' });
+    expect(confirm).toHaveTextContent('v2 is retired, and v1 decides every later session.');
+    expect(body).toBeNull(); // nothing is sent before the confirmation
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, roll back' }));
+    await waitFor(() => {
+      expect(body).toEqual({ reason: 'misattributions' });
+    });
+  });
+
+  it('cancels a rollback without sending it', async () => {
+    setMockSession('fde');
+    let posted = false;
+    serveRetired(() => {
+      posted = true;
+      return rolledBack();
+    });
+    const { user, card } = await askToRollBack();
+    await user.click(within(card).getByRole('button', { name: 'Cancel' }));
+    expect(within(card).getByRole('button', { name: 'Roll back to v1' })).toBeEnabled();
+    expect(posted).toBe(false);
+  });
+
+  it('shows why a rollback was refused', async () => {
+    setMockSession('fde');
+    serveRetired((request) =>
+      problem(
+        409,
+        'Conflict',
+        'INVALID_STATE_TRANSITION',
+        'KB version 1 was never ACTIVE.',
+        request.url,
+      ),
+    );
+    const { user, card } = await askToRollBack();
+    await user.click(within(card).getByRole('button', { name: 'Yes, roll back' }));
+    const alert = await within(card).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not roll back');
+    expect(alert).toHaveTextContent('never ACTIVE');
+  });
+
+  it('keeps the confirmation disabled while the rollback is pending', async () => {
+    setMockSession('fde');
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    serveRetired(async () => {
+      await held;
+      return rolledBack();
+    });
+    const { user, card } = await askToRollBack();
+    const yes = within(card).getByRole('button', { name: 'Yes, roll back' });
+    await user.click(yes);
+    await waitFor(() => {
+      expect(yes).toBeDisabled();
+    });
+    expect(within(card).getByRole('button', { name: 'Cancel' })).toBeDisabled();
+    release();
+  });
+
+  it('offers no rollback to a viewer', async () => {
+    setMockSession('viewer');
+    serveRetired(rolledBack);
+    renderApp('/kb?v=1');
+    await screen.findByRole('heading', { name: 'What DELPHI can believe' });
+    expect(screen.queryByRole('region', { name: 'Roll back' })).not.toBeInTheDocument();
+  });
+
+  it('offers no rollback of the version in use', async () => {
+    setMockSession('fde');
+    serveRetired(rolledBack);
+    renderApp('/kb?v=2');
+    await screen.findByRole('heading', { name: 'What DELPHI can believe' });
+    expect(screen.queryByRole('region', { name: 'Roll back' })).not.toBeInTheDocument();
+  });
+
+  it('offers no rollback of a retired version that was never ACTIVE', async () => {
+    setMockSession('fde');
+    serveRetired(rolledBack, true);
+    renderApp('/kb?v=1');
+    await screen.findByRole('heading', { name: 'What DELPHI can believe' });
+    expect(screen.queryByRole('region', { name: 'Roll back' })).not.toBeInTheDocument();
   });
 });
