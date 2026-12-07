@@ -33,11 +33,13 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    bindparam,
     func,
     select,
+    text,
     update,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
@@ -71,14 +73,16 @@ def lifecycle_lock(session: Session) -> None:
 
 
 def count_shadow_evaluations(session: Session, version_id: int) -> int:
+    """How many subjects (sessions and cases) the version was evaluated on: a subject evaluated
+    more than once counts once."""
     s = shadow_evaluations.c
-    return int(
-        session.execute(
-            select(func.count())
-            .select_from(shadow_evaluations)
-            .where(s.kb_version_id == version_id)
-        ).scalar_one()
+    subjects = (
+        select(s.subject_type, s.subject_id)
+        .where(s.kb_version_id == version_id)
+        .distinct()
+        .subquery()
     )
+    return int(session.execute(select(func.count()).select_from(subjects)).scalar_one())
 
 
 def shadow_minimum(active: StoredVersion, *, demo: bool) -> int:
@@ -273,3 +277,88 @@ def shadow_version(session: Session) -> int | None:
     return session.execute(
         select(k.id).where(k.status == KbStatus.SHADOW.value)
     ).scalar_one_or_none()
+
+
+# Both read each subject's latest evaluation of the version, so a subject evaluated more than once
+# counts once. A subject is attributed to the hypothesis its posterior makes the most probable; a
+# tie goes to the first key in alphabetical order, so the count is deterministic.
+_SHADOW_COUNTS = text(
+    """
+WITH latest AS (
+  SELECT DISTINCT ON (subject_type, subject_id)
+         id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
+  FROM delphi.shadow_evaluations
+  WHERE kb_version_id = :version_id
+  ORDER BY subject_type, subject_id, at DESC, id DESC
+)
+SELECT count(*) AS evaluations,
+       count(*) FILTER (WHERE agrees) AS agreeing,
+       count(*) FILTER (WHERE (
+         SELECT e.key FROM jsonb_each_text(posterior) AS e
+         ORDER BY e.value::float8 DESC, e.key LIMIT 1
+       ) = ANY(:new)) AS attributed
+FROM latest
+"""
+).bindparams(bindparam("new", type_=ARRAY(Text)))
+_SHADOW_DISAGREEMENTS = text(
+    """
+WITH latest AS (
+  SELECT DISTINCT ON (subject_type, subject_id)
+         id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
+  FROM delphi.shadow_evaluations
+  WHERE kb_version_id = :version_id
+  ORDER BY subject_type, subject_id, at DESC, id DESC
+)
+SELECT subject_type, subject_id, decision, would_select_first, at
+FROM latest
+WHERE NOT agrees
+ORDER BY at DESC, id DESC
+LIMIT :limit
+"""
+)
+
+
+def shadow_report(session: Session, version_id: int, *, disagreements: int = 50) -> dict[str, Any]:
+    """docs/11 §5's shadow report for one SHADOW (or since promoted) version, aggregated in
+    SQL over each subject's latest evaluation: the decision agreement rate with ACTIVE, the latest
+    disagreements, and how many subjects the new typology explains (its hypothesis the most
+    probable). Sources enabled only in the shadow were never asked while it was in shadow, so
+    their effect is not in these figures."""
+    version = get_version(session, version_id)
+    if version is None:
+        raise NotFoundError(f"No KB version {version_id}.")
+    parent = get_version(session, version.parent_id) if version.parent_id is not None else None
+    before = set(parent.kb.hypotheses) if parent is not None else set()
+    new = sorted(set(version.kb.hypotheses) - before)
+    shadow_only = sorted(
+        key
+        for key, src in version.kb.sources.items()
+        if src.enabled
+        and parent is not None
+        and key in parent.kb.sources
+        and not parent.kb.sources[key].enabled
+    )
+    counts = session.execute(_SHADOW_COUNTS, {"version_id": version_id, "new": new}).one()
+    rows = session.execute(
+        _SHADOW_DISAGREEMENTS, {"version_id": version_id, "limit": disagreements}
+    ).all()
+    return {
+        "kb_version_id": version_id,
+        "status": version.status.value,
+        "evaluations": counts.evaluations,
+        "agreeing": counts.agreeing,
+        "agreement_rate": counts.agreeing / counts.evaluations if counts.evaluations else None,
+        "new_hypotheses": new,
+        "attributed_to_new": counts.attributed,
+        "disagreements": [
+            {
+                "subject_type": r.subject_type,
+                "subject_id": str(r.subject_id),
+                "shadow_decision": r.decision,
+                "would_select_first": r.would_select_first,
+                "at": r.at.isoformat(),
+            }
+            for r in rows
+        ],
+        "shadow_only_sources": shadow_only,
+    }

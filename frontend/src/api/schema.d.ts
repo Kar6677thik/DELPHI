@@ -1067,6 +1067,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/shadow-report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Shadow Report
+         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+         *     an unknown draft, 409 for one that never entered shadow.
+         */
+        get: operations["read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/guardian/sessions": {
         parameters: {
             query?: never;
@@ -1329,6 +1350,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/trace-analytics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Trace Analytics */
+        get: operations["read_trace_analytics_api_v1_learning_trace_analytics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -1350,6 +1388,15 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AgreementView */
+        AgreementView: {
+            /** Requests */
+            requests: number;
+            /** Top Ranked */
+            top_ranked: number;
+            /** Rate */
+            rate: number | null;
+        };
         /**
          * AlertAction
          * @enum {string}
@@ -1973,6 +2020,15 @@ export interface components {
             /** Override Rationale */
             override_rationale?: string | null;
         };
+        /** DispositionTimeView */
+        DispositionTimeView: {
+            /** Case Type */
+            case_type: string;
+            /** Disposed */
+            disposed: number;
+            /** Median Minutes */
+            median_minutes: number;
+        };
         /** DraftIssue */
         DraftIssue: {
             /** Path */
@@ -2437,6 +2493,15 @@ export interface components {
              * Format: date-time
              */
             started_at: string;
+        };
+        /** HeatmapCellView */
+        HeatmapCellView: {
+            /** Source Key */
+            source_key: string;
+            /** Position */
+            position: number;
+            /** Requests */
+            requests: number;
         };
         /**
          * Ineligible
@@ -3195,6 +3260,46 @@ export interface components {
          * @enum {string}
          */
         SessionStatus: "CREATED" | "PASSIVE_PROBING" | "PLANNING" | "AWAITING_CUSTOMER" | "DECIDED" | "CANCELLED_BY_CUSTOMER";
+        /** ShadowDisagreementView */
+        ShadowDisagreementView: {
+            /** Subject Type */
+            subject_type: string;
+            /**
+             * Subject Id
+             * Format: uuid
+             */
+            subject_id: string;
+            /** Shadow Decision */
+            shadow_decision: string;
+            /** Would Select First */
+            would_select_first: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+        };
+        /** ShadowReportView */
+        ShadowReportView: {
+            /** Kb Version Id */
+            kb_version_id: number;
+            /** Status */
+            status: string;
+            /** Evaluations */
+            evaluations: number;
+            /** Agreeing */
+            agreeing: number;
+            /** Agreement Rate */
+            agreement_rate: number | null;
+            /** New Hypotheses */
+            new_hypotheses: string[];
+            /** Attributed To New */
+            attributed_to_new: number;
+            /** Disagreements */
+            disagreements: components["schemas"]["ShadowDisagreementView"][];
+            /** Shadow Only Sources */
+            shadow_only_sources: string[];
+        };
         /** SharedEntity */
         SharedEntity: {
             /** Kind */
@@ -3203,6 +3308,29 @@ export interface components {
             value: string;
             /** Case Count */
             case_count: number;
+        };
+        /** StalledCaseView */
+        StalledCaseView: {
+            /**
+             * Case Id
+             * Format: uuid
+             */
+            case_id: string;
+            /** Longest Gap Minutes */
+            longest_gap_minutes: number;
+        };
+        /** StallsView */
+        StallsView: {
+            /** Stall Minutes */
+            stall_minutes: number;
+            /** Cases */
+            cases: number;
+            /** Stalled */
+            stalled: number;
+            /** Share */
+            share: number | null;
+            /** Longest */
+            longest: components["schemas"]["StalledCaseView"][];
         };
         /** StartChase */
         StartChase: {
@@ -3286,6 +3414,30 @@ export interface components {
             /** Acknowledged At */
             acknowledged_at: string | null;
         };
+        /** TraceAnalyticsView */
+        TraceAnalyticsView: {
+            /** Window Days */
+            window_days: number;
+            /**
+             * Since
+             * Format: date-time
+             */
+            since: string;
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            agreement: components["schemas"]["AgreementView"];
+            /** Heatmap Positions */
+            heatmap_positions: number;
+            /** Order Heatmap */
+            order_heatmap: components["schemas"]["HeatmapCellView"][];
+            stalls: components["schemas"]["StallsView"];
+            /** Time To Disposition */
+            time_to_disposition: components["schemas"]["DispositionTimeView"][];
+            uncertainty: components["schemas"]["UncertaintyView"];
+        };
         /** TraceBatch */
         TraceBatch: {
             /** Events */
@@ -3320,6 +3472,17 @@ export interface components {
          * @enum {string}
          */
         TraceType: "CASE_OPENED" | "CASE_VIEWED" | "EVIDENCE_REQUESTED" | "EVIDENCE_VIEWED" | "NARRATIVE_EXPANDED" | "WCMM_VIEWED" | "DISPOSITION" | "DD_PACK_VIEWED";
+        /** UncertaintyView */
+        UncertaintyView: {
+            /** Records */
+            records: number;
+            /** Entropy Reduced Bits */
+            entropy_reduced_bits: number;
+            /** Evidence Minutes */
+            evidence_minutes: number;
+            /** Bits Per Minute */
+            bits_per_minute: number | null;
+        };
         /**
          * UpdateUser
          * @description Only the fields present change.
@@ -5233,6 +5396,37 @@ export interface operations {
             };
         };
     };
+    read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ShadowReportView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_sessions_api_v1_guardian_sessions_get: {
         parameters: {
             query?: {
@@ -5678,6 +5872,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["LearningRunView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_trace_analytics_api_v1_learning_trace_analytics_get: {
+        parameters: {
+            query?: {
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TraceAnalyticsView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

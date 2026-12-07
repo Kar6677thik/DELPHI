@@ -1,6 +1,8 @@
-import { screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
+import { MemoryRouter } from 'react-router';
 import { describe, expect, it } from 'vitest';
 
+import { PlaceholderPage } from '../src/routes/PlaceholderPage';
 import { setMockSession } from './mocks/handlers';
 import { renderApp } from './renderApp';
 
@@ -62,14 +64,19 @@ describe('app shell', () => {
     expect(await screen.findByRole('heading', { name: 'No access' })).toBeInTheDocument();
   });
 
-  it('routes detail screens and unknown paths', async () => {
+  it('routes the screens, and a screen still being built says so', async () => {
     setMockSession('viewer');
-    // The learning loop is the screen furthest from being built, so it stays a placeholder
-    // the longest (the Scout pages are real since #309).
     renderApp('/learning');
     expect(await screen.findByRole('heading', { name: 'Learning' })).toBeInTheDocument();
-    // A screen still being built says what brings it.
-    expect(screen.getByText(/arrives with the learning loop/)).toBeInTheDocument();
+    cleanup();
+    // Rendered on its own: no route is left that is still a placeholder for certain.
+    render(
+      <MemoryRouter>
+        <PlaceholderPage title="Somewhere new" />
+      </MemoryRouter>,
+    );
+    expect(screen.getByRole('heading', { name: 'Somewhere new' })).toBeInTheDocument();
+    expect(screen.getByText('This screen is still being built.')).toBeInTheDocument();
   });
 
   it('signs out from the user menu', async () => {
