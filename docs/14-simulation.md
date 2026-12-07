@@ -554,7 +554,27 @@ LOCKED`). Each becomes an EXECUTED `SIM_LIVE` payment (its id is the row's, so a
 with both ledger entries at the due time, and the row is marked done. A payer's PLACED liens are
 honoured (§9): it moves `min(amount, balance − liened)`, nothing at 0, and tries once. The
 payers' lien-account locks (doc 10 §5) are taken first. `SIM_TICK` is registered whenever the
-simulator is enabled; step 2 (background payments) is not here yet.
+simulator is enabled.
+
+**Implementation of step 2 (#101).** `delphi.sim.background.make_background_payment`, as
+`delphi_sim`, makes one background session: one payment, not a whole scenario instance, so the
+monitor shows a steady stream of sessions. `SIM_TICK` does not call it yet; the tick's step 2
+comes next.
+- **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
+  `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
+  `rate_per_10k` (§4).
+- **Payer.** An active home-bank customer who is not a persona (§6).
+- **Genuine routine.** One of the customer's saved payees, uniformly, on their newest device, with
+  the routine's amount and channel for the payee's type (§3).
+- **Fraud.** A layer-1 mule, saved as the customer's payee minutes before (`payee_lead_minutes`):
+  - ATO pays from a new phone first seen at that saving and drains `drain_share` of the balance;
+  - digital arrest sends `balance_share` of the balance;
+  - investment sends a first deposit, capped at `max_balance_share`;
+  - digital-arrest and investment victims are coached at `coached_victims.share` (§5.2).
+- **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
+  telemetry comes from the scenario's targets (§5.1), and its scenario instance and
+  `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
+  comes from the caller's stream, so a redone tick makes the same payments.
 
 The CFCFRMS tickets (§9) are settled by `CHASE_RETRACE`, not here: it acknowledges the tickets
 whose simulated latency has elapsed and expires overdue ones (doc 10 §5, #113).
