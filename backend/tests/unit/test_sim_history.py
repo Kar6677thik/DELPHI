@@ -12,6 +12,7 @@ import pytest
 import yaml
 
 from delphi.kb.model import ClassifierThresholds, KnowledgeBase
+from delphi.sim import history
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.export import canonical_export, canonical_tables, dataset_sha256
 from delphi.sim.generator_config import GeneratorConfig, LegacyPolicyConfig, load_generator_config
@@ -67,6 +68,39 @@ def test_four_workers_generate_the_same_dataset_as_one(
     four = generate_dataset(config, "test", kb=kb, personas=personas, workers=4)
     assert canonical_export(four) == canonical_export(one)
     assert four == one
+
+
+def test_another_seed_gives_the_same_dataset_on_four_workers(
+    config: GeneratorConfig, kb: KnowledgeBase
+) -> None:
+    """#302: the same check on a second seed, so it does not rest on one draw of the ids."""
+    profiles = dict(config.profiles)
+    profiles["test"] = profiles["test"].model_copy(update={"seed": 20261207})
+    other = config.model_copy(update={"profiles": profiles})
+    one = generate_dataset(other, "test", kb=kb)
+    four = generate_dataset(other, "test", kb=kb, workers=4)
+    assert four == one
+
+
+def test_planning_in_the_parent_leaves_the_planner_as_it_was(
+    config: GeneratorConfig,
+    kb: KnowledgeBase,
+    test_dataset: Dataset,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """``map_chunks`` plans in the parent when there is one chunk: the parent's id streams must
+    still give the real ids afterwards (#302)."""
+    monkeypatch.setattr(history, "map_chunks", lambda fn, shared, items, workers: fn(shared, items))
+    assert generate_dataset(config, "test", kb=kb, workers=4) == test_dataset
+
+
+def test_a_drawn_id_never_reads_as_a_stand_in() -> None:
+    """A version-4 id can have a stand-in's top 16 bits; its version field tells them apart."""
+    drawn = UUID(int=(0xD31F << 112) | (1 << 64) | 3, version=4)
+    assert drawn.int >> 112 == 0xD31F
+    real = [[UUID(int=10)], [UUID(int=20), UUID(int=21), UUID(int=22), UUID(int=23)]]
+    assert history._real_id(drawn, real) == drawn
+    assert history._real_id(history._StandIns(1).take(4)[3], real) == UUID(int=23)
 
 
 def test_payments_stay_inside_the_history(test_dataset: Dataset) -> None:

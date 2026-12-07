@@ -962,9 +962,26 @@ def generate_history(
 # streams, but the ids come from shared streams, one per kind, in customer order. A worker
 # therefore plans its customers with stand-in ids, and the parent swaps in the real ids, taking
 # each kind's next ones in customer order: the same ids, in the same places, as one process.
-_STANDIN = 0xD31F  # a stand-in id's top 16 bits; a drawn id is version 4, so never one of these
+# A stand-in is 0xD31F in its top 16 bits, the kind's code in bits 64–79 and its place in the
+# low 64. Its version field (bits 76–79) is therefore 0. A drawn id is version 4, so it never
+# reads as a stand-in, whatever its random top bits are.
+_STANDIN = 0xD31F
 _ID_STREAMS = ("payment_ids", "instance_ids", "login_ids", "new_device_ids", "new_payee_ids")
 _LOW_64 = (1 << 64) - 1
+_VERSION_SHIFT = 76
+
+
+def _is_standin(value: int) -> bool:
+    return value >> 112 == _STANDIN and (value >> _VERSION_SHIFT) & 0xF == 0
+
+
+def _real_id(standin: UUID, real: Sequence[Sequence[UUID]]) -> UUID:
+    """The real id ``standin`` stands for, given each kind's real ids for its part; any other
+    id (the population's, a payroll account's) as it is."""
+    value = standin.int
+    if not _is_standin(value):
+        return standin
+    return real[(value >> 64) & 0xFFFF][value & _LOW_64]
 
 
 class _StandIns(IdStream):
@@ -999,22 +1016,31 @@ class _CustomerPart:
 
 
 def _plan_part(planner: _Planner, indices: Sequence[int]) -> list[_CustomerPart]:
-    """Plan the customers ``indices``, in order, in a worker."""
+    """Plan the customers ``indices``, in order, with stand-in ids. It runs in a worker, but it
+    leaves the planner's id streams and lists as it found them, so a call in the parent is safe
+    too: the parent then takes the real ids from its own streams."""
     standins = [_StandIns(code) for code in range(len(_ID_STREAMS))]
-    for name, stream in zip(_ID_STREAMS, standins, strict=True):
-        setattr(planner, name, stream)
-    planner.new_devices, planner.new_payees = [], []
-    intents: list[_Intent] = []
-    instances: list[ScenarioInstance] = []
-    for index in indices:
-        planner.customer(index, intents, instances)
+    kept = [getattr(planner, name) for name in _ID_STREAMS], planner.new_devices, planner.new_payees
+    try:
+        for name, stream in zip(_ID_STREAMS, standins, strict=True):
+            setattr(planner, name, stream)
+        planner.new_devices, planner.new_payees = [], []
+        intents: list[_Intent] = []
+        instances: list[ScenarioInstance] = []
+        for index in indices:
+            planner.customer(index, intents, instances)
+        new_devices, new_payees = planner.new_devices, planner.new_payees
+    finally:
+        for name, stream in zip(_ID_STREAMS, kept[0], strict=True):
+            setattr(planner, name, stream)
+        planner.new_devices, planner.new_payees = kept[1], kept[2]
     ids = {planner.pop.customers[i].id for i in indices}
     return [
         _CustomerPart(
             intents,
             instances,
-            planner.new_devices,
-            planner.new_payees,
+            new_devices,
+            new_payees,
             {i: planner.habits[i] for i in indices},
             {c: p for c, p in planner.phones.items() if c in ids},
             {c: t for c, t in planner.trips.items() if c in ids},
@@ -1031,7 +1057,7 @@ def _plan_customers(
     intents: list[_Intent] = []
     instances: list[ScenarioInstance] = []
     customers = range(len(planner.pop.customers))
-    if workers <= 1:
+    if workers <= 1 or len(customers) < 2:  # noqa: PLR2004 (one customer is one part)
         for index in customers:
             planner.customer(index, intents, instances)
         return intents, instances
@@ -1042,10 +1068,7 @@ def _plan_customers(
         ]
 
         def fix(standin: UUID, real: list[list[UUID]] = real) -> UUID:
-            value = standin.int
-            if value >> 112 != _STANDIN:
-                return standin  # a population id: no stand-in
-            return real[(value >> 64) & 0xFFFF][value & _LOW_64]
+            return _real_id(standin, real)
 
         intents.extend(_fixed_intent(i, fix) for i in part.intents)
         instances.extend(replace(i, id=fix(i.id)) for i in part.instances)
