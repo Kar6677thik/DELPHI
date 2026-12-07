@@ -269,9 +269,11 @@ draft.
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
 `delphi.scout.drafts` the draft's (`shadow_draft`, `promote_draft`, `reject_draft`), each in one
 transaction with its audit entries. Entering shadow needs a backtest of the draft's current
-revision and no other version in shadow. Promotion checks, in order: the draft is IN_SHADOW, the
-approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`),
-and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
+revision and no other version in shadow, and it names the draft version the engineer reviewed
+(`If-Match`): if anyone edited or backtested the draft since, the request is a 412
+`VERSION_CONFLICT`, so a click never shadows a revision the engineer did not see (#362).
+Promotion checks, in order: the draft is IN_SHADOW, the approver never edited it
+(`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`), and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
 `DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
 
 **Implementation (#119, part B).**

@@ -31,7 +31,7 @@ file is in this public repository, so it reveals nothing more (#127).
 `NOT_FOUND` (404), `IDEMPOTENCY_CONFLICT` (409), `INVALID_STATE_TRANSITION` (409),
 `VERSION_CONFLICT` (412), `RATE_LIMITED` (429), `INVALID_CLIENT_SIGNALS` (400),
 `PROBE_NOT_AWAITING` (409), `KB_VALIDATION_FAILED` (422), `FOUR_EYES_REQUIRED` (409),
-`SHADOW_INSUFFICIENT` (409), `KB_STALE_PARENT` (409), `JOB_ALREADY_RUNNING` (409),
+`SHADOW_INSUFFICIENT` (409), `KB_STALE_PARENT` (409), `LEARNING_GUARD` (409), `JOB_ALREADY_RUNNING` (409),
 `NOT_INITIALISED` (503: dataset or models not ready yet; returned by Guardian, Navigator,
 Chase and Scout write endpoints), `INTERNAL` (500).
 
@@ -138,7 +138,7 @@ is not built yet.
 | GET `/typology-drafts`, GET `/typology-drafts/{id}` | `view` | one `status` (default `CANDIDATE`, #255), most recently edited first, keyset paging → `{items, next_cursor}`; one draft has `ETag` and `issues` (what still breaks a KB rule) |
 | PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update (`open_mass_share: null` puts the default back); validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
 | POST `/typology-drafts/{id}/backtest` | `fde` | `Idempotency-Key` → 202 `{job_id, created, status}` (`RUN_BACKTEST` for the draft's current revision; asking again returns that job, `created: false` with its `status`, unless it FAILED, was cancelled or was skipped, when a new attempt is queued). 404 unknown, 409 `INVALID_STATE_TRANSITION` unless DRAFT or BACKTESTED, 422 with `errors` while the draft breaks a KB rule. The report lands on the draft (`backtest_report`, status BACKTESTED) |
-| POST `/typology-drafts/{id}/shadow` | `fde` | → the draft (`IN_SHADOW`, `shadow_kb_version_id`): ACTIVE + the draft as a SHADOW version. 409 unless BACKTESTED at its current revision, or while another version is in shadow; 422 with `errors` if it breaks a KB rule |
+| POST `/typology-drafts/{id}/shadow` | `fde` | → the draft (`IN_SHADOW`, `shadow_kb_version_id`): ACTIVE + the draft as a SHADOW version. Needs `If-Match` with the draft's ETag: 412 `VERSION_CONFLICT` if it was edited or backtested since the engineer loaded it. 409 unless BACKTESTED at its current revision, or while another version is in shadow; 422 with `errors` if it breaks a KB rule |
 | POST `/typology-drafts/{id}/promote` | `fde` | → the draft (`PROMOTED`, `approved_by`); its version ACTIVE, the previous one RETIRED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision, `SHADOW_INSUFFICIENT` below the shadow minimum, `KB_STALE_PARENT`, `INVALID_STATE_TRANSITION` unless IN_SHADOW |
 | GET `/typology-drafts/{id}/shadow-report` | `view` | doc 11 §5's report on the draft's SHADOW version: `{kb_version_id, status, evaluations, agreeing, agreement_rate, new_hypotheses, attributed_to_new, disagreements (latest 50), shadow_only_sources}`. 409 for a draft never in shadow |
 | POST `/typology-drafts/{id}/reject` | `fde` | `{reason}` → the draft (`REJECTED`, `rejected_reason`); one in shadow takes its SHADOW version with it |
@@ -147,7 +147,7 @@ is not built yet.
 | GET `/kb/versions/{id}/export` | `view` | zip of the YAML tree, laid out as `kb/` (doc 07 §2); loading it gives the same `content_sha256` |
 | POST `/kb/versions` | `fde` | manual edit: `{parent_id, patch (losses/costs/guardrails/classifier thresholds only), change_summary}` → CANDIDATE |
 | POST `/kb/versions/{id}/shadow` | `fde` | CANDIDATE→SHADOW |
-| POST `/kb/versions/{id}/promote` | `fde` | CANDIDATE→ACTIVE (allowed producers only, doc 07 §1) or SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A typology draft's version is promoted as its draft is. Until a CANDIDATE producer exists (#120), a CANDIDATE is `409 INVALID_STATE_TRANSITION` |
+| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION` (shadow it first) |
 | POST `/kb/versions/{id}/rebase` | `fde` | "Recreate on current ACTIVE" → `KB_REBASE` job |
 | POST `/kb/versions/{id}/rollback` | `fde` | RETIRED→ACTIVE, `{reason}` |
 | POST `/kb/versions/{id}/reject` | `fde` | `{reason?}`; CANDIDATE or SHADOW → REJECTED. A typology draft's version: reject the draft (409 here) |

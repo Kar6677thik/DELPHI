@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from operator import attrgetter
 from typing import Any
 from uuid import UUID
 
@@ -80,9 +81,13 @@ def _frame(conn: Connection, query: Select[Any]) -> pd.DataFrame:
 
 def _normalised(frame: pd.DataFrame) -> pd.DataFrame:
     for column in frame.columns:  # ids as strings, as the online path keys them
-        if frame[column].map(lambda v: isinstance(v, UUID)).any():
+        if frame[column].dtype != object:  # numbers, times, strings: no UUID or list inside
+            continue
+        # One pass over the column's value types, not a pandas map per check (#302).
+        kinds = set(map(type, frame[column]))
+        if any(issubclass(kind, UUID) for kind in kinds):
             frame[column] = frame[column].map(lambda v: str(v) if isinstance(v, UUID) else None)
-        elif frame[column].map(lambda v: isinstance(v, list)).any():  # uuid[] columns
+        elif any(issubclass(kind, list) for kind in kinds):  # uuid[] columns
             frame[column] = frame[column].map(lambda v: tuple(str(i) for i in v or ()))
     return frame
 
@@ -199,7 +204,8 @@ def frames_from_records(records: Mapping[str, Sequence[Any]]) -> BankFrames:
 
     def frame(table: str) -> pd.DataFrame:
         columns = FRAME_COLUMNS[table]
-        rows = [tuple(getattr(r, c) for c in columns) for r in records.get(table, ())]
+        row = attrgetter(*columns)  # every table has two columns or more: a tuple per row
+        rows = [row(r) for r in records.get(table, ())]
         return _normalised(pd.DataFrame.from_records(rows, columns=list(columns)))
 
     return BankFrames(

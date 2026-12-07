@@ -121,6 +121,8 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
                   started_at, decided_at null, case_id null, baseline_decisions jsonb,
                   dd_pack_complete bool, version)
    -- migration 0010 (#94); case_id's foreign key to cases is added by the cases migration (#97)
+   -- 0027 (#353): partial index (decided_at, id) where status = 'DECIDED', for the learning
+   -- run's keyset read (cases use cases_opened_at_idx)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
            net_value_paise, cost_paise, variant_id null, language null, raw_response jsonb,
@@ -301,7 +303,8 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 `(52, hashtext(account_id))` (doc 10 §5, FR-CHS-05); 55 `RUN_SCOUT` (doc 11 §2); 56 a
 `CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4); 58 queuing
 `RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
-§1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120). Verifying a
+§1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120); 62 a `SIM_TICK`'s
+transfers (doc 10 §5, #323). Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its

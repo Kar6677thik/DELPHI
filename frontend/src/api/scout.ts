@@ -47,7 +47,7 @@ export function useClusters() {
  * (another tab, another engineer) writes its report with no event of its own (#309 review).
  */
 export const DRAFT_POLL_MS = 30_000;
-const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED']);
+const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW']);
 
 /** `GET /typology-drafts/{id}`, with the KB issues the draft has as it stands. */
 export function useDraft(id: string) {
@@ -141,4 +141,46 @@ export function useSaveDraft(id: string) {
  */
 export function useBacktest(id: string) {
   return useScoutMutation(() => postJob<BacktestRequested>(`/typology-drafts/${id}/backtest`));
+}
+
+/** What a draft's lifecycle actions do (docs/11 §5–6). */
+export type DraftAction = 'shadow' | 'promote' | 'reject';
+
+/**
+ * `POST /typology-drafts/{id}/{shadow|promote|reject}`: the draft as it now stands. Shadow and
+ * promotion change the KB versions too, so their queries refresh with the Scout's. Shadow sends
+ * the ETag of the draft `version` the page shows: 412 when someone edited or backtested it since
+ * (#362), so a click never shadows a revision the engineer did not review.
+ */
+export function useDraftAction(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({
+      action,
+      reason,
+      version,
+    }: {
+      action: DraftAction;
+      reason?: string;
+      version?: number;
+    }) => {
+      const response = await apiFetch(`/typology-drafts/${id}/${action}`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          ...(version === undefined ? {} : { 'If-Match': `"${String(version)}"` }),
+        },
+        body: action === 'reject' ? JSON.stringify({ reason }) : undefined,
+      });
+      return (await response.json()) as DraftView;
+    },
+    onSuccess: (draft) => {
+      client.setQueryData([...SCOUT_QUERY_KEY, 'draft', id], draft);
+    },
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY }),
+        client.invalidateQueries({ queryKey: ['kb'] }),
+      ]),
+  });
 }

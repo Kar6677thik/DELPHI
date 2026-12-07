@@ -63,6 +63,13 @@ def _backtested(env: Env, client: TestClient, draft: UUID) -> None:  # noqa: F81
         )
 
 
+def _version(session: Any, draft: UUID) -> int:
+    version: int = session.execute(
+        select(typology_drafts.c.version).where(typology_drafts.c.id == draft)
+    ).scalar_one()
+    return version
+
+
 def _evaluations(env: Env, version_id: int, n: int) -> None:  # noqa: F811
     with env.owner.begin() as conn:
         conn.execute(
@@ -80,6 +87,13 @@ def _post(client: TestClient, path: str, body: dict[str, Any] | None = None) -> 
     return client.post(path, json=body, headers=BROWSER)
 
 
+def _shadow(client: TestClient, draft: UUID, etag: str | None = None) -> Any:
+    """Put the draft in shadow as the draft page does: with the ETag of the draft it shows."""
+    if etag is None:
+        etag = client.get(f"{DRAFTS}/{draft}").headers["ETag"]
+    return client.post(f"{DRAFTS}/{draft}/shadow", headers={**BROWSER, "If-Match": etag})
+
+
 def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
     env: Env,  # noqa: F811
     as_user: Callable[[], TestClient],
@@ -87,7 +101,7 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
 ) -> None:
     editor = as_user()
     _backtested(env, editor, candidate)
-    shadowed = _post(editor, f"{DRAFTS}/{candidate}/shadow")
+    shadowed = _shadow(editor, candidate)
     assert shadowed.status_code == 200, shadowed.text
     draft = shadowed.json()
     assert draft["status"] == "IN_SHADOW" and draft["issues"] == []
@@ -134,7 +148,7 @@ def test_only_a_backtested_draft_enters_shadow_and_one_at_a_time(
     candidate: UUID,  # noqa: F811
 ) -> None:
     editor = as_user()
-    early = _post(editor, f"{DRAFTS}/{candidate}/shadow")
+    early = _shadow(editor, candidate)
     assert early.status_code == 409  # still a CANDIDATE
     _backtested(env, editor, candidate)
     with env.sessions.begin() as s:  # another version already in shadow
@@ -143,8 +157,44 @@ def test_only_a_backtested_draft_enters_shadow_and_one_at_a_time(
         insert_version(
             s, env.clock, active.kb, status=KbStatus.SHADOW, change_summary="x", parent_id=active.id
         )
-    busy = _post(editor, f"{DRAFTS}/{candidate}/shadow")
+    busy = _shadow(editor, candidate)
     assert busy.status_code == 409 and "in shadow" in busy.json()["detail"]
+
+
+def test_shadow_takes_only_the_draft_the_engineer_reviewed(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#362: someone edits and backtests the draft while a page still shows the old revision.
+    The click names the version that page loaded, so it is refused, not applied to a revision
+    the engineer never saw."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    reviewed = editor.get(f"{DRAFTS}/{candidate}").headers["ETag"]
+    renamed = _patch(as_user(), candidate, {"name": "Collect-refund, renamed"}, reviewed)
+    assert renamed.status_code == 200, renamed.text
+    with env.owner.begin() as conn:  # and its new revision backtested
+        conn.execute(
+            text(
+                "UPDATE delphi.typology_drafts SET status = 'BACKTESTED',"
+                " backtested_revision = revision WHERE id = :d"
+            ),
+            {"d": candidate},
+        )
+
+    stale = _shadow(editor, candidate, reviewed)
+    assert stale.status_code == 412, stale.text
+    assert stale.json()["code"] == "VERSION_CONFLICT"
+    missing = editor.post(f"{DRAFTS}/{candidate}/shadow", headers=BROWSER)
+    assert missing.status_code == 422 and "If-Match" in missing.json()["detail"]
+    draft = editor.get(f"{DRAFTS}/{candidate}").json()
+    assert draft["status"] == "BACKTESTED" and draft["shadow_kb_version_id"] is None
+
+    # Reloaded, the engineer sees the new revision and can put that one in shadow.
+    shadowed = _shadow(editor, candidate)
+    assert shadowed.status_code == 200, shadowed.text
+    assert shadowed.json()["revision"] == draft["revision"]
 
 
 def test_rejecting_a_draft_in_shadow_rejects_its_version(
@@ -154,7 +204,7 @@ def test_rejecting_a_draft_in_shadow_rejects_its_version(
 ) -> None:
     editor = as_user()
     _backtested(env, editor, candidate)
-    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
     # The version goes with its draft, not on its own.
     alone = _post(editor, f"{KB}/{version_id}/reject", {"reason": "no"})
     assert alone.status_code == 409
@@ -236,7 +286,7 @@ def test_the_kb_route_applies_the_drafts_four_eyes_rule(
     """#347 review: promoting a draft's version through /kb/versions still refuses its editor."""
     editor = as_user()
     _backtested(env, editor, candidate)
-    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
     _evaluations(env, version_id, MINIMUM)
     own = _post(editor, f"{KB}/{version_id}/promote")
     assert own.status_code == 409 and own.json()["code"] == "FOUR_EYES_REQUIRED"
@@ -265,7 +315,7 @@ def test_a_draft_built_on_a_retired_active_is_stale(
     """#347 review: the stale-parent rule through the drafts route."""
     editor = as_user()
     _backtested(env, editor, candidate)
-    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
     _evaluations(env, version_id, MINIMUM)
     with env.sessions.begin() as s:  # another version became ACTIVE meanwhile
         active = active_version(s)
@@ -365,7 +415,9 @@ def test_a_reject_racing_a_shadow_waits_and_then_refuses(
     with env.sessions.begin() as s:  # holds the lifecycle lock until it commits
         active = active_version(s)
         assert active is not None
-        row = shadow_draft(s, env.clock, active, candidate, by=user_id)
+        row = shadow_draft(
+            s, env.clock, active, candidate, expected_version=_version(s, candidate), by=user_id
+        )
         version_id = row.shadow_kb_version_id
         racer = threading.Thread(
             target=lambda: results.append(
@@ -397,7 +449,10 @@ def test_a_promotion_racing_a_shadow_waits_and_keeps_the_drafts_rule(
     with env.sessions.begin() as s:
         active = active_version(s)
         assert active is not None
-        version_id = shadow_draft(s, env.clock, active, candidate, by=user_id).shadow_kb_version_id
+        row = shadow_draft(
+            s, env.clock, active, candidate, expected_version=_version(s, candidate), by=user_id
+        )
+        version_id = row.shadow_kb_version_id
         racer = threading.Thread(
             target=lambda: results.append(_post(editor, f"{KB}/{version_id}/promote"))
         )
@@ -417,7 +472,7 @@ def test_the_shadow_report_compares_the_shadow_with_active(
     editor = as_user()
     assert editor.get(f"{DRAFTS}/{candidate}/shadow-report").status_code == 409  # not in shadow
     _backtested(env, editor, candidate)
-    version_id = _post(editor, f"{DRAFTS}/{candidate}/shadow").json()["shadow_kb_version_id"]
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
     new = {"APP_COLLECT_REFUND": 0.7, "GENUINE": 0.3}
     old = {"APP_COLLECT_REFUND": 0.1, "GENUINE": 0.9}
     with env.owner.begin() as conn:

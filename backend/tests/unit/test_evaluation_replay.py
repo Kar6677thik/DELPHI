@@ -6,11 +6,12 @@ from __future__ import annotations
 
 import dataclasses
 from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
 
 import pytest
 
 from delphi.evaluation.outcomes import Decision, FinalStatus
-from delphi.evaluation.replay import B1, BankState, PolicyDecision, PolicyView, replay
+from delphi.evaluation.replay import B1, BankState, Inflow, PolicyDecision, PolicyView, replay
 from delphi.evaluation.stream import eval_stream, otp_would_pass, stream_truth
 from delphi.kb.model import KnowledgeBase
 from delphi.platform.clock import VirtualClock
@@ -139,11 +140,48 @@ def test_a_fork_keeps_a_payees_history_and_its_own_payments(dataset: Dataset) ->
         i for i in eval_stream(dataset) if base.paid_into_before.get(i.payment.payee_account_id)
     )
     payee = item.payment.payee_account_id
-    history = tuple(base.paid_into_before[payee])
+    history = tuple(base.paid_into_before[payee].entries())
     bank = base.fork()
     view = bank.view(item)
     bank.record_payment(view)
     again = bank.fork()
     expected = (*history, (view.initiated_at, view.customer_id))
-    assert tuple(again._paid_into_payee(payee)) == expected
-    assert tuple(bank._paid_into_payee(payee)) == expected  # the same before the fork
+    assert tuple(again._paid_into_payee(payee).entries()) == expected
+    assert tuple(bank._paid_into_payee(payee).entries()) == expected  # the same before the fork
+    assert tuple(base._paid_into_payee(payee).entries()) == history  # the base is untouched
+    bank.record_payment(view)  # a record after the fork never reaches it
+    assert tuple(again._paid_into_payee(payee).entries()) == expected
+
+
+def test_an_inflow_counts_the_payments_strictly_before_a_time() -> None:
+    t0 = datetime(2026, 11, 1, tzinfo=UTC)
+    a, b, c = uuid4(), uuid4(), uuid4()
+    inflow = Inflow.of([(t0 + timedelta(hours=2), b), (t0, a), (t0 + timedelta(hours=2), a)])
+    assert inflow.before(t0) == (0, 0, None)
+    assert inflow.before(t0 + timedelta(hours=1)) == (1, 1, t0)
+    assert inflow.before(t0 + timedelta(hours=2)) == (1, 1, t0)  # strictly before: ties excluded
+    assert inflow.before(t0 + timedelta(hours=3)) == (3, 2, t0)
+    inflow.add(t0 + timedelta(hours=3), c)
+    inflow.add(t0 - timedelta(hours=1), c)  # out of order: inserted in its place
+    assert inflow.before(t0 + timedelta(hours=4)) == (5, 3, t0 - timedelta(hours=1))
+    assert inflow.before(t0 + timedelta(minutes=30)) == (2, 2, t0 - timedelta(hours=1))
+
+
+def test_each_view_counts_a_payees_earlier_payments_as_a_full_scan_does(
+    dataset: Dataset,
+) -> None:
+    """#302: the bisected counts equal walking every payment into the payee, also after the
+    replay records its own releases."""
+    bank = BankState.at_history_end(dataset).fork().fork()
+    scan: dict[UUID, list[tuple[datetime, UUID]]] = {
+        k: list(v.entries()) for k, v in bank.paid_into_before.items()
+    }
+    for n, item in enumerate(eval_stream(dataset)):
+        view = bank.view(item)
+        earlier = [e for e in scan.get(view.payee_account_id, []) if e[0] < view.initiated_at]
+        assert view.payee_earlier_payments == len(earlier)
+        assert view.payee_earlier_customers == len({c for _, c in earlier})
+        assert view.payee_first_payment_at == min((t for t, _ in earlier), default=None)
+        if n % 2 == 0:  # record half, as a policy that releases some would
+            bank.record_payment(view)
+            scan.setdefault(view.payee_account_id, []).append((view.initiated_at, view.customer_id))

@@ -31,6 +31,7 @@ from delphi.kb.store import (
     get_version,
     list_versions,
 )
+from delphi.learning.api import promote_learning_candidate
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.settings import Environment
 from delphi.platform.wiring import Platform
@@ -158,6 +159,11 @@ class ReasonRequest(BaseModel):
     reason: str = Field(min_length=1, max_length=2000)
 
 
+class PromoteRequest(BaseModel):
+    # A learning candidate past the held-out log-loss guard needs one (docs/12 §2).
+    override_reason: str | None = Field(default=None, max_length=2000)
+
+
 class OptionalReasonRequest(BaseModel):
     reason: str | None = Field(default=None, max_length=2000)
 
@@ -167,12 +173,20 @@ def _is_demo(platform: Platform) -> bool:
 
 
 @router.post("/kb/versions/{version_id}/promote")
-def promote_kb_version(version_id: int, request: Request, principal: Engineer) -> KbVersionView:
-    """SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409
-    `KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below
-    `scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver
-    edited the typology draft it came from (or, for any other version, created it), and
-    `INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first)."""
+def promote_kb_version(
+    version_id: int,
+    request: Request,
+    principal: Engineer,
+    body: PromoteRequest | None = None,
+) -> KbVersionView:
+    """SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
+    (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
+    longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
+    its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
+    and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
+    (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
+    from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
+    other status (any other CANDIDATE is shadowed first)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         # Before the draft lookup: a draft entering shadow meanwhile waits, so its version is
@@ -190,7 +204,18 @@ def promote_kb_version(version_id: int, request: Request, principal: Engineer) -
                 by=principal.user_id,
                 demo=_is_demo(platform),
             )
-        else:
+        elif (
+            promote_learning_candidate(
+                session,
+                platform.clock,
+                version_id,
+                by=principal.user_id,
+                override_reason=body.override_reason if body is not None else None,
+                max_increase=platform.settings.learning_promotion_max_loss_increase,
+            )
+            is None
+        ):
+            # Neither a draft's nor a learning run's: a SHADOW, approved by anyone but its maker.
             version = get_version(session, version_id)
             if version is None:
                 raise NotFoundError("No KB version with this id.")
