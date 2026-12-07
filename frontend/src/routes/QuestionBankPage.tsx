@@ -458,9 +458,9 @@ function Batch() {
       {batch.isSuccess && (
         <p role="status" className="mt-3 text-[13px] text-soft">
           Candidate KB version {batch.data.kb_version_id} holds{' '}
-          {batch.data.variant_ids.length === 1
+          {batch.data.variant_count === 1
             ? '1 variant'
-            : `${String(batch.data.variant_ids.length)} variants`}
+            : `${String(batch.data.variant_count)} variants`}
           .
         </p>
       )}

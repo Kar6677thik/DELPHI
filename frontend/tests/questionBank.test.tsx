@@ -118,7 +118,10 @@ function serve(pending: QuestionVariantView[], approved: QuestionVariantView[] =
     }),
     http.post('/api/v1/question-bank/approve-batch', () => {
       seen.batches += 1;
-      return HttpResponse.json({ kb_version_id: 7, variant_ids: [TE.id] }, { status: 201 });
+      return HttpResponse.json(
+        { kb_version_id: 7, variant_count: 1, variant_ids: [TE.id] },
+        { status: 201 },
+      );
     }),
   );
   return seen;
@@ -595,6 +598,22 @@ describe('the question bank review', () => {
     await user.click(screen.getByRole('button', { name: 'Approve batch' }));
     expect(await screen.findByText(/Candidate KB version 7 holds 1 variant/)).toBeVisible();
     expect(seen.batches).toBe(1);
+  });
+
+  it('counts every variant in the batch, not only the ids the answer lists', async () => {
+    serve([], [variant({ status: 'APPROVED' })]);
+    server.use(
+      http.post('/api/v1/question-bank/approve-batch', () =>
+        HttpResponse.json(
+          { kb_version_id: 7, variant_count: 120, variant_ids: [TE.id] },
+          { status: 201 },
+        ),
+      ),
+    );
+    const { user } = renderApp('/kb/questions');
+    await screen.findByText(/1 approved variant is waiting/);
+    await user.click(screen.getByRole('button', { name: 'Approve batch' }));
+    expect(await screen.findByText(/Candidate KB version 7 holds 120 variants/)).toBeVisible();
   });
 
   it('lets a viewer read the queue but not act on it', async () => {
