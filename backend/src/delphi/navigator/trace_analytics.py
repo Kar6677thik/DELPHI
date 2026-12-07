@@ -125,8 +125,7 @@ def trace_analytics(
     if statement_timeout_ms is not None:
         session.execute(
             text(
-                "SELECT set_config('statement_timeout', :t, true),"
-                " set_config('work_mem', :m, true)"
+                "SELECT set_config('statement_timeout', :t, true), set_config('work_mem', :m, true)"
             ),
             {"t": str(statement_timeout_ms), "m": WORK_MEM},
         )
