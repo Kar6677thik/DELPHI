@@ -8,7 +8,10 @@ what its account holds beyond the liened amount, so a transfer moves ``min(amoun
 held)`` and nothing when that is 0. The row is then done either way: the mule tries once.
 
 The payment's id is the schedule row's, so a tick that dies before committing is redone exactly.
-Runs as ``delphi_sim`` in the caller's transaction. Steps 2 (background payments, #101) and 3
+Runs as ``delphi_sim`` in the caller's transaction. One tick runs at a time (advisory lock
+``SIM_TICK_LOCK_KEY``): two overlapping ticks could otherwise run a funding transfer and the one
+that spends it out of order (#323). A tick that finds the lock taken moves nothing; the next
+one carries on. Steps 2 (background payments, #101) and 3
 (the CFCFRMS acknowledgements, done by ``CHASE_RETRACE``, #113) are not here.
 """
 
@@ -16,7 +19,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from typing import Any
 from uuid import UUID
 
@@ -24,7 +26,7 @@ from sqlalchemy import Connection, Engine, Text, cast, func, literal, select, up
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext
-from delphi.platform.locks import LIEN_ACCOUNT_LOCK_CLASS
+from delphi.platform.locks import LIEN_ACCOUNT_LOCK_CLASS, SIM_TICK_LOCK_KEY
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 
 TRANSFER = "TRANSFER"
@@ -64,12 +66,15 @@ def _move(conn: Connection, account_id: UUID, delta: int) -> int:
     )
 
 
-def advance_transfers(conn: Connection, now: datetime, *, held: HeldPaise) -> list[Moved]:
-    """Execute the TRANSFER rows due by ``now`` (oldest first, at most ``BATCH``)."""
+def advance_transfers(conn: Connection, clock: Clock, *, held: HeldPaise) -> list[Moved]:
+    """Execute the TRANSFER rows due now (oldest first, at most ``BATCH``); nothing while
+    another tick holds the lock."""
+    if not conn.execute(select(func.pg_try_advisory_xact_lock(SIM_TICK_LOCK_KEY))).scalar_one():
+        return []
     s = sim_schedule.c
     rows = conn.execute(
         select(s.id, s.due_at, s.payload)
-        .where(s.kind == TRANSFER, s.done_at.is_(None), s.due_at <= now)
+        .where(s.kind == TRANSFER, s.done_at.is_(None), s.due_at <= clock.now())
         .order_by(s.due_at, s.id)
         .limit(BATCH)
         .with_for_update(skip_locked=True)
@@ -87,6 +92,10 @@ def advance_transfers(conn: Connection, now: datetime, *, held: HeldPaise) -> li
             )
         )
     liened = dict(held(conn, payers)) if payers else {}
+    # Stamped after the rows are locked, not with the due cutoff read before: a seed committed in
+    # between gets a reset marker later than that cutoff, and the reset deletes what was created
+    # after its marker, so these rows must not look older than the seed (#323).
+    now = clock.now()
     moved: list[Moved] = []
     for r in rows:
         payer = UUID(str(r.payload["payer_account_id"]))
@@ -135,7 +144,7 @@ class SimTickJob:
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         with self.sim_engine.begin() as conn:
-            moved = advance_transfers(conn, self.clock.now(), held=self.held)
+            moved = advance_transfers(conn, self.clock, held=self.held)
         return {
             "transfers": len(moved),
             "held_back_paise": sum(m.requested_paise - m.moved_paise for m in moved),
