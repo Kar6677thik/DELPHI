@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 
 import numpy as np
+import numpy.typing as npt
 
 from delphi.engine.belief import ZERO_PROBABILITY, settle_pct
 from delphi.engine.risk import bayes_risk, loss_matrix, risk_by_decision, voi_myopic
@@ -33,6 +34,12 @@ from delphi.engine.types import (
 
 TIE_TOLERANCE_PAISE = 1.0  # docs/06 §6: values within 1 paise are ties
 MEMO_DECIMALS = 12
+
+IntArray = npt.NDArray[np.intp]
+# ndarray.min/sum go through numpy's Python-level wrappers to these same ufunc reductions; the
+# planner calls them millions of times on tiny arrays, so it calls the reductions directly.
+_min = np.minimum.reduce
+_sum = np.add.reduce
 
 
 @dataclass(frozen=True, slots=True)
@@ -117,26 +124,41 @@ def static_ineligibility(
 
 
 class _ValueFunction:
-    """Memoised V_k / Q_k for one planning call."""
+    """Memoised V_k / Q_k for one planning call.
+
+    Hot (docs/22's replay spends most of its time here), so it avoids numpy's Python-level
+    wrappers on its small arrays and caches what depends only on (keys, budgets). Every value
+    is computed exactly as before; only repeated work is skipped.
+    """
 
     def __init__(self, profile: CompiledProfile, losses: FloatArray) -> None:
         self.profile = profile
         self.losses = losses
         self.memo: dict[tuple[bytes, frozenset[str], Budgets, int], float] = {}
+        # (keys, budgets) → the sources budgets allow, and their rows in the padded arrays
+        self.allowed: dict[tuple[frozenset[str], Budgets], tuple[list[str], IntArray]] = {}
+
+    def _allowed(self, keys: frozenset[str], budgets: Budgets) -> tuple[list[str], IntArray]:
+        found = self.allowed.get((keys, budgets))
+        if found is None:
+            eligible = [kk for kk in keys if budgets.blocks(self.profile.sources[kk]) is None]
+            index = np.array([self.profile.source_index[kk] for kk in eligible], dtype=np.intp)
+            found = self.allowed[(keys, budgets)] = (eligible, index)
+        return found
 
     def value(self, p: FloatArray, keys: frozenset[str], budgets: Budgets, k: int) -> float:
-        r = bayes_risk(p, self.losses)
         if k <= 0 or not keys:
-            return r
-        memo_key = (np.round(p, MEMO_DECIMALS).tobytes(), keys, budgets, k)
+            return bayes_risk(p, self.losses)
+        memo_key = (p.round(MEMO_DECIMALS).tobytes(), keys, budgets, k)
         cached = self.memo.get(memo_key)
         if cached is not None:
             return cached
-        eligible = [kk for kk in keys if budgets.blocks(self.profile.sources[kk]) is None]
+        r = float(_min(self.losses @ p))  # bayes_risk(p, self.losses)
+        eligible, index = self._allowed(keys, budgets)
         if not eligible:
             result = r
         elif k == 1:
-            result = min(r, float(np.min(self._q1_all(p, eligible))))
+            result = min(r, float(_min(self._q1(p, index))))
         else:
             best = r
             for kk in eligible:
@@ -145,26 +167,28 @@ class _ValueFunction:
         self.memo[memo_key] = result
         return result
 
-    def _q1_all(self, p: FloatArray, keys: list[str]) -> FloatArray:
+    def _q1(self, p: FloatArray, index: IntArray) -> FloatArray:
         """Vectorised Q_1 for many sources: C(a) + Σ_o min_d Loss_d·(L_a[o]∘p)."""
-        idx = [self.profile.source_index[k] for k in keys]
-        joint = self.profile.padded_likelihood[idx] * p  # (A, O, H); padded rows are zero
-        risks = np.einsum("dh,aoh->aod", self.losses, joint).min(axis=2).sum(axis=1)
-        result: FloatArray = self.profile.source_costs[idx] + risks
+        joint = self.profile.padded_likelihood[index] * p  # (A, O, H); padded rows are zero
+        risks = _sum(_min(np.einsum("dh,aoh->aod", self.losses, joint), axis=2), axis=1)
+        result: FloatArray = self.profile.source_costs[index] + risks
         return result
+
+    def _q1_all(self, p: FloatArray, keys: list[str]) -> FloatArray:
+        return self._q1(p, np.array([self.profile.source_index[k] for k in keys], dtype=np.intp))
 
     def q(self, p: FloatArray, key: str, keys: frozenset[str], budgets: Budgets, k: int) -> float:
         if k <= 1:
             return float(self._q1_all(p, [key])[0])
         src = self.profile.sources[key]
         joint = src.likelihood * p  # (O, H)
-        probs = joint.sum(axis=1)
         rest = keys - {key}
         nxt = budgets.after(src)
         total = src.cost_paise
-        for o in range(joint.shape[0]):
-            if probs[o] > ZERO_PROBABILITY:
-                total += probs[o] * self.value(joint[o] / probs[o], rest, nxt, k - 1)
+        # Python floats: the same IEEE doubles as numpy's scalars, without their overhead.
+        for o, prob in enumerate(_sum(joint, axis=1).tolist()):
+            if prob > ZERO_PROBABILITY:
+                total += prob * self.value(joint[o] / prob, rest, nxt, k - 1)
         return total
 
 
