@@ -321,6 +321,46 @@ describe('rolling a version back (#119)', () => {
     release();
   });
 
+  it('disables the confirmation once the reason is cleared (#361)', async () => {
+    setMockSession('fde');
+    let posted = false;
+    serveRetired(() => {
+      posted = true;
+      return rolledBack();
+    });
+    const { user, card } = await askToRollBack();
+    await user.clear(within(card).getByLabelText('Reason'));
+    const yes = within(card).getByRole('button', { name: 'Yes, roll back' });
+    expect(yes).toBeDisabled();
+    await user.click(yes);
+    expect(posted).toBe(false);
+  });
+
+  it('opens a version asked for by id though it is not in the listed page (#361)', async () => {
+    setMockSession('fde');
+    server.use(
+      http.get('/api/v1/kb/versions', () =>
+        HttpResponse.json({
+          items: [version(2, 'ACTIVE', 1), version(1, 'RETIRED', null)],
+          next_cursor: null,
+        }),
+      ),
+      http.get('/api/v1/kb/versions/:id', ({ params }) =>
+        HttpResponse.json({
+          ...version(Number(params.id), 'RETIRED', null),
+          activated_at: ONCE_ACTIVE,
+          approved_by: null,
+          retired_at: null,
+          rollback_reason: null,
+          content: CONTENT,
+        }),
+      ),
+    );
+    renderApp('/kb?v=9');
+    const card = await screen.findByRole('region', { name: 'Roll back' });
+    expect(within(card).getByRole('button', { name: 'Roll back to v9' })).toBeVisible();
+  });
+
   it('offers no rollback to a viewer', async () => {
     setMockSession('viewer');
     serveRetired(rolledBack);

@@ -217,7 +217,8 @@ PDF" prints the page, with the app's navigation and the page's buttons left out 
 the printable page" opens the server's HTML version.
 
 **The knowledge base, read-only (part of #119):** `/kb` lists `GET /kb/versions` (status, change
-summary, "From vN" lineage) and opens the ACTIVE version, or the one in `?v=`. For it: the
+summary, "From vN" lineage) and opens the ACTIVE version, or the one in `?v=`, which is fetched on its own even when it is
+older than the listed page (#361). For it: the
 hypotheses with their descriptions (and the open-world Unexplained), every source grouped as
 passive checks, questions asked of the customer, and investigator evidence, each with its
 **separation** (the equal-weight Jensen–Shannon divergence of its likelihood rows, in bits: how far

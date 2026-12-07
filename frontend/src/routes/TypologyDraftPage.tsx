@@ -789,6 +789,7 @@ function Lifecycle({ draft }: { draft: DraftView }) {
   const activeId = versions.data?.items.find((v) => v.status === 'ACTIVE')?.id;
   const failed = act.variables?.action;
   const send = (action: DraftAction) => {
+    if (action === 'reject' && reason.trim() === '') return; // cleared after confirming opened
     act.mutate(
       { action, reason: action === 'reject' ? reason.trim() : undefined },
       {
@@ -813,7 +814,8 @@ function Lifecycle({ draft }: { draft: DraftView }) {
         Shadow and promotion
       </h2>
       <p className="mt-1 max-w-[80ch] text-[13px] text-soft">
-        {lifecycleNote(draft)}
+        {/* Announced: another engineer's promotion or rejection changes it (#361). */}
+        <span role="status">{lifecycleNote(draft)}</span>
         {draft.shadow_kb_version_id !== null && (
           <>
             {' '}
@@ -834,7 +836,7 @@ function Lifecycle({ draft }: { draft: DraftView }) {
               <button
                 type="button"
                 className={PRIMARY}
-                disabled={act.isPending}
+                disabled={act.isPending || (confirming === 'reject' && reason.trim() === '')}
                 onClick={() => {
                   send(confirming);
                 }}
