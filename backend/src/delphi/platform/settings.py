@@ -196,6 +196,15 @@ class Settings(BaseSettings):
     learning_max_ess: float = Field(default=500.0, ge=2, le=500)
     learning_holdout_share: float = Field(default=0.2, ge=0, lt=1)
     learning_max_subjects: int = Field(default=50_000, ge=1, le=1_000_000)
+    # Investigator trace analytics on the Learning page (docs/09 §5, docs/12 §6, #122).
+    trace_stall_minutes: float = Field(default=10.0, gt=0, le=24 * 60)
+    trace_heatmap_positions: int = Field(default=8, ge=2, le=50)
+    trace_stall_list_limit: int = Field(default=10, ge=1, le=100)
+    trace_analytics_cache_s: int = Field(default=60, ge=0, le=3_600)
+    # How long a request waits for another's refresh before 429 RATE_LIMITED (one at a time).
+    trace_analytics_wait_s: float = Field(default=10.0, gt=0, le=60)
+    # Each statement of a refresh is cut off after this long (SET LOCAL statement_timeout).
+    trace_analytics_statement_timeout_ms: int = Field(default=5_000, ge=100, le=120_000)
 
     http_host: str = "0.0.0.0"  # nosec B104: binds inside the pod only (docs/23 §4)
     http_port: Port = 8000
