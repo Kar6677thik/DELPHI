@@ -11,8 +11,9 @@ The payment's id is the schedule row's, so a tick that dies before committing is
 Runs as ``delphi_sim`` in the caller's transaction. One tick runs at a time (advisory lock
 ``SIM_TICK_LOCK_KEY``): two overlapping ticks could otherwise run a funding transfer and the one
 that spends it out of order (#323). A tick that finds the lock taken moves nothing; the next
-one carries on. Steps 2 (background payments, #101) and 3
-(the CFCFRMS acknowledgements, done by ``CHASE_RETRACE``, #113) are not here.
+one carries on. Step 2, the background payments (#101), is ``delphi.sim.background``: it runs
+after step 1, in its own transaction, and its payments' sessions start once it has committed.
+Step 3 (the CFCFRMS acknowledgements) is done by ``CHASE_RETRACE`` (#113).
 """
 
 from __future__ import annotations
@@ -27,6 +28,7 @@ from sqlalchemy import Connection, Engine, Text, cast, func, literal, select, up
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext
 from delphi.platform.locks import LIEN_ACCOUNT_LOCK_CLASS, SIM_TICK_LOCK_KEY
+from delphi.sim.background import BackgroundTraffic
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 
 TRANSFER = "TRANSFER"
@@ -136,16 +138,25 @@ def advance_transfers(conn: Connection, clock: Clock, *, held: HeldPaise) -> lis
 
 @dataclass(frozen=True, slots=True)
 class SimTickJob:
-    """``SIM_TICK`` (every 10 s, docs/04 §5.4): step 1, the mule network's due transfers."""
+    """``SIM_TICK`` (every 10 s, docs/04 §5.4): step 1, the mule network's due transfers;
+    step 2, the background payments, when ``background`` is set (docs/14 §8)."""
 
     sim_engine: Engine
     clock: Clock
     held: HeldPaise
+    background: BackgroundTraffic | None = None
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         with self.sim_engine.begin() as conn:
             moved = advance_transfers(conn, self.clock, held=self.held)
+        made: list[UUID] = []
+        if self.background is not None:
+            with self.sim_engine.begin() as conn:
+                made = self.background.make(conn, ctx.job.id, self.clock.now())
+            for payment_id in made:  # committed: the runner reads the payment and its telemetry
+                self.background.submit(payment_id)
         return {
             "transfers": len(moved),
             "held_back_paise": sum(m.requested_paise - m.moved_paise for m in moved),
+            "background_payments": len(made),
         }

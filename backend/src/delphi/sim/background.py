@@ -26,7 +26,7 @@ transaction. A draw that cannot become a payment (no customer, payee or balance)
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -35,12 +35,14 @@ import numpy as np
 from sqlalchemy import Connection, and_, exists, func, select
 
 from delphi.kb.model import ClassifierThresholds
-from delphi.sim.bank import accounts, customers, devices, payees
+from delphi.sim.api import current_dataset
+from delphi.sim.bank import accounts, customers, devices, payees, payments
 from delphi.sim.draws import choice
 from delphi.sim.generator_config import GeneratorConfig, LogNormal
 from delphi.sim.phone import PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.population import ACTIVE, HOME_BANK
 from delphi.sim.response_models import TelemetryTargets, draw_signals
+from delphi.sim.rng import keyed_rng
 from delphi.sim.scenarios import ScenarioType, ground_truth_key
 from delphi.sim.telemetry import render_telemetry
 from delphi.sim.truth import account_truth, payment_truth, scenario_instances
@@ -71,6 +73,58 @@ class _Payer:
     customer_id: UUID
     balance_paise: int
     income_band: str
+
+
+Submit = Callable[[UUID], UUID]
+"""Start a payment's AUTOPLAY session on the worker's Guardian runner; returns the session."""
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundTraffic:
+    """``SIM_TICK`` step 2: each tick makes Poisson(tick / ``mean_interval_s``) background
+    payments, from ``keyed_rng(dataset seed, "background", tick job id)``, and submits them.
+
+    The payments' ids are keyed by the tick's job id, so a tick redone after it committed finds
+    its payments and submits them again (the runner keeps one session per payment), and a tick
+    redone before it committed draws the same ones."""
+
+    config: GeneratorConfig
+    targets: Mapping[ScenarioType, TelemetryTargets]
+    thresholds: ClassifierThresholds
+    coached_share: float
+    submit: Submit
+    tick: timedelta
+
+    def make(self, conn: Connection, tick_id: UUID, at: datetime) -> list[UUID]:
+        """This tick's background payments, written in ``conn``'s transaction."""
+        dataset = current_dataset(conn)
+        if dataset is None:
+            return []  # nothing seeded yet: no customers to pay
+        rng = keyed_rng(dataset.seed, "background", str(tick_id))
+        mean = self.tick.total_seconds() / self.config.demo_background.mean_interval_s
+        ids = [
+            uuid5(BACKGROUND_ID_NAMESPACE, f"{tick_id}:{n}") for n in range(int(rng.poisson(mean)))
+        ]
+        if not ids:
+            return []
+        made = set(conn.execute(select(payments.c.id).where(payments.c.id.in_(ids))).scalars())
+        if made:  # the tick is redone after its first attempt committed
+            return [i for i in ids if i in made]
+        out: list[UUID] = []
+        for payment_id in ids:
+            payment = make_background_payment(
+                conn,
+                rng,
+                payment_id=payment_id,
+                at=at,
+                config=self.config,
+                targets=self.targets,
+                thresholds=self.thresholds,
+                coached_share=self.coached_share,
+            )
+            if payment is not None:
+                out.append(payment.payment_id)
+        return out
 
 
 def draw_scenario(rng: np.random.Generator, config: GeneratorConfig) -> ScenarioType:
