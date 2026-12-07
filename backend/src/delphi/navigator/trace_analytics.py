@@ -45,6 +45,9 @@ from delphi.navigator.traces import TraceType
 
 _SECONDS_PER_MINUTE = 60.0
 _STREAM_ROWS = 500
+# A refresh's sorts and hashes (the window functions), with its statement timeout (docs/23:
+# postgres runs in 1 GiB), as the review sweep's and LABEL_DELIVERY's.
+WORK_MEM = "16MB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -115,13 +118,17 @@ def trace_analytics(
     stall_list_limit: int,
     statement_timeout_ms: int | None = None,
 ) -> TraceAnalytics:
-    """The analytics over ``[since, until)``. With ``statement_timeout_ms``, each statement of
-    the session's transaction is cut off after that long (``SET LOCAL``), so a slow one fails
-    the caller instead of loading the database others use."""
+    """The analytics over ``[since, until)``. With ``statement_timeout_ms`` the session's
+    transaction is bounded (``SET LOCAL``): each statement is cut off after that long, so a slow
+    one fails the caller instead of loading the database others use, and sorts and hashes in at
+    most ``WORK_MEM``."""
     if statement_timeout_ms is not None:
         session.execute(
-            text("SELECT set_config('statement_timeout', :t, true)"),
-            {"t": str(statement_timeout_ms)},
+            text(
+                "SELECT set_config('statement_timeout', :t, true),"
+                " set_config('work_mem', :m, true)"
+            ),
+            {"t": str(statement_timeout_ms), "m": WORK_MEM},
         )
     t = trace_events.c
     investigator = and_(t.user_id.is_not(None), t.at >= since, t.at < until)

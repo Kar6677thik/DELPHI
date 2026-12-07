@@ -24,6 +24,7 @@ from delphi.engine import entropy_bits
 from delphi.kb.store import get_version
 from delphi.navigator.api import CaseRecord, get_case, trace_analytics
 from delphi.navigator.tables import evidence_records
+from delphi.navigator.trace_analytics import WORK_MEM
 
 from .test_cases import (  # noqa: F401 - pytest fixtures
     BROWSER,
@@ -272,7 +273,7 @@ def test_an_empty_window_has_no_rates(env: Env) -> None:  # noqa: F811
     assert result.uncertainty.records == 0 and result.uncertainty.bits_per_minute is None
 
 
-def test_each_statement_of_a_refresh_is_cut_off_after_the_timeout(env: Env) -> None:  # noqa: F811
+def test_a_refresh_is_bounded_by_the_timeout_and_work_mem(env: Env) -> None:  # noqa: F811
     with env.sessions() as s:
         trace_analytics(
             s,
@@ -285,6 +286,7 @@ def test_each_statement_of_a_refresh_is_cut_off_after_the_timeout(env: Env) -> N
         )
         # SET LOCAL: for the rest of this transaction only.
         assert s.execute(text("SHOW statement_timeout")).scalar_one() == "1234ms"
+        assert s.execute(text("SHOW work_mem")).scalar_one() == WORK_MEM
 
 
 def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
