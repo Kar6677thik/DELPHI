@@ -177,6 +177,7 @@ def make_background_payment(
                 payment_id=payment_id,
                 customer_id=payer.customer_id,
                 seen_at=at - lead,
+                created_at=at,
                 config=config,
             )
         else:
@@ -192,7 +193,7 @@ def make_background_payment(
                 amount = min(planned, _rupees(payer.balance_paise * invest.max_balance_share))
                 channel = choice(rng, invest.channel)
             device = _newest_device(conn, payer.customer_id, at)
-        _save_payee(conn, payment_id, payer.customer_id, payee, at - lead)
+        _save_payee(conn, payment_id, payer.customer_id, payee, added_at=at - lead, created_at=at)
     coached = scenario in _COACHABLE and bool(rng.random() < coached_share)
     signals = draw_signals(rng, targets[scenario])
     shown = render_telemetry(rng, payment_id, signals, config.telemetry, thresholds)
@@ -297,6 +298,7 @@ def _attacker_phone(
     payment_id: UUID,
     customer_id: UUID,
     seen_at: datetime,
+    created_at: datetime,
     config: GeneratorConfig,
 ) -> UUID:
     """The phone an account takeover pays from: the customer's, as the bank sees it, but new."""
@@ -308,14 +310,20 @@ def _attacker_phone(
             fingerprint=rng.bytes(_FINGERPRINT_BYTES).hex(),
             os=choice(rng, config.population.device_os),
             first_seen_at=seen_at,
-            created_at=seen_at,
+            created_at=created_at,  # written now: the demo reset deletes by creation time
         )
     )
     return device_id
 
 
 def _save_payee(
-    conn: Connection, payment_id: UUID, customer_id: UUID, account_id: UUID, added_at: datetime
+    conn: Connection,
+    payment_id: UUID,
+    customer_id: UUID,
+    account_id: UUID,
+    *,
+    added_at: datetime,
+    created_at: datetime,
 ) -> None:
     """Save the mule as the customer's payee, unless it is one already."""
     p = payees.c
@@ -329,7 +337,7 @@ def _save_payee(
             account_id=account_id,
             label=NEW_PAYEE_LABEL,
             added_at=added_at,
-            created_at=added_at,
+            created_at=created_at,
         )
     )
 
