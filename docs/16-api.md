@@ -31,7 +31,7 @@ file is in this public repository, so it reveals nothing more (#127).
 `NOT_FOUND` (404), `IDEMPOTENCY_CONFLICT` (409), `INVALID_STATE_TRANSITION` (409),
 `VERSION_CONFLICT` (412), `RATE_LIMITED` (429), `INVALID_CLIENT_SIGNALS` (400),
 `PROBE_NOT_AWAITING` (409), `KB_VALIDATION_FAILED` (422), `FOUR_EYES_REQUIRED` (409),
-`SHADOW_INSUFFICIENT` (409), `KB_STALE_PARENT` (409), `JOB_ALREADY_RUNNING` (409),
+`SHADOW_INSUFFICIENT` (409), `KB_STALE_PARENT` (409), `LEARNING_GUARD` (409), `JOB_ALREADY_RUNNING` (409),
 `NOT_INITIALISED` (503: dataset or models not ready yet; returned by Guardian, Navigator,
 Chase and Scout write endpoints), `INTERNAL` (500).
 
@@ -147,7 +147,7 @@ is not built yet.
 | GET `/kb/versions/{id}/export` | `view` | zip of the YAML tree, laid out as `kb/` (doc 07 §2); loading it gives the same `content_sha256` |
 | POST `/kb/versions` | `fde` | manual edit: `{parent_id, patch (losses/costs/guardrails/classifier thresholds only), change_summary}` → CANDIDATE |
 | POST `/kb/versions/{id}/shadow` | `fde` | CANDIDATE→SHADOW |
-| POST `/kb/versions/{id}/promote` | `fde` | CANDIDATE→ACTIVE (allowed producers only, doc 07 §1) or SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A typology draft's version is promoted as its draft is. Until a CANDIDATE producer exists (#120), a CANDIDATE is `409 INVALID_STATE_TRANSITION` |
+| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION` (shadow it first) |
 | POST `/kb/versions/{id}/rebase` | `fde` | "Recreate on current ACTIVE" → `KB_REBASE` job |
 | POST `/kb/versions/{id}/rollback` | `fde` | RETIRED→ACTIVE, `{reason}` |
 | POST `/kb/versions/{id}/reject` | `fde` | `{reason?}`; CANDIDATE or SHADOW → REJECTED. A typology draft's version: reject the draft (409 here) |
