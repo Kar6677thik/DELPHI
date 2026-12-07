@@ -80,10 +80,9 @@ export function KbPage() {
   const [params, setParams] = useSearchParams();
   const versions = useKbVersions();
   const asked = Number(params.get('v'));
-  const chosen =
-    Number.isInteger(asked) && versions.data?.items.some((v) => v.id === asked)
-      ? asked
-      : defaultVersion(versions.data);
+  // A version asked for by id is fetched on its own, so a link to one older than the listed
+  // page still opens it (#361); an unknown id shows the load error.
+  const chosen = Number.isInteger(asked) && asked > 0 ? asked : defaultVersion(versions.data);
   const kb = useKbContent(chosen);
   const error = versions.error ?? kb.error;
 
@@ -598,8 +597,9 @@ function Rollback({ versionId, activeId }: { versionId: number; activeId: number
           <div className="flex gap-2">
             <button
               type="button"
-              disabled={rollback.isPending}
+              disabled={rollback.isPending || reason.trim() === ''}
               onClick={() => {
+                if (reason.trim() === '') return; // cleared after the confirmation opened
                 rollback.mutate(reason.trim(), {
                   onSettled: () => {
                     setConfirming(false);
