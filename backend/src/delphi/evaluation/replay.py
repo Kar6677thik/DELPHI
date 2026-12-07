@@ -16,8 +16,9 @@ only when the ``PaymentOutcome`` is written.
 
 from __future__ import annotations
 
+import bisect
 import heapq
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from typing import Protocol
@@ -106,6 +107,57 @@ class Policy(Protocol):
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision: ...
 
 
+@dataclass(slots=True)
+class Inflow:
+    """The released or executed payments into one payee, as (initiated_at, payer customer),
+    kept sorted by time with the count of distinct customers among each prefix. A view then
+    answers "how many before t, from how many customers, and the first one" by bisection
+    instead of walking every payment (#302)."""
+
+    times: list[datetime] = field(default_factory=list)
+    customers: list[UUID] = field(default_factory=list)
+    distinct: list[int] = field(default_factory=lambda: [0])  # distinct[i]: among the first i
+    seen: set[UUID] = field(default_factory=set)
+
+    @staticmethod
+    def of(entries: Iterable[tuple[datetime, UUID]]) -> Inflow:
+        inflow = Inflow()
+        for at, customer in sorted(entries, key=lambda e: e[0]):  # stable: ties keep their order
+            inflow._append(at, customer)
+        return inflow
+
+    def copy(self) -> Inflow:
+        return Inflow(list(self.times), list(self.customers), list(self.distinct), set(self.seen))
+
+    def add(self, at: datetime, customer: UUID) -> None:
+        if not self.times or at >= self.times[-1]:
+            self._append(at, customer)  # the replay records in time order: the usual case
+            return
+        i = bisect.bisect_right(self.times, at)
+        entries = [*self.entries()]
+        entries.insert(i, (at, customer))
+        rebuilt = Inflow.of(entries)
+        self.times, self.customers = rebuilt.times, rebuilt.customers
+        self.distinct, self.seen = rebuilt.distinct, rebuilt.seen
+
+    def _append(self, at: datetime, customer: UUID) -> None:
+        self.times.append(at)
+        self.customers.append(customer)
+        self.seen.add(customer)
+        self.distinct.append(len(self.seen))
+
+    def entries(self) -> Iterable[tuple[datetime, UUID]]:
+        return zip(self.times, self.customers, strict=True)
+
+    def before(self, at: datetime) -> tuple[int, int, datetime | None]:
+        """The payments strictly before ``at``: how many, from how many customers, the first."""
+        n = bisect.bisect_left(self.times, at)
+        return n, self.distinct[n], self.times[0] if n else None
+
+
+_NO_INFLOW = Inflow()
+
+
 @dataclass
 class BankState:
     """One policy's copy of the bank (#123 plan §1 step 4)."""
@@ -120,13 +172,13 @@ class BankState:
     customers: Mapping[UUID, Customer] = field(default_factory=dict)
     merchants: frozenset[UUID] = frozenset()
     phone_risk: Mapping[UUID, str] = field(default_factory=dict)  # account → FRI category
-    # payee account → (initiated_at, payer customer) of its released or executed payments
-    paid_into: dict[UUID, list[tuple[datetime, UUID]]] = field(default_factory=dict)
+    # payee account → its released or executed payments, as (initiated_at, payer customer)
+    paid_into: dict[UUID, Inflow] = field(default_factory=dict)
     # What a fork shares with the bank it came from and never changes: the pairs paid, and the
     # payments into each payee, as of the history's end. ``paid`` and ``paid_into`` hold only
     # what this copy added since (#302: a forked replay worker then copies none of the history).
     paid_before: frozenset[tuple[UUID, UUID]] = frozenset()
-    paid_into_before: Mapping[UUID, Sequence[tuple[datetime, UUID]]] = field(default_factory=dict)
+    paid_into_before: Mapping[UUID, Inflow] = field(default_factory=dict)
 
     @staticmethod
     def at_history_end(dataset: Dataset) -> BankState:
@@ -160,11 +212,10 @@ class BankState:
         # A copy with nothing of its own yet (a ReplayBase's bank) passes its bases on as they
         # are: building new ones would walk, and so copy, every pair and payment again.
         paid_before = self.paid_before | self.paid if self.paid else self.paid_before
+        # A payee this copy recorded into holds the base's payments too (copied on its first
+        # record); copied again here, so this copy's later records never reach the fork.
         paid_into_before = (
-            {
-                **self.paid_into_before,
-                **{k: (*self.paid_into_before.get(k, ()), *v) for k, v in self.paid_into.items()},
-            }
+            {**self.paid_into_before, **{k: v.copy() for k, v in self.paid_into.items()}}
             if self.paid_into
             else self.paid_into_before
         )
@@ -180,8 +231,9 @@ class BankState:
     def _ever_paid(self, pair: tuple[UUID, UUID]) -> bool:
         return pair in self.paid or pair in self.paid_before
 
-    def _paid_into_payee(self, payee: UUID) -> Iterable[tuple[datetime, UUID]]:
-        return (*self.paid_into_before.get(payee, ()), *self.paid_into.get(payee, ()))
+    def _paid_into_payee(self, payee: UUID) -> Inflow:
+        own = self.paid_into.get(payee)
+        return own if own is not None else self.paid_into_before.get(payee, _NO_INFLOW)
 
     def view(self, item: StreamItem) -> PolicyView:
         p = item.payment
@@ -189,7 +241,9 @@ class BankState:
         customer = self.customer_of[p.payer_account_id]
         added = [t for t in self.saved.get((customer, p.payee_account_id), ()) if t <= at]
         listed_at = self.listed.get(p.payee_account_id)
-        earlier = [e for e in self._paid_into_payee(p.payee_account_id) if e[0] < at]
+        earlier, earlier_customers, first_paid = self._paid_into_payee(p.payee_account_id).before(
+            at
+        )
         first_seen = self.first_seen.get(p.device_id) if p.device_id is not None else None
         return PolicyView(
             payment_id=p.id,
@@ -213,9 +267,9 @@ class BankState:
             consent_call_status=self.customers[customer].consent_call_status,
             payee_is_merchant=p.payee_account_id in self.merchants,
             payee_phone_risk=self.phone_risk.get(p.payee_account_id),
-            payee_earlier_payments=len(earlier),
-            payee_earlier_customers=len({c for _, c in earlier}),
-            payee_first_payment_at=min((t for t, _ in earlier), default=None),
+            payee_earlier_payments=earlier,
+            payee_earlier_customers=earlier_customers,
+            payee_first_payment_at=first_paid,
         )
 
     def transfer(self, payer: UUID, payee: UUID, amount: int) -> bool:
@@ -229,23 +283,24 @@ class BankState:
 
     def record_payment(self, view: PolicyView) -> None:
         """A released stream payment counts for the payee's later BENEFICIARY_INTEL."""
-        self.paid_into.setdefault(view.payee_account_id, []).append(
-            (view.initiated_at, view.customer_id)
-        )
+        payee = view.payee_account_id
+        own = self.paid_into.get(payee)
+        if own is None:
+            base = self.paid_into_before.get(payee)
+            own = self.paid_into[payee] = base.copy() if base is not None else Inflow()
+        own.add(view.initiated_at, view.customer_id)
 
 
 COUNTED = frozenset({"RELEASED", "EXECUTED"})  # as the BENEFICIARY_INTEL adapter counts
 
 
-def _paid_into(
-    dataset: Dataset, customer_of: Mapping[UUID, UUID]
-) -> dict[UUID, list[tuple[datetime, UUID]]]:
+def _paid_into(dataset: Dataset, customer_of: Mapping[UUID, UUID]) -> dict[UUID, Inflow]:
     out: dict[UUID, list[tuple[datetime, UUID]]] = {}
     for p in dataset.history.payments:
         customer = customer_of.get(p.payer_account_id)
         if p.status in COUNTED and customer is not None:
             out.setdefault(p.payee_account_id, []).append((p.initiated_at, customer))
-    return out
+    return {payee: Inflow.of(entries) for payee, entries in out.items()}
 
 
 def _phone_risk(dataset: Dataset) -> dict[UUID, str]:
