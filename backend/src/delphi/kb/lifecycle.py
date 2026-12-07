@@ -7,8 +7,11 @@
   still be ACTIVE (``KB_STALE_PARENT``), enough shadow evaluations (``SHADOW_INSUFFICIENT``:
   ``scout.shadow_min_sessions``, ``…_demo`` in DEMO), and an approver the caller allows
   (``FOUR_EYES_REQUIRED``; the typology draft's editors for a draft, docs/11 §6).
-  CANDIDATE → ACTIVE directly is reserved for learning runs, question-bank approvals and
-  sensing-class updates (docs/07 §1), none of which exists yet, so a CANDIDATE is refused.
+  ``promote`` refuses a CANDIDATE: nothing moves a CANDIDATE to SHADOW.
+- **Activate a candidate:** CANDIDATE → ACTIVE directly (``activate_candidate``), which
+  docs/07 §1 allows for learning runs, question-bank approvals and sensing-class updates, each
+  behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
+  question-bank batch's CANDIDATE waits for its own guarded promotion.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
   becomes RETIRED.
 - **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
@@ -29,10 +32,12 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     Integer,
     MetaData,
     Table,
     Text,
+    cast,
     func,
     select,
     update,
@@ -40,6 +45,7 @@ from sqlalchemy import (
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Subquery
 
 from delphi.kb.question_variants import release_rejected
 from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
@@ -71,14 +77,16 @@ def lifecycle_lock(session: Session) -> None:
 
 
 def count_shadow_evaluations(session: Session, version_id: int) -> int:
+    """How many subjects (sessions and cases) the version was evaluated on: a subject evaluated
+    more than once counts once."""
     s = shadow_evaluations.c
-    return int(
-        session.execute(
-            select(func.count())
-            .select_from(shadow_evaluations)
-            .where(s.kb_version_id == version_id)
-        ).scalar_one()
+    subjects = (
+        select(s.subject_type, s.subject_id)
+        .where(s.kb_version_id == version_id)
+        .distinct()
+        .subquery()
     )
+    return int(session.execute(select(func.count()).select_from(subjects)).scalar_one())
 
 
 def shadow_minimum(active: StoredVersion, *, demo: bool) -> int:
@@ -139,9 +147,10 @@ def promote(
     status = KbStatus(target.status)
     if status is KbStatus.CANDIDATE:
         raise DelphiError(
-            f"KB version {version_id} is a CANDIDATE: shadow it first. Only learning runs, "
-            "question-bank approvals and sensing-class updates may go straight to ACTIVE "
-            "(docs/07 §1).",
+            f"KB version {version_id} is a CANDIDATE, and only a SHADOW version is promoted "
+            "this way. A CANDIDATE goes straight to ACTIVE only through its producer's guarded "
+            "promotion (docs/07 §1), which learning runs have and question-bank batches don't "
+            "have yet.",
             code=ProblemCode.INVALID_STATE_TRANSITION,
         )
     if status is not KbStatus.SHADOW:
@@ -188,6 +197,55 @@ def promote(
         entity_type="kb_version",
         entity_id=str(version_id),
         payload={"retired": active.id, "shadow_evaluations": have, "required": needed},
+    )
+    promoted = get_version(session, version_id)
+    assert promoted is not None
+    return promoted
+
+
+def activate_candidate(
+    session: Session,
+    clock: Clock,
+    version_id: int,
+    *,
+    by: UUID,
+    audit: dict[str, Any],
+) -> StoredVersion:
+    """CANDIDATE → ACTIVE directly (docs/07 §1), for the producers allowed to skip shadow. The
+    caller checks that the version is one of theirs, and its guard; ``audit`` goes in the audit
+    entry. 409 ``KB_STALE_PARENT`` once its parent is no longer ACTIVE."""
+    lifecycle_lock(session)
+    target = _locked(session, version_id)
+    if KbStatus(target.status) is not KbStatus.CANDIDATE:
+        raise _wrong_state(version_id, target.status, "CANDIDATE")
+    active = _active(session)
+    if target.parent_id != active.id:
+        raise DelphiError(
+            f"KB version {version_id} was built on version {target.parent_id}, but version "
+            f"{active.id} is ACTIVE now; recreate it on the current ACTIVE.",
+            code=ProblemCode.KB_STALE_PARENT,
+        )
+    now = clock.now()
+    _retire(session, active, now)  # first: exactly one ACTIVE (a partial unique index)
+    session.execute(
+        update(kb_versions)
+        .where(kb_versions.c.id == version_id)
+        .values(
+            status=KbStatus.ACTIVE.value,
+            approved_by=by,
+            activated_at=now,
+            version=target.version + 1,
+        )
+    )
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="kb.version.promoted",
+        entity_type="kb_version",
+        entity_id=str(version_id),
+        payload={"retired": active.id, "from": KbStatus.CANDIDATE.value, **audit},
     )
     promoted = get_version(session, version_id)
     assert promoted is not None
@@ -273,3 +331,99 @@ def shadow_version(session: Session) -> int | None:
     return session.execute(
         select(k.id).where(k.status == KbStatus.SHADOW.value)
     ).scalar_one_or_none()
+
+
+def _latest_evaluations(version_id: int) -> Subquery:
+    """Each subject's latest evaluation of the version, so a subject evaluated more than once
+    counts once."""
+    s = shadow_evaluations.c
+    return (
+        select(
+            s.id,
+            s.subject_type,
+            s.subject_id,
+            s.posterior,
+            s.decision,
+            s.would_select_first,
+            s.agrees,
+            s.at,
+        )
+        .where(s.kb_version_id == version_id)
+        .distinct(s.subject_type, s.subject_id)
+        .order_by(s.subject_type, s.subject_id, s.at.desc(), s.id.desc())
+        .subquery("latest")
+    )
+
+
+def _most_probable(posterior: Any) -> Any:
+    """The hypothesis a posterior makes the most probable; a tie goes to the first key in
+    alphabetical order, so the count is deterministic."""
+    entry = func.jsonb_each_text(posterior).table_valued("key", "value").alias("entry")
+    return (
+        select(entry.c.key)
+        .order_by(cast(entry.c.value, Float).desc(), entry.c.key)
+        .limit(1)
+        .scalar_subquery()
+    )
+
+
+def shadow_report(session: Session, version_id: int, *, disagreements: int = 50) -> dict[str, Any]:
+    """docs/11 §5's shadow report for one SHADOW (or since promoted) version, aggregated in
+    SQL over each subject's latest evaluation: the decision agreement rate with ACTIVE, the latest
+    disagreements, and how many subjects the new typology explains (its hypothesis the most
+    probable). Sources enabled only in the shadow were never asked while it was in shadow, so
+    their effect is not in these figures."""
+    version = get_version(session, version_id)
+    if version is None:
+        raise NotFoundError(f"No KB version {version_id}.")
+    parent = get_version(session, version.parent_id) if version.parent_id is not None else None
+    before = set(parent.kb.hypotheses) if parent is not None else set()
+    new = sorted(set(version.kb.hypotheses) - before)
+    shadow_only = sorted(
+        key
+        for key, src in version.kb.sources.items()
+        if src.enabled
+        and parent is not None
+        and key in parent.kb.sources
+        and not parent.kb.sources[key].enabled
+    )
+    latest = _latest_evaluations(version_id)
+    counts = session.execute(
+        select(
+            func.count().label("evaluations"),
+            func.count().filter(latest.c.agrees).label("agreeing"),
+            func.count().filter(_most_probable(latest.c.posterior).in_(new)).label("attributed"),
+        ).select_from(latest)
+    ).one()
+    rows = session.execute(
+        select(
+            latest.c.subject_type,
+            latest.c.subject_id,
+            latest.c.decision,
+            latest.c.would_select_first,
+            latest.c.at,
+        )
+        .where(~latest.c.agrees)
+        .order_by(latest.c.at.desc(), latest.c.id.desc())
+        .limit(disagreements)
+    ).all()
+    return {
+        "kb_version_id": version_id,
+        "status": version.status.value,
+        "evaluations": counts.evaluations,
+        "agreeing": counts.agreeing,
+        "agreement_rate": counts.agreeing / counts.evaluations if counts.evaluations else None,
+        "new_hypotheses": new,
+        "attributed_to_new": counts.attributed,
+        "disagreements": [
+            {
+                "subject_type": r.subject_type,
+                "subject_id": str(r.subject_id),
+                "shadow_decision": r.decision,
+                "would_select_first": r.would_select_first,
+                "at": r.at.isoformat(),
+            }
+            for r in rows
+        ],
+        "shadow_only_sources": shadow_only,
+    }

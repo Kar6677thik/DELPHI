@@ -269,11 +269,38 @@ draft.
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
 `delphi.scout.drafts` the draft's (`shadow_draft`, `promote_draft`, `reject_draft`), each in one
 transaction with its audit entries. Entering shadow needs a backtest of the draft's current
-revision and no other version in shadow. Promotion checks, in order: the draft is IN_SHADOW, the
-approver never edited it (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`),
-and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
-`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too. Recording the
-evaluations on live sessions and case updates is part B, and the page buttons part C.
+revision and no other version in shadow, and it names the draft version the engineer reviewed
+(`If-Match`): if anyone edited or backtested the draft since, the request is a 412
+`VERSION_CONFLICT`, so a click never shadows a revision the engineer did not see (#362).
+Promotion checks, in order: the draft is IN_SHADOW, the approver never edited it
+(`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`), and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
+`DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
+
+**Implementation (#119, part B).**
+
+- **What is stored.** With a version in shadow, every Guardian decision stores one
+  `shadow_evaluations` row (`delphi.guardian.shadow`). That covers fast-path sessions too, but
+  not the fail-safe (`ENGINE_ERROR`), which decides without running the engine.
+- **How the shadow decides.** Its prior is built from the session's stored `p_model` and `q`
+  under the shadow profile. Each completed probe's outcome updates it in order, and a source or
+  outcome the shadow lacks is skipped. Its decision is d*(posterior).
+- **`would_select_first`** is the shadow's greedy plan after the passive phase, `null` if it
+  would stop. The plan uses the shadow version's question bank and fairness cap.
+- **`agrees`** is exact equality with ACTIVE's decision, so `HOLD_FOR_REVIEW` against
+  `PROTECTIVE_HOLD` is a disagreement.
+- **Cost.** About five queries and one `plan_step`, in a savepoint inside the decision's
+  transaction. It runs before the payment, case and audit writes, so it holds none of their
+  locks. A failure rolls back only the savepoint and never blocks the decision. With nothing in
+  shadow it costs one indexed query.
+- **The shadow minimum** counts distinct subjects, so a subject evaluated twice counts once.
+- **The report.** `GET /typology-drafts/{id}/shadow-report` gives the report
+  (`kb.lifecycle.shadow_report`), aggregated in SQL over each subject's latest evaluation:
+  - the agreement rate;
+  - the latest disagreements;
+  - how many subjects the new typology explains (its hypothesis is the most probable, and a tie
+    goes to the first key alphabetically);
+  - the sources enabled only in the shadow. Evaluating cases on their updates is still to come; the page buttons
+are part C.
 
 ## 7. Demo story S-4 ("the reveal")
 

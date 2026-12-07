@@ -27,6 +27,7 @@ from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.kb.model import Language
 from delphi.kb.question_variants import (
+    BATCH_IDS_SHOWN,
     LANGUAGES,
     Decision,
     VariantRecord,
@@ -125,11 +126,20 @@ class ReviewRequest(BaseModel):
         max_length=VARIANT_MAX_CHARS,
         description="APPROVE only: the question text as approved, replacing the draft's",
     )
+    reason: str | None = Field(
+        default=None,
+        max_length=2000,
+        description="WITHDRAW only, and needed there: why the approval is taken back",
+    )
 
 
 class BatchView(BaseModel):
     kb_version_id: int
-    variant_ids: list[UUID]
+    variant_count: int
+    variant_ids: list[UUID] = Field(
+        description=f"The first {BATCH_IDS_SHOWN} of the variants' ids, oldest first;"
+        " variant_count says how many the version holds."
+    )
 
 
 def _platform(request: Request) -> Platform:
@@ -238,9 +248,11 @@ def generate_variants(
 def review_variant(
     variant_id: UUID, body: ReviewRequest, *, principal: Fde, request: Request
 ) -> VariantView:
-    """APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, audited.
-    404 for an unknown variant, 409 once it was reviewed, 422 for an edit on a rejection or an
-    edit with a link or a phone number (docs/15 §5)."""
+    """APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW
+    an APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the
+    next batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in
+    any other state, 422 for an edit on anything but an approval, an edit with a link or a phone
+    number (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         reviewed = review(
@@ -250,6 +262,7 @@ def review_variant(
             body.decision,
             reviewer=principal.user_id,
             edited_text=body.edited_text,
+            reason=body.reason,
         )
         originals = _originals(session, {reviewed.probe_key})
     return VariantView.of(reviewed, originals.get(reviewed.probe_key))
@@ -261,7 +274,8 @@ def approve_variants(
 ) -> JSONResponse:
     """docs/07 §9 "Approve batch": every APPROVED variant not yet included goes into one new
     CANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409
-    when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule."""
+    when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming
+    each variant at fault by its id, for the FDE to withdraw."""
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
@@ -270,6 +284,7 @@ def approve_variants(
         )
         return HTTPStatus.CREATED, {
             "kb_version_id": batch.kb_version_id,
+            "variant_count": batch.variant_count,
             "variant_ids": [str(i) for i in batch.variant_ids],
         }
 

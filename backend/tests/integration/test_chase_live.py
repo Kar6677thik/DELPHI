@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import json
 from dataclasses import replace
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -17,7 +17,11 @@ from delphi.api.security import Principal
 from delphi.chase.api import TracedOnly, placed_lien_totals, retrace_due
 from delphi.chase.tickets import ChaseRetraceJob
 from delphi.platform.jobs import JobContext
-from delphi.platform.locks import CHASE_RETRACE_LOCK_KEY, LIEN_ACCOUNT_LOCK_CLASS
+from delphi.platform.locks import (
+    CHASE_RETRACE_LOCK_KEY,
+    LIEN_ACCOUNT_LOCK_CLASS,
+    SIM_TICK_LOCK_KEY,
+)
 from delphi.sim.tick import advance_transfers
 
 from .test_cases import T0, Env, env, writer  # noqa: F401 - pytest fixtures
@@ -58,7 +62,7 @@ def _balance(e: Env, account: UUID) -> int:
 
 def _tick(e: Env) -> list[Any]:
     with e.owner.begin() as conn:
-        return advance_transfers(conn, e.clock.now(), held=placed_lien_totals)
+        return advance_transfers(conn, e.clock, held=placed_lien_totals)
 
 
 def test_the_ring_moves_on_around_the_lien_and_the_retrace_follows(
@@ -159,6 +163,7 @@ def test_a_retrace_takes_at_most_its_limit_and_skips_while_busy(
         tickets_per_run=10,
         retrace_batch=1,
         retrace_max_per_run=5,
+        candidates=TracedOnly(),
     )
     ctx: Any = JobContext.__new__(JobContext)
     env.clock.advance(timedelta(minutes=10))
@@ -205,10 +210,112 @@ def test_the_tick_holds_its_payers_lien_locks(env: Env) -> None:  # noqa: F811
     _schedule(env, payer, payee, 1_000, minutes=1)
     env.clock.advance(timedelta(minutes=2))
     with env.owner.begin() as conn:
-        assert len(advance_transfers(conn, env.clock.now(), held=placed_lien_totals)) == 1
+        assert len(advance_transfers(conn, env.clock, held=placed_lien_totals)) == 1
         with env.owner.connect() as other:
             free = other.execute(
                 text("SELECT pg_try_advisory_lock(:k, hashtext(:a))"),
                 {"k": LIEN_ACCOUNT_LOCK_CLASS, "a": str(payer)},
             ).scalar_one()
     assert free is False
+
+
+def test_a_tick_moves_nothing_while_another_tick_runs(env: Env) -> None:  # noqa: F811
+    """#323: one tick at a time, so a funding transfer and the one spending it never run out of
+    order in two overlapping ticks. The tick that finds the lock taken leaves the row due."""
+    payer, payee = _account(env, "DLPH", 10_000), _account(env, "XBK2", 0)
+    _schedule(env, payer, payee, 1_000, minutes=1)
+    env.clock.advance(timedelta(minutes=2))
+    with env.owner.connect() as other:
+        other.execute(text("SELECT pg_advisory_lock(:k)"), {"k": SIM_TICK_LOCK_KEY})
+        try:
+            assert _tick(env) == []
+        finally:
+            other.execute(text("SELECT pg_advisory_unlock(:k)"), {"k": SIM_TICK_LOCK_KEY})
+    assert _balance(env, payee) == 0
+    assert len(_tick(env)) == 1  # the next tick carries on
+    assert _balance(env, payee) == 1_000 * INR
+
+
+class _SteppingClock:
+    """Each read is a second later than the one before."""
+
+    def __init__(self, start: datetime) -> None:
+        self.reads: list[datetime] = []
+        self._next = start
+
+    def now(self) -> datetime:
+        self.reads.append(self._next)
+        self._next += timedelta(seconds=1)
+        return self.reads[-1]
+
+
+def test_a_tick_stamps_its_rows_after_locking_them(env: Env) -> None:  # noqa: F811
+    """#323: the rows a tick writes are stamped with a clock read after the due rows are locked,
+    not with the earlier due cutoff, so a seed committed in between never looks newer than them
+    (the reset deletes what was created after its marker)."""
+    payer, payee = _account(env, "DLPH", 10_000), _account(env, "XBK2", 0)
+    _schedule(env, payer, payee, 1_000, minutes=1)
+    clock = _SteppingClock(env.clock.now() + timedelta(minutes=2))
+    with env.owner.begin() as conn:
+        [moved] = advance_transfers(conn, clock, held=placed_lien_totals)
+    cutoff, stamp = clock.reads
+    assert stamp > cutoff
+    with env.owner.connect() as conn:
+        created = conn.execute(
+            text("SELECT created_at FROM bank.payments WHERE id = :i"), {"i": moved.schedule_id}
+        ).scalar_one()
+        done = conn.execute(
+            text("SELECT done_at FROM bank.sim_schedule WHERE id = :i"), {"i": moved.schedule_id}
+        ).scalar_one()
+    assert created == stamp and done == stamp
+
+
+def test_a_candidate_the_retrace_no_longer_finds_holds_no_taint_and_no_score(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#323: the internal mule sends all its money on. The re-trace finds it with the new holder,
+    and the old candidate keeps its row (a lien could point at it), now with taint 0 and no
+    score, so it is never ranked or recommended on what it held before."""
+    client, _ = writer
+    source, internal, _external = _scam(env)
+    op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+
+    class Ranked(TracedOnly):
+        """Scores every candidate, as #112's source does, so clearing the score shows."""
+
+        def candidates(self, *args: Any) -> Any:
+            return [
+                replace(
+                    c,
+                    p_present=0.5,
+                    p_mule=0.9,
+                    erv_paise=c.taint_paise,
+                    wrongful_cost_paise=0,
+                    net_paise=c.taint_paise,
+                    rank=n + 1,
+                    recommended=True,
+                )
+                for n, c in enumerate(super().candidates(*args))
+            ]
+
+    env.clock.advance(timedelta(minutes=3))
+    with env.sessions.begin() as s:
+        assert retrace_due(s, env.clock, Ranked(), limit=10) == 1
+    onward = _account(env, "DLPH", 0)
+    _schedule(env, internal, onward, 80_000, minutes=4)  # everything it holds, no lien
+    env.clock.advance(timedelta(minutes=10))  # past the visibility lag, as the test above
+    assert [m.moved_paise for m in _tick(env)] == [80_000 * INR]
+    with env.sessions.begin() as s:
+        assert retrace_due(s, env.clock, Ranked(), limit=10) == 1
+
+    view = client.get(f"/api/v1/chase/operations/{op['id']}").json()
+    rows = {c["account_id"]: c for c in view["candidates"]}
+    left = rows[str(internal)]
+    assert left["taint_paise"] == 0
+    for score in ("p_present", "p_mule", "erv_paise", "wrongful_cost_paise", "net_paise", "rank"):
+        assert left[score] is None, score
+    assert left["recommended"] is None
+    assert rows[str(onward)]["taint_paise"] == 80_000 * INR  # its new holder, ranked
+    assert rows[str(onward)]["recommended"] is True
+    assert view["candidates"][-1]["account_id"] == str(internal)  # unranked: listed last

@@ -82,8 +82,18 @@ parent's by more than 0.02 nats, unless the promoter adds an override reason.
   advisory lock 61 and its request lock 60 (doc 17), and bounds each statement
   (`statement_timeout`, `work_mem`, set after the run lock). A job stores at most one run
   (`learning_runs.job_id` is unique): a retried job returns the run it already stored.
-  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120). The
-  promotion guard is still to come.
+  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120).
+
+**Promotion (#120).** `POST /kb/versions/{id}/promote` takes a learning run's CANDIDATE straight
+to ACTIVE (`delphi.learning.promotion`, `kb.lifecycle.activate_candidate`). The guard compares the
+run's held-out log loss under the candidate with its parent's (ACTIVE when the run ran). It refuses
+with `409 LEARNING_GUARD` unless the body has an `override_reason` in two cases:
+- the candidate is worse by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (0.02 nats);
+- the run held nothing out, so its candidate could not be scored.
+
+The stale-parent rule applies (`KB_STALE_PARENT`). The audit entry records the run, both losses
+and the reason. A learning candidate put in shadow is promoted the usual way, on its shadow
+evidence. Any other CANDIDATE still goes through shadow.
 
 **Known limits.**
 - **A later label is not re-learned.** A subject learned under a weak early label, such as the
@@ -187,6 +197,20 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
 
 ## 6. Investigator trace analytics
 
-Doc 09 §5 metrics are computed by the `RUN_LEARNING` job and on page load (cached 60 s).
+Doc 09 §5 metrics are computed on page load (cached 60 s). The `RUN_LEARNING` job (#120) does
+not compute them yet. Page load is `GET /learning/trace-analytics` (doc 16, #122): `trace_analytics` in the
+Navigator's facade, which owns the trace tables, cached per api process. One refresh runs at a
+time per process, whatever its window. A request that finds no fresh view waits for the refresh
+in progress in the event loop, holding neither a worker thread nor a database connection, and then
+reuses its view (or runs the next refresh). After `DELPHI_TRACE_ANALYTICS_WAIT_S` (10 s) it gets
+429 `RATE_LIMITED` with `Retry-After`. Refreshes run on one dedicated thread, which releases the
+refresh lock when the refresh ends, even if its client has gone; a refresh cancelled before it
+starts releases the lock too. Each of a refresh's statements is cut off after
+`DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000) and sorts in at most 16 MB of `work_mem`, and
+a refresh cut off fails its request. So the analytics can't tie up the workers or the connections
+that sign-in and cases need. The timeout bounds each statement, not the whole refresh: the
+uncertainty figure streams the window's requested evidence records 500 at a time, so its time
+grows with the number of records in the window (up to 365 days). A refresh reads one snapshot (a
+read-only REPEATABLE READ transaction), so its figures always agree with each other.
 **Imitation learning from traces is out of scope** for the PoC (doc 01 §4). The traces are
 stored in a form that supports it later (ordered events with the shown ranks).

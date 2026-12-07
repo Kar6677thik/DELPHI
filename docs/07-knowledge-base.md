@@ -45,6 +45,9 @@ CANDIDATE ───┤                                   │                    
   (re-run the learning update, re-apply the question approvals, re-apply the typology draft, or
   re-apply the manual edit) and creates a new CANDIDATE/SHADOW. The stale version is marked
   REJECTED with the reason `superseded by rebase`. Changes are therefore never lost silently.
+  The one exception is a learning run. Its re-run learns only from subjects no run has learned
+  from yet, so the observations a stale or rejected learning candidate learned are dropped, not
+  learned again. doc 12 §2 lists this under its known limits.
   When a SHADOW version is promoted, any other CANDIDATE versions become stale by this rule.
 - Invariants, enforced by partial unique indexes: exactly one `ACTIVE`, at most one `SHADOW`.
 - Every session, case, evidence record and chase operation stores the `kb_version_id` it used.
@@ -418,15 +421,29 @@ KB v1 ships three approved English variants per probe.
   `PENDING_REVIEW` variant can be reviewed (else 409). An edit must pass doc 15 §5 rule 6 (no
   link, no phone number, 1–300 characters), and a rejection takes no edit (422). Each review is
   audited (`question_variant.reviewed`, with the original text when edited).
+- **Withdraw.** The same endpoint with `{decision: WITHDRAW, reason}` takes an approval back: an
+  APPROVED variant that no KB version holds yet becomes REJECTED, so the next batch can go ahead
+  without it. Any other variant is 409, one in a KB version included (reject that version
+  instead, and it waits for the next batch again). A withdrawal needs a reason, and only a
+  withdrawal takes one (422). It is audited (`question_variant.withdrawn`) with the reason and
+  what was approved: the text, the approver and the time.
 - **Approve batch** appends every APPROVED variant not yet included to the ACTIVE KB's question
   bank, APPROVED, with the next id in the probe's series (`PQ-te-1`, …), validates the result
-  as any KB version (doc 07 §3; `422 KB_VALIDATION_FAILED` otherwise), and stores it as a
-  CANDIDATE (parent = ACTIVE). The variants record the version (`included_in_kb_version`), so
-  the next batch has nothing to bundle until new ones are approved (409). Promotion is #119's.
-  There is no cap: each variant in a batch was approved one by one, and the version must hold
-  them all. `GET /question-bank/variants?status=APPROVED&included=false` lists what the next
-  batch would take. It locks `kb_versions` before the variants, the order the demo reset locks
-  them in, so the two never deadlock.
+  as any KB version (doc 07 §3), and stores it as a CANDIDATE (parent = ACTIVE). When the
+  result breaks a KB rule, or a variant's probe is no longer in the ACTIVE question bank, nothing
+  is stored: `422 KB_VALIDATION_FAILED` names each variant at fault by its id, with the rule, so
+  the FDE can withdraw it and batch the rest. The variants record the version
+  (`included_in_kb_version`), so the next batch has nothing to bundle until new ones are
+  approved (409). The batch has no cap: each variant in it was approved one by one, and the
+  version must hold them all. What grows with it is bounded: the included variants are updated
+  by id in one array parameter (`= ANY(:ids)`), and the response and the audit entry
+  (`question_variants.batched`) carry the count and the first 100 ids. `GET
+  /question-bank/variants?status=APPROVED&included=false` lists what the next batch would take.
+  It locks `kb_versions` before the variants, the order the demo reset locks them in, so the
+  two never deadlock.
+- **Promotion.** `POST /kb/versions/{id}/promote` refuses a batch's CANDIDATE
+  (`409 INVALID_STATE_TRANSITION`). §1 allows it straight to ACTIVE; that promotion comes as a
+  separate change, on `kb.lifecycle.activate_candidate`, with a question-bank guard.
 - **A rejected batch.** Rejecting a CANDIDATE or SHADOW version (#119) clears
   `included_in_kb_version` on the variants it included, in the same transaction, so they wait
   for the next batch again (§1's "never lost silently"). They stay APPROVED. A rebase, when it

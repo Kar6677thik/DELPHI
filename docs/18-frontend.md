@@ -34,7 +34,7 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/chase/:id` | Chase | all (write: `chase:write`) | doc 10 §7 |
 | `/scout` | Typology Scout | all (write: `fde`) | queue size, run button, clusters with distinguishing features |
 | `/scout/drafts/:id` | Typology draft editor | all (write: `fde`) | metadata form, likelihood row editor with live normalisation and ESS picker, source enablement, backtest report, shadow progress, promote/reject |
-| `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, promote/rollback |
+| `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, rollback (promotion is on the draft page) |
 | `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject |
 | `/learning` | Learning | all | learning runs and diff reports, OPE table, probe yield chart with alerts, trace analytics |
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
@@ -80,6 +80,22 @@ Below the tables, the doc 22 §6 charts (Recharts): genuine-hold rate against fr
 median and p90 resolution times, DELPHI's yield per probe, and label coverage. Each is a figure
 with a caption and a `role="img"` label that states its values; the charts take no keyboard focus
 (the figure is one image to assistive technology), and every value is also in the tables.
+
+**Learning (#122):** `/learning` shows the investigator trace analytics (doc 09 §5) from
+`GET /learning/trace-analytics?days=`, over the last 7, 30 (the default) or 90 days, with the
+window's dates in IST:
+- three figures, each with what it counts: the agreement rate with the console's top-ranked
+  source, the share of cases that stalled (with the stall threshold), and the uncertainty
+  reduced per investigator minute (bits over evidence minutes);
+- the order heatmap: a table with a row per source (most requested first) and a column per
+  position in the case, up to the furthest one requested. The last column reads "N+" when it
+  pools later requests. Each cell shows its count; its shade (one hue, the accent) only repeats
+  it;
+- the longest stalls, each linking to its case, and the median time to disposition by case type.
+
+A window with no investigator activity says so instead of showing empty tables. The api caches
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The learning runs and their
+diff reports (#120), the OPE table and the probe yield chart are added as their endpoints land.
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
@@ -127,8 +143,22 @@ with a caption and a `role="img"` label that states its values; the charts take 
   - Only CANDIDATE, DRAFT and BACKTESTED drafts can be edited. `scout.cluster.created` refreshes
     both pages; a job either page started refreshes them when it ends. Not every `job.updated`
     does (a `SIM_TICK` runs every few seconds).
+  - **Shadow and promotion** (#119, doc 11 §5–6), below the backtest: where the draft stands
+    in words; "Put revision N in shadow" for a draft backtested at its current revision;
+    "Promote to the KB in use" while it is in shadow, with the server's reason when refused
+    (four-eyes, too few shadow evaluations, a stale parent); a link to its KB version; and
+    "Reject the draft", enabled once a reason is typed. Actions are `fde` only.
+  - Promote and Reject ask for confirmation first, as the police alert does. Promote names the
+    version it retires and the one taking over. Reject says that a draft in shadow takes its
+    shadow version with it. Promote is disabled, with a line saying why, for an engineer who
+    edited the draft (four-eyes; the server checks it too). An open draft in shadow is re-read
+    like the others, so another engineer's promotion shows.
   - Not yet on the page: enabling a disabled source (the API takes `enabled_sources`), the loss
-    block, F3 stages and contexts, and shadow progress with promote/reject (#119).
+    block, F3 stages and contexts, and the shadow's progress (its evaluation count and report).
+- `/kb`: a RETIRED version that was once ACTIVE (`activated_at` set) shows a "Roll back" card
+  (`fde`). It takes a reason, then "Roll back to vN" asks for confirmation, naming the version it
+  retires, before it posts `POST /kb/versions/{id}/rollback`. The action stays pending until the
+  versions are read again, so a second click cannot post it twice.
 
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
 countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_breached`),
@@ -215,7 +245,8 @@ PDF" prints the page, with the app's navigation and the page's buttons left out 
 the printable page" opens the server's HTML version.
 
 **The knowledge base, read-only (part of #119):** `/kb` lists `GET /kb/versions` (status, change
-summary, "From vN" lineage) and opens the ACTIVE version, or the one in `?v=`. For it: the
+summary, "From vN" lineage) and opens the ACTIVE version, or the one in `?v=`, which is fetched on its own even when it is
+older than the listed page (#361). For it: the
 hypotheses with their descriptions (and the open-world Unexplained), every source grouped as
 passive checks, questions asked of the customer, and investigator evidence, each with its
 **separation** (the equal-weight Jensen–Shannon divergence of its likelihood rows, in bits: how far
@@ -224,7 +255,7 @@ approved English question, and its likelihood table (outcome × hypothesis, wash
 hypothesis colour); choosing an answer shows the belief that answer alone would leave from even
 odds, with each hypothesis's factor against its even share. That is an explainer, not the engine's
 update (which starts from the session's prior). A version with a parent shows `GET …/diff`;
-"Export as YAML" downloads `GET …/export`. Promote and rollback follow with the shadow evaluations.
+"Export as YAML" downloads `GET …/export`. The "Roll back" card is described with the routes above.
 
 **Admin (#231):** `/admin` opens with one readiness line, then a strip from `GET /status`: the
 dataset (with the seeding progress while it is made) and each sensing model's ACTIVE version,

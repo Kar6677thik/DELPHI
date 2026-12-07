@@ -32,7 +32,7 @@ from delphi.api.parsing import (
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
-from delphi.kb.lifecycle import lifecycle_lock
+from delphi.kb.lifecycle import lifecycle_lock, shadow_report
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
@@ -495,10 +495,16 @@ def shadow_typology_draft(
     draft_id: UUID,
     request: Request,
     principal: Annotated[Principal, Depends(require(Permission.FDE))],
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
     """docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
-    ACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,
-    or while another version is in shadow; 422 with `errors` if it breaks a KB rule."""
+    ACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer
+    reviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its
+    current revision, or while another version is in shadow; 422 with `errors` if it breaks a
+    KB rule."""
+    expected = if_match_version(
+        if_match, missing="Putting a draft in shadow needs an If-Match header with its ETag."
+    )
     platform = _platform(request)
     try:
         with platform.sessions.begin() as session:
@@ -508,7 +514,14 @@ def shadow_typology_draft(
             active = active_version(session)
             if active is None:
                 raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
-            row = shadow_draft(session, platform.clock, active, draft_id, by=principal.user_id)
+            row = shadow_draft(
+                session,
+                platform.clock,
+                active,
+                draft_id,
+                expected_version=expected,
+                by=principal.user_id,
+            )
             view = _draft_view(row, active.kb)
     except DraftInvalidError as err:
         return problem(
@@ -560,3 +573,41 @@ def reject_typology_draft(
         )
         view = _draft_view(row, _kb(session))
     return _with_etag(view)
+
+
+class ShadowDisagreementView(BaseModel):
+    subject_type: str
+    subject_id: UUID
+    shadow_decision: str
+    would_select_first: str | None
+    at: datetime
+
+
+class ShadowReportView(BaseModel):
+    kb_version_id: int
+    status: str
+    evaluations: int
+    agreeing: int
+    agreement_rate: float | None
+    new_hypotheses: list[str]
+    attributed_to_new: int  # evaluations whose most probable hypothesis is a new one
+    disagreements: list[ShadowDisagreementView]  # the latest 50
+    # Enabled only in the shadow: never asked while it was in shadow (docs/11 §5).
+    shadow_only_sources: list[str]
+
+
+@router.get("/typology-drafts/{draft_id}/shadow-report")
+def read_shadow_report(
+    draft_id: UUID,
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+) -> ShadowReportView:
+    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+    an unknown draft, 409 for one that never entered shadow."""
+    with _platform(request).sessions() as session:
+        row = get_draft(session, draft_id)
+        if row.shadow_kb_version_id is None:
+            raise DelphiError(
+                "This draft has not been in shadow.", code=ProblemCode.INVALID_STATE_TRANSITION
+            )
+        return ShadowReportView.model_validate(shadow_report(session, row.shadow_kb_version_id))

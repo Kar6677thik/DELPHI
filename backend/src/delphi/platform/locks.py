@@ -32,6 +32,7 @@ EVALUATION_REQUEST_LOCK_KEY = 58  # queuing RUN_EVALUATION: one evaluation at a 
 KB_LIFECYCLE_LOCK_KEY = 59  # entering shadow, promotion, rollback: one at a time (docs/07 §1)
 LEARNING_REQUEST_LOCK_KEY = 60  # queuing RUN_LEARNING: one learning run at a time (docs/12 §2)
 LEARNING_RUN_LOCK_KEY = 61  # running RUN_LEARNING: one run reads and records at a time
+SIM_TICK_LOCK_KEY = 62  # SIM_TICK's transfers: one tick at a time, so they run in due order
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -53,4 +54,5 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "kb_lifecycle": KB_LIFECYCLE_LOCK_KEY,
     "learning_request": LEARNING_REQUEST_LOCK_KEY,
     "learning_run": LEARNING_RUN_LOCK_KEY,
+    "sim_tick": SIM_TICK_LOCK_KEY,
 }

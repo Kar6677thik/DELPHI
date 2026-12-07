@@ -302,7 +302,7 @@ def test_live_transfers_due_before_the_seed_are_reset_too(seeded: Bank) -> None:
     before = _state(seeded)
     seeded.clock.advance(timedelta(minutes=1))
     with seeded.sim.begin() as conn:
-        moved = advance_transfers(conn, seeded.clock.now(), held=lambda _conn, _ids: {})
+        moved = advance_transfers(conn, seeded.clock, held=lambda _conn, _ids: {})
     executed = [m.schedule_id for m in moved if m.moved_paise > 0]
     assert executed
     with seeded.owner.connect() as conn:

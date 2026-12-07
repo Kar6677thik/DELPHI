@@ -251,6 +251,8 @@ def _check_variants(
     for v in variants.variants:
         if not v.text.strip():  # the schema refuses "", and this blank text too (#307 review)
             failures.append(f"{v.language}: the question is empty")
+        if any(not o.text.strip() for o in v.options):  # an option's label too (#307 review)
+            failures.append(f"{v.language}: an option's text is empty")
         if sorted(o.key for o in v.options) != source_keys:
             failures.append(f"{v.language}: option keys differ from the source's")
         for text in [v.text, *(o.text for o in v.options)]:

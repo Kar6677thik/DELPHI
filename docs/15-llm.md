@@ -112,7 +112,7 @@ Option keys MUST equal the source probe's keys exactly.
    `llm/validators.py`.
 5. **Length** ≤ 400 chars (narrative), ≤ 1,200 chars (case summary).
 6. **Question variants**: option keys match exactly; the text has no URLs and no phone numbers;
-   the text is not blank and at most 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
+   the question and each option label are not blank, and the text is at most 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
    or more letters); a phone number is ten or more digits, in any script, grouped by spaces, dots,
    dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass, when a
    date or time stands on its own: a date and its time together (`29.11.2026 (5.30 pm)`) with no

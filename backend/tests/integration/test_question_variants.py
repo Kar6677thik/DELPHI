@@ -27,7 +27,7 @@ from delphi.kb.question_variants import (
     canonical_variant,
     question_variants,
 )
-from delphi.kb.store import KbStatus, active_version, ensure_kb_v1, get_version
+from delphi.kb.store import KbStatus, active_version, ensure_kb_v1, get_version, insert_version
 from delphi.llm.port import LlmRequest, LlmResult, LlmStatus
 from delphi.llm.schemas import QuestionVariant, QuestionVariants, VariantOption
 from delphi.llm.service import LlmService
@@ -386,6 +386,175 @@ def test_rejecting_a_batch_puts_its_variants_back_in_the_next_one(env: Env) -> N
     assert again.status_code == 201, again.text
     assert again.json()["variant_ids"] == [te["id"]]
     assert again.json()["kb_version_id"] != first
+
+
+def _approved_row(env: Env, *, probe_key: str = PROBE, keys: list[str] | None = None) -> str:
+    """An APPROVED Hindi variant written straight to the table, after the drafted ones: one the
+    ACTIVE KB no longer fits (other option keys, or a probe it dropped)."""
+    variant_id = uuid4()
+    options = [{"key": k, "text": k.lower()} for k in keys or [o.key for o in SOURCE.options]]
+    with env.engine.begin() as conn:
+        conn.execute(
+            question_variants.insert().values(
+                id=variant_id,
+                probe_key=probe_key,
+                language="hi",
+                text="यह भुगतान किसलिए है?",
+                options=options,
+                status="APPROVED",
+                generated_by="HUMAN",
+                reviewed_by=FDE.user_id,
+                reviewed_at=T0,
+                created_at=T0 + timedelta(minutes=1),
+            )
+        )
+    return str(variant_id)
+
+
+def test_an_approval_is_withdrawn_before_a_batch_holds_it(env: Env) -> None:
+    """#307 review: the FDE takes an approval back, with a reason, and the next batch goes ahead
+    without it. The audit entry keeps what was approved: the text, the approver, the time."""
+    env.job(FakeLlm(), ["te", "hi"])
+    te, hi = _by_language(env.pending(), "te", "hi")
+    env.review(te["id"], decision="APPROVE")
+    env.review(hi["id"], decision="APPROVE")
+    withdrawn = env.review(te["id"], decision="WITHDRAW", reason="  Reads as a threat.  ")
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert withdrawn.json()["status"] == "REJECTED"
+    assert withdrawn.json()["included_in_kb_version"] is None
+    with env.engine.connect() as conn:
+        [audited] = conn.execute(
+            select(audit_log.c.entity_id, audit_log.c.actor_id, audit_log.c.payload).where(
+                audit_log.c.action == "question_variant.withdrawn"
+            )
+        ).all()
+    assert (audited.entity_id, audited.actor_id) == (te["id"], str(FDE.user_id))
+    approved_at = datetime.fromisoformat(audited.payload.pop("approved_at"))
+    assert approved_at == T0
+    assert audited.payload == {
+        "reason": "Reads as a threat.",
+        "probe_key": PROBE,
+        "language": "te",
+        "text": te["text"],
+        "approved_by": str(FDE.user_id),
+    }
+    batch = env.approve_batch()
+    assert batch.status_code == 201, batch.text
+    assert (batch.json()["variant_count"], batch.json()["variant_ids"]) == (1, [hi["id"]])
+    # Once only, and never a variant that a KB version holds: that version is rejected instead.
+    assert env.review(te["id"], decision="WITHDRAW", reason="again").status_code == 409
+    held = env.review(hi["id"], decision="WITHDRAW", reason="too late")
+    assert held.status_code == 409 and "Reject that version" in held.json()["detail"]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"decision": "WITHDRAW"},
+        {"decision": "WITHDRAW", "reason": "   "},
+        {"decision": "WITHDRAW", "reason": "x" * 2001},
+        {"decision": "WITHDRAW", "reason": "Wrong register", "edited_text": "Why?"},
+        {"decision": "APPROVE", "reason": "Fine"},
+        {"decision": "REJECT", "reason": "Wrong"},
+    ],
+)
+def test_a_withdrawal_needs_a_reason_and_only_a_withdrawal_takes_one(
+    env: Env, body: dict[str, Any]
+) -> None:
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    refused = env.review(te["id"], **body)
+    assert refused.status_code == 422, refused.text
+    assert env.client.get(f"{URL}/variants/{te['id']}").json()["status"] == "APPROVED"
+
+
+def test_only_an_approved_variant_is_withdrawn(env: Env) -> None:
+    env.job(FakeLlm(), ["te", "hi"])
+    te, hi = _by_language(env.pending(), "te", "hi")
+    assert env.review(te["id"], decision="WITHDRAW", reason="Not yet").status_code == 409
+    env.review(hi["id"], decision="REJECT")
+    assert env.review(hi["id"], decision="WITHDRAW", reason="Twice").status_code == 409
+    assert env.review(str(uuid4()), decision="WITHDRAW", reason="Who?").status_code == 404
+    assert [v["id"] for v in env.pending()] == [te["id"]]
+
+
+def test_a_batch_that_breaks_a_kb_rule_names_its_variants_by_id(env: Env) -> None:
+    """#307 review: the 422 names each variant at fault by the id the FDE withdraws it by, not
+    the ``variant_id`` the batch gave it; once it is withdrawn, the rest batch."""
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    bad = _approved_row(env, keys=["FAMILY_OR_FRIEND"])
+    refused = env.approve_batch()
+    assert refused.status_code == 422, refused.text
+    problem = refused.json()
+    assert problem["code"] == "KB_VALIDATION_FAILED"
+    assert f"variant {bad} ({PROBE}, hi): [QUESTION_OPTIONS_MISMATCH]" in problem["detail"]
+    assert te["id"] not in problem["detail"] and ".yaml:" not in problem["detail"]
+    assert all(r.included_in_kb_version is None for r in _rows(env))  # nothing stored
+    withdrawn = env.review(bad, decision="WITHDRAW", reason="Options don't match the probe")
+    assert withdrawn.status_code == 200, withdrawn.text
+    batch = env.approve_batch()
+    assert batch.status_code == 201, batch.text
+    assert batch.json()["variant_ids"] == [te["id"]]
+
+
+def test_a_variant_whose_probe_the_active_kb_lacks_is_named_by_id(env: Env) -> None:
+    gone = _approved_row(env, probe_key="NO_SUCH_PROBE")
+    refused = env.approve_batch()
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "KB_VALIDATION_FAILED"
+    assert f"{gone} (NO_SUCH_PROBE, hi)" in refused.json()["detail"]
+
+
+def test_a_batch_counts_every_variant_and_lists_the_first_ids(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#307 review: the response and the audit entry carry the count and at most
+    ``BATCH_IDS_SHOWN`` ids, oldest first; the version and the rows hold them all."""
+    monkeypatch.setattr("delphi.kb.question_variants.BATCH_IDS_SHOWN", 1)
+    env.job(FakeLlm(), ["te", "hi"])
+    for v in env.pending():
+        env.review(v["id"], decision="APPROVE")
+    reply = env.approve_batch()
+    assert reply.status_code == 201, reply.text
+    oldest_first = [str(r.id) for r in _rows(env)]
+    assert reply.json()["variant_count"] == 2
+    assert reply.json()["variant_ids"] == oldest_first[:1]
+    assert {r.included_in_kb_version for r in _rows(env)} == {reply.json()["kb_version_id"]}
+    with env.engine.connect() as conn:
+        payload = conn.execute(
+            select(audit_log.c.payload).where(audit_log.c.action == "question_variants.batched")
+        ).scalar_one()
+    assert payload == {"variant_count": 2, "variant_ids": oldest_first[:1]}
+
+
+def test_a_variant_approved_during_a_batch_waits_for_the_next(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#307 review: the batch marks the rows it locked, by id. A variant approved after its
+    select is APPROVED and unincluded too, but the new version doesn't hold it, so it must stay
+    unincluded: marking by status would strand it in a version without it."""
+    env.job(FakeLlm(), ["te", "hi"])
+    te, hi = _by_language(env.pending(), "te", "hi")
+    env.review(te["id"], decision="APPROVE")
+
+    def approve_hi_meanwhile(*args: Any, **kwargs: Any) -> int:
+        with env.engine.begin() as conn:  # another transaction, committed mid-batch
+            conn.execute(
+                question_variants.update()
+                .where(question_variants.c.id == UUID(hi["id"]))
+                .values(status="APPROVED", reviewed_by=FDE.user_id, reviewed_at=T0)
+            )
+        return insert_version(*args, **kwargs)
+
+    monkeypatch.setattr("delphi.kb.question_variants.insert_version", approve_hi_meanwhile)
+    reply = env.approve_batch()
+    assert reply.status_code == 201, reply.text
+    assert reply.json()["variant_ids"] == [te["id"]]
+    late = env.client.get(f"{URL}/variants/{hi['id']}").json()
+    assert (late["status"], late["included_in_kb_version"]) == ("APPROVED", None)
 
 
 def test_approve_batch_takes_the_kb_versions_before_the_variants(env: Env) -> None:
