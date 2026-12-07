@@ -563,3 +563,25 @@ def test_payments_and_stories_are_refused_while_a_reset_is_pending(
         assert refused.status_code == 409, refused.text
         assert refused.json()["code"] == "INVALID_STATE_TRANSITION"
         assert "demo reset is in progress" in refused.json()["detail"]
+
+
+def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None:
+    """#356: `probe_yield_daily` is keyed by a UTC day, and the marker's day may hold yields of
+    runs after the marker, so it goes too; the next PROBE_YIELD_DAILY rebuilds it."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    day = marker.astimezone(UTC).date()
+    with seeded.owner.begin() as conn:
+        for d in (day - timedelta(days=1), day, day + timedelta(days=1)):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.probe_yield_daily (source_key, day, n,"
+                    " mean_info_yield_bits) VALUES ('CALL_STATUS', :d, 3, 0.5)"
+                ),
+                {"d": d},
+            )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kept = conn.execute(text("SELECT day FROM delphi.probe_yield_daily")).scalars().all()
+    assert kept == [day - timedelta(days=1)]

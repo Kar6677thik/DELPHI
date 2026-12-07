@@ -33,7 +33,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Engine, column, func, or_, select, table, text, update
@@ -60,6 +60,9 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
     # A learning run before its CANDIDATE version (#120); its contributions go with it.
     ("delphi.learning_runs", "created_at"),
+    # Rebuilt from probe_runs by PROBE_YIELD_DAILY (#356): a UTC day, so the marker's day goes
+    # too, and the next run rebuilds it from the runs the reset kept.
+    ("delphi.probe_yield_daily", "day"),
     # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
     # version's evaluations of deleted sessions and cases are demo data too).
     ("delphi.shadow_evaluations", "at"),
@@ -99,6 +102,8 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("bank.customers", "created_at"),
     ("bank.sim_phone_risk", "created_at"),
 )
+# RESET_TABLES columns that hold a UTC date, not a time: their rows from the marker's day on go.
+DAY_COLUMNS: frozenset[str] = frozenset({"day"})
 # Demo data deleted with a parent in RESET_TABLES (ON DELETE CASCADE), never by its own time.
 CASCADED_TABLES: frozenset[str] = frozenset(
     {
@@ -245,7 +250,11 @@ def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
     for name, created in RESET_TABLES:
         schema, table_name = name.split(".")
         t = table(table_name, column(created), schema=schema)
-        done = session.execute(t.delete().where(t.c[created] > marker))
+        if created in DAY_COLUMNS:  # its marker day may hold rows from after the marker
+            after = t.c[created] >= marker.astimezone(UTC).date()
+        else:
+            after = t.c[created] > marker
+        done = session.execute(t.delete().where(after))
         deleted[name] = int(done.rowcount)  # type: ignore[attr-defined]
     return deleted
 

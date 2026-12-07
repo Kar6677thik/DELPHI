@@ -71,9 +71,10 @@ minutes; LLM fallback rate > 50% over the last 20 calls; `PROBE_YIELD_DEGRADED`;
 **Implementation (#126).** `GET /metrics/summary` computes the alerts on request:
 - `JOB_FAILURES`: FAILED jobs that finished in the last hour;
 - `JOBS_QUEUED`: QUEUED jobs whose `run_after` is more than 10 minutes ago;
-- `LLM_FALLBACK`: more than half of the last 20 `llm_calls` rows are template rows while a model provider is in use (template mode alone raises nothing).
+- `LLM_FALLBACK`: more than half of the last 20 `llm_calls` rows are template rows while a model provider is in use (template mode alone raises nothing);
+- `PROBE_YIELD_DEGRADED` (#356): the sources whose probe yield is degraded on the clock's UTC day, from `probe_yield_daily` (doc 12 §5). It is computed by `delphi.learning`, which the platform doesn't import, so the metrics route adds it.
 
-The backup age (it needs `ops_backup_runs`), the outbox lag (it needs the publisher's position) and `PROBE_YIELD_DEGRADED` (#121) are listed as `alerts_not_tracked`, so a quiet banner is not read as all-clear.
+The backup age (it needs `ops_backup_runs`) and the outbox lag (it needs the publisher's position) are listed as `alerts_not_tracked`, so a quiet banner is not read as all-clear.
 
 ## 5. Deployment verification
 

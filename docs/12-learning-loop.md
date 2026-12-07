@@ -195,6 +195,26 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
   - the yield falls only for sessions whose prior leans GENUINE. Where the prior already leans
     DA, a coached answer is a surprise, and the yield rises.
 
+**The job and its readers (#356).**
+- **Which observations count:** Guardian's COMPLETED `probe_runs`, passive and active, each
+  under its `probe_key`. The Navigator's `evidence_records` don't count. They have other sources
+  and another population; if needed, they get their own source keys later.
+- **Which day:** the UTC calendar day of the run's `completed_at`, which the platform clock
+  stamps (the sim clock in DEMO time mode). "Today" comes from the same clock, so coaching shows
+  up within sim-days in DEMO.
+- **`PROBE_YIELD_DAILY`** (daily, 00:15 IST, doc 04 §5.4) rebuilds the
+  `recent_days + baseline_days` (35) UTC days up to today, which is all `drift_alerts` reads for
+  today. It replaces those `probe_yield_daily` rows in one transaction, so a re-run changes
+  nothing and a deleted run leaves no row behind. Older rows stay as the last run left them.
+  Then it sets `delphi_probe_yield_degraded{source_key}` (doc 20) to 1 for each source degraded
+  today, and to 0 for the others.
+- **Alerts are not stored.** `drift_alerts` recomputes them from the rows when they are read:
+  - the Overview raises `PROBE_YIELD_DEGRADED` for the sources degraded today (doc 20 §4);
+  - `GET /learning/probe-yield` (doc 16) returns the window's rows and every alert day in it.
+  A re-run or a demo reset can't leave a stale alert behind.
+- **The demo reset** deletes the rows from its marker's UTC day on. The next run rebuilds them
+  from the runs the reset kept.
+
 ## 6. Investigator trace analytics
 
 Doc 09 §5 metrics are computed on page load (cached 60 s). The `RUN_LEARNING` job (#120) does
