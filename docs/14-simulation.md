@@ -566,11 +566,19 @@ comes next.
 - **Payer.** An active home-bank customer who is not a persona (§6).
 - **Genuine routine.** One of the customer's saved payees, uniformly, on their newest device, with
   the routine's amount and channel for the payee's type (§3).
-- **Fraud.** A layer-1 mule, saved as the customer's payee minutes before (`payee_lead_minutes`):
-  - ATO pays from a new phone first seen at that saving and drains `drain_share` of the balance;
+- **Fraud.** A layer-1 mule the customer has not saved yet, saved as their payee minutes before
+  (`payee_lead_minutes`) and labelled "Family N" like any person payee (N: its place among all
+  the customer's payees, §4):
+  - ATO pays from a new phone, first seen at the attacker's login from another city 30–300 s
+    before the saving, and drains `drain_share` of the balance;
   - digital arrest sends `balance_share` of the balance;
   - investment sends a first deposit, capped at `max_balance_share`;
   - digital-arrest and investment victims are coached at `coached_victims.share` (§5.2).
+- **Login.** Every session starts with a login `login_lead_s` before (§4), from the session's
+  device: from home, except an ATO's (above). It is never before the device was first seen,
+  nor at or before the seed's marker, since the demo reset deletes `login_events` by `at` (§10).
+- **Nothing for a skipped draw.** A draw with no payer, payee, device or balance makes no
+  payment, and every check runs before the first write, so it writes nothing.
 - **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
   telemetry comes from the scenario's targets (§5.1), and its scenario instance and
   `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw

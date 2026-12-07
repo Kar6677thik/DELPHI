@@ -3,12 +3,14 @@ payment with its telemetry and ground truth, paid as its scenario pays, never by
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterator
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from typing import Any
 from uuid import uuid5
 
 import pytest
-from sqlalchemy import Engine, select
+from sqlalchemy import Connection, Engine, Row, Table, func, select
 
 from delphi.kb.model import KnowledgeBase
 from delphi.platform.clock import FixedClock
@@ -22,7 +24,15 @@ from delphi.sim.background import (
     BackgroundPayment,
     make_background_payment,
 )
-from delphi.sim.bank import accounts, customers, devices, payees, payments, session_telemetry
+from delphi.sim.bank import (
+    accounts,
+    customers,
+    devices,
+    login_events,
+    payees,
+    payments,
+    session_telemetry,
+)
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.jobs import register_sim_jobs
 from delphi.sim.response_models import load_config
@@ -141,23 +151,23 @@ def test_a_fraud_pays_a_layer_one_mule_saved_minutes_before(
             customer = conn.execute(
                 select(accounts.c.customer_id).where(accounts.c.id == m.payer_account_id)
             ).scalar_one()
-            added = (
-                conn.execute(
-                    select(payees.c.added_at).where(
-                        payees.c.customer_id == customer, payees.c.account_id == m.payee_account_id
-                    )
+            # A mule the payer had not saved: saved now, minutes before, as a family payee.
+            saved = conn.execute(
+                select(payees.c.added_at, payees.c.label).where(
+                    payees.c.customer_id == customer, payees.c.account_id == m.payee_account_id
                 )
-                .scalars()
-                .all()
-            )
-            assert added and min(added) <= T0
+            ).one()
+            assert T0 - timedelta(minutes=30) <= saved.added_at < T0
+            assert re.fullmatch(r"Family \d+", saved.label)
             device = conn.execute(
                 select(devices.c.first_seen_at)
                 .join(payments, payments.c.device_id == devices.c.id)
                 .where(payments.c.id == m.payment_id)
             ).scalar_one()
-            if scenario is ScenarioType.ATO:  # the attacker's phone, new at the payee's saving
-                assert device > T0.replace(hour=5)
+            login = _login(conn, m)
+            if scenario is ScenarioType.ATO:
+                # The attacker's new phone, first seen at its login, before the mule is saved.
+                assert device == login.at < saved.added_at
             truth = conn.execute(
                 select(payment_truth.c.hypothesis_key, payment_truth.c.coached).where(
                     payment_truth.c.payment_id == m.payment_id
@@ -166,6 +176,62 @@ def test_a_fraud_pays_a_layer_one_mule_saved_minutes_before(
             assert truth.hypothesis_key == scenario.value
             if scenario is ScenarioType.ATO:
                 assert not truth.coached
+
+
+def _login(conn: Connection, m: BackgroundPayment) -> Row[Any]:
+    """The payment's session login (docs/14 §4): from the payment's device, before it."""
+    login = conn.execute(
+        select(login_events).where(
+            login_events.c.id == uuid5(BACKGROUND_ID_NAMESPACE, f"{m.payment_id}:login")
+        )
+    ).one()
+    paid = conn.execute(select(payments).where(payments.c.id == m.payment_id)).one()
+    assert login.device_id == paid.device_id
+    assert login.at < T0
+    home = conn.execute(
+        select(customers.c.home_city)
+        .join(accounts, accounts.c.customer_id == customers.c.id)
+        .where(accounts.c.id == m.payer_account_id)
+    ).scalar_one()
+    # An attacker logs in from another city; everyone else from home.
+    assert (login.city != home) == (m.scenario is ScenarioType.ATO)
+    return login
+
+
+def test_every_session_starts_with_a_login(sim: Engine, kb: KnowledgeBase) -> None:
+    made = _make(sim, kb, "logins")
+    with sim.connect() as conn:
+        for m in made:
+            _login(conn, m)
+
+
+def test_a_skipped_draw_writes_nothing(
+    sim: Engine, kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A fraud draw with no device to pay from makes no payment, and saves no payee (#379)."""
+    monkeypatch.setattr(
+        background, "draw_scenario", lambda rng, config: ScenarioType.APP_DIGITAL_ARREST
+    )
+    monkeypatch.setattr(background, "_newest_device", lambda conn, customer_id, at: None)
+    config, models = load_generator_config(), load_config()
+    with sim.begin() as conn:
+        before = [_count(conn, t) for t in (payees, devices, login_events, payments)]
+        made = make_background_payment(
+            conn,
+            keyed_rng(1, "background-test", "skipped"),
+            payment_id=uuid5(BACKGROUND_ID_NAMESPACE, "skipped"),
+            at=T0,
+            config=config,
+            targets=models.telemetry_targets,
+            thresholds=kb.config.classifiers,
+            coached_share=models.coached_victims.share,
+        )
+        assert made is None
+        assert [_count(conn, t) for t in (payees, devices, login_events, payments)] == before
+
+
+def _count(conn: Connection, t: Table) -> int:
+    return int(conn.execute(select(func.count()).select_from(t)).scalar_one())
 
 
 def test_a_retry_makes_the_same_payments(sim: Engine, kb: KnowledgeBase) -> None:
