@@ -3599,6 +3599,51 @@
         }
       }
     },
+    "/api/v1/learning/trace-analytics": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Trace Analytics",
+        "operationId": "read_trace_analytics_api_v1_learning_trace_analytics_get",
+        "parameters": [
+          {
+            "name": "days",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 365,
+              "minimum": 1,
+              "default": 30,
+              "title": "Days"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TraceAnalyticsView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -3647,6 +3692,36 @@
   },
   "components": {
     "schemas": {
+      "AgreementView": {
+        "properties": {
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          },
+          "top_ranked": {
+            "type": "integer",
+            "title": "Top Ranked"
+          },
+          "rate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Rate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "requests",
+          "top_ranked",
+          "rate"
+        ],
+        "title": "AgreementView"
+      },
       "AlertAction": {
         "type": "string",
         "enum": [
@@ -5291,6 +5366,29 @@
         "title": "DispositionRequest",
         "description": "docs/16: `{decision, typology?, confidence (1–5), note?, override_rationale?}`."
       },
+      "DispositionTimeView": {
+        "properties": {
+          "case_type": {
+            "type": "string",
+            "title": "Case Type"
+          },
+          "disposed": {
+            "type": "integer",
+            "title": "Disposed"
+          },
+          "median_minutes": {
+            "type": "number",
+            "title": "Median Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_type",
+          "disposed",
+          "median_minutes"
+        ],
+        "title": "DispositionTimeView"
+      },
       "DraftIssue": {
         "properties": {
           "path": {
@@ -6630,6 +6728,29 @@
           "started_at"
         ],
         "title": "HealthView"
+      },
+      "HeatmapCellView": {
+        "properties": {
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "position": {
+            "type": "integer",
+            "title": "Position"
+          },
+          "requests": {
+            "type": "integer",
+            "title": "Requests"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_key",
+          "position",
+          "requests"
+        ],
+        "title": "HeatmapCellView"
       },
       "Ineligible": {
         "type": "string",
@@ -8757,6 +8878,68 @@
         ],
         "title": "SharedEntity"
       },
+      "StalledCaseView": {
+        "properties": {
+          "case_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Case Id"
+          },
+          "longest_gap_minutes": {
+            "type": "number",
+            "title": "Longest Gap Minutes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "case_id",
+          "longest_gap_minutes"
+        ],
+        "title": "StalledCaseView"
+      },
+      "StallsView": {
+        "properties": {
+          "stall_minutes": {
+            "type": "number",
+            "title": "Stall Minutes"
+          },
+          "cases": {
+            "type": "integer",
+            "title": "Cases"
+          },
+          "stalled": {
+            "type": "integer",
+            "title": "Stalled"
+          },
+          "share": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Share"
+          },
+          "longest": {
+            "items": {
+              "$ref": "#/components/schemas/StalledCaseView"
+            },
+            "type": "array",
+            "title": "Longest"
+          }
+        },
+        "type": "object",
+        "required": [
+          "stall_minutes",
+          "cases",
+          "stalled",
+          "share",
+          "longest"
+        ],
+        "title": "StallsView"
+      },
       "StartChase": {
         "properties": {
           "complaint_id": {
@@ -8995,6 +9178,64 @@
         ],
         "title": "TicketView"
       },
+      "TraceAnalyticsView": {
+        "properties": {
+          "window_days": {
+            "type": "integer",
+            "title": "Window Days"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "agreement": {
+            "$ref": "#/components/schemas/AgreementView"
+          },
+          "heatmap_positions": {
+            "type": "integer",
+            "title": "Heatmap Positions"
+          },
+          "order_heatmap": {
+            "items": {
+              "$ref": "#/components/schemas/HeatmapCellView"
+            },
+            "type": "array",
+            "title": "Order Heatmap"
+          },
+          "stalls": {
+            "$ref": "#/components/schemas/StallsView"
+          },
+          "time_to_disposition": {
+            "items": {
+              "$ref": "#/components/schemas/DispositionTimeView"
+            },
+            "type": "array",
+            "title": "Time To Disposition"
+          },
+          "uncertainty": {
+            "$ref": "#/components/schemas/UncertaintyView"
+          }
+        },
+        "type": "object",
+        "required": [
+          "window_days",
+          "since",
+          "as_of",
+          "agreement",
+          "heatmap_positions",
+          "order_heatmap",
+          "stalls",
+          "time_to_disposition",
+          "uncertainty"
+        ],
+        "title": "TraceAnalyticsView"
+      },
       "TraceBatch": {
         "properties": {
           "events": {
@@ -9082,6 +9323,41 @@
           "DD_PACK_VIEWED"
         ],
         "title": "TraceType"
+      },
+      "UncertaintyView": {
+        "properties": {
+          "records": {
+            "type": "integer",
+            "title": "Records"
+          },
+          "entropy_reduced_bits": {
+            "type": "number",
+            "title": "Entropy Reduced Bits"
+          },
+          "evidence_minutes": {
+            "type": "number",
+            "title": "Evidence Minutes"
+          },
+          "bits_per_minute": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Bits Per Minute"
+          }
+        },
+        "type": "object",
+        "required": [
+          "records",
+          "entropy_reduced_bits",
+          "evidence_minutes",
+          "bits_per_minute"
+        ],
+        "title": "UncertaintyView"
       },
       "UpdateUser": {
         "properties": {
