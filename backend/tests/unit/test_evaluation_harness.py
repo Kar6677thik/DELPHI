@@ -7,6 +7,7 @@ import multiprocessing
 import os
 import time
 
+import pandas as pd
 import pytest
 
 from delphi.engine import compile_profile
@@ -15,7 +16,10 @@ from delphi.evaluation.harness import run_policies, start_method
 from delphi.evaluation.replay import B1, B2, Policy
 from delphi.evaluation.sensing import train_and_score
 from delphi.kb.model import KnowledgeBase
+from delphi.sensing.config import load_sensing_config
+from delphi.sensing.offline import OfflineHistories, frames_from_records
 from delphi.sim.dataset import Dataset, generate_dataset
+from delphi.sim.export import dataset_records
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.response_models import load_response_models
 
@@ -46,6 +50,19 @@ def test_one_worker_and_four_give_the_same_outcomes(kb: KnowledgeBase) -> None:
     )
     assert one == four
     assert set(one.outcomes) == {"B1", "B2", "DELPHI", "DELPHI-myopic", "DELPHI-no-active"}
+
+
+def test_one_worker_and_four_build_the_same_payment_features(kb: KnowledgeBase) -> None:
+    """#302: the features are built in worker processes, and each row is the same."""
+    dataset = generate_dataset(load_generator_config(), "test", kb=kb)
+    frames = frames_from_records(dataset_records(dataset))
+    config = load_sensing_config().features
+    customers = {a.id for a in dataset.population.accounts if a.customer_id is not None}
+    ids = [str(p.id) for p in dataset.history.payments if p.payer_account_id in customers]
+    one = OfflineHistories(frames, config).features(ids)
+    four = OfflineHistories(frames, config, workers=4).features(ids)
+    assert len(one) == len(ids)
+    pd.testing.assert_frame_equal(one, four, check_exact=True)
 
 
 def test_the_start_method_falls_back_to_spawn_without_fork(

@@ -19,6 +19,7 @@ import numpy as np
 import pandas as pd
 from sqlalchemy import Connection, Select, select
 
+from delphi.platform.processes import map_chunks
 from delphi.sensing.config import AccountFeatureConfig, FeatureConfig
 from delphi.sensing.features import (
     ACCOUNT_FEATURES,
@@ -224,8 +225,10 @@ def frames_from_records(records: Mapping[str, Sequence[Any]]) -> BankFrames:
 class OfflineHistories:
     """Every customer's snapshot, and the payments to score with them."""
 
-    def __init__(self, frames: BankFrames, config: FeatureConfig) -> None:
+    def __init__(self, frames: BankFrames, config: FeatureConfig, *, workers: int = 1) -> None:
         self.config = config
+        # ``features`` builds rows in this many processes (#302); the rows are the same for any.
+        self.workers = workers
         accounts = frames.accounts
         self._customer_of: dict[str, str | None] = dict(
             zip(accounts["id"], accounts["customer_id"], strict=True)
@@ -339,10 +342,15 @@ class OfflineHistories:
     def features(self, payment_ids: Iterable[str]) -> pd.DataFrame:
         """One row of payment features per payment, columns in ``payment_feature_names``."""
         ids = list(payment_ids)
-        rows = [build_payment_features(*self.snapshot(i), self.config) for i in ids]
+        rows = map_chunks(_feature_rows, self, ids, workers=self.workers)
         names = list(payment_feature_names(self.config))
         # columns= keeps the shape when there are no payments (an empty training split).
         return pd.DataFrame(rows, index=pd.Index(ids, name="payment_id"), columns=names)
+
+
+def _feature_rows(offline: OfflineHistories, ids: Sequence[str]) -> list[dict[str, float]]:
+    """The payment features of ``ids``: each row depends on its own payment only."""
+    return [build_payment_features(*offline.snapshot(i), offline.config) for i in ids]
 
 
 def _by(frame: pd.DataFrame, key: str) -> Mapping[str, pd.DataFrame]:

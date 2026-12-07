@@ -28,8 +28,11 @@ from dataclasses import dataclass
 
 from delphi.evaluation.outcomes import PaymentOutcome
 from delphi.evaluation.replay import Policy, ReplayBase, replay
+from delphi.platform.processes import start_method
 from delphi.sim.dataset import Dataset
 from delphi.sim.response_models import ResponseModels
+
+__all__ = ["WORKERS", "RunResult", "run_policies", "start_method"]
 
 WORKERS = 4  # docs/22 §1; a deployment sets DELPHI_EVAL_WORKERS (``Settings.eval_workers``)
 
@@ -55,11 +58,6 @@ def _replay_one(index: int) -> tuple[str, tuple[PaymentOutcome, ...]]:
     seed = _SHARED["seed"]
     assert isinstance(models, ResponseModels) and isinstance(seed, int)
     return policy.name, replay(base, policy, seed=seed, models=models)
-
-
-def start_method() -> str:
-    """``fork`` where the platform has it, else ``spawn`` (Windows)."""
-    return "fork" if "fork" in multiprocessing.get_all_start_methods() else "spawn"
 
 
 def run_policies(

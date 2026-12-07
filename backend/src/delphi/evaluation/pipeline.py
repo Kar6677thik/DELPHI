@@ -138,7 +138,7 @@ def evaluate_dataset(
     """Steps 2–6 on a generated dataset, for the policies ``names``."""
     guardian = compile_profile(kb, GUARDIAN)
     case = compile_profile(kb, CASE)
-    sensing = train_and_score(dataset, kb, generator)
+    sensing = train_and_score(dataset, kb, generator, workers=workers)
     chosen = [p for p in policies(kb, generator, guardian, sensing) if p.name in names]
     run = run_policies(dataset, chosen, seed=seed, models=models, workers=workers)
     held = {

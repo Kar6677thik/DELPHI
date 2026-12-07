@@ -52,6 +52,8 @@ def train_and_score(
     kb: KnowledgeBase,
     config: GeneratorConfig,
     settings: SensingConfig | None = None,
+    *,
+    workers: int = 1,
 ) -> HarnessSensing:
     settings = settings or load_sensing_config()
     pop, history = dataset.population, dataset.history
@@ -79,8 +81,9 @@ def train_and_score(
         if p.payer_account_id in customers and p.initiated_at < end
     ]
     frames = frames_from_records(dataset_records(dataset))
-    # One pass over the frames serves training and the stream's scoring (#302).
-    offline = OfflineHistories(frames, settings.features)
+    # One pass over the frames serves training and the stream's scoring, and each payment's
+    # features depend on its own payment only, so they are built in ``workers`` processes (#302).
+    offline = OfflineHistories(frames, settings.features, workers=workers)
     data = prior_data(labels, payments, frames, window, settings, cutoff=end, offline=offline)
     model, _gate = train_prior(
         data.train,
