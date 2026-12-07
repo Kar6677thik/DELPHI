@@ -1,7 +1,7 @@
 """Question variants drafted in the app, waiting for review (docs/07 §9, docs/15, #110).
 
-Revision ID: 0027
-Revises: 0026
+Revision ID: 0028
+Revises: 0027
 Create Date: 2026-11-26
 
 `LLM_QUESTION_VARIANTS` stores the variants it drafts as PENDING_REVIEW. An FDE approves (with
@@ -21,8 +21,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0027"
-down_revision = "0026"
+revision = "0028"
+down_revision = "0027"
 branch_labels = None
 depends_on = None
 
