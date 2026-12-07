@@ -82,8 +82,18 @@ parent's by more than 0.02 nats, unless the promoter adds an override reason.
   advisory lock 61 and its request lock 60 (doc 17), and bounds each statement
   (`statement_timeout`, `work_mem`, set after the run lock). A job stores at most one run
   (`learning_runs.job_id` is unique): a retried job returns the run it already stored.
-  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120). The
-  promotion guard is still to come.
+  `learning_runs`, `learning_contributions` and `learning_skips` are migration 0026 (#120).
+
+**Promotion (#120).** `POST /kb/versions/{id}/promote` takes a learning run's CANDIDATE straight
+to ACTIVE (`delphi.learning.promotion`, `kb.lifecycle.activate_candidate`). The guard compares the
+run's held-out log loss under the candidate with its parent's (ACTIVE when the run ran). It refuses
+with `409 LEARNING_GUARD` unless the body has an `override_reason` in two cases:
+- the candidate is worse by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (0.02 nats);
+- the run held nothing out, so its candidate could not be scored.
+
+The stale-parent rule applies (`KB_STALE_PARENT`). The audit entry records the run, both losses
+and the reason. A learning candidate put in shadow is promoted the usual way, on its shadow
+evidence. Any other CANDIDATE still goes through shadow.
 
 **Known limits.**
 - **A later label is not re-learned.** A subject learned under a weak early label, such as the
