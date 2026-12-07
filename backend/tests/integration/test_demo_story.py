@@ -43,6 +43,7 @@ from delphi.platform.jobs import (
     QueueConfig,
     enqueue,
 )
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs
 from delphi.platform.wiring import Platform
@@ -280,6 +281,9 @@ def test_sim_tick_makes_background_payments_the_worker_decides(
     try:
         made: list[UUID] = []
         for n in range(MAX_TICKS):
+            # Each tick a tick later, as the scheduler runs them: the seed's marker is the
+            # clock's start, and a login must fall after it (#375 review).
+            seeded.clock.advance(SIM_TICK_EVERY)
             with seeded.sessions.begin() as s:
                 enqueue(s, seeded.clock, JobType.SIM_TICK, idempotency_key=f"tick-{n}")
             job = seeded.queue.claim(WORKER, frozenset({JobType.SIM_TICK}))

@@ -152,7 +152,7 @@ class SimTickJob:
         made: list[UUID] = []
         if self.background is not None:
             with self.sim_engine.begin() as conn:
-                made = self.background.make(conn, ctx.job.id, self.clock.now())
+                made = self.background.make(conn, ctx.job.id, self.clock)
             for payment_id in made:  # committed: the runner reads the payment and its telemetry
                 self.background.submit(payment_id)
         return {

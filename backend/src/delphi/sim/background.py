@@ -41,6 +41,7 @@ import numpy as np
 from sqlalchemy import Connection, and_, exists, func, select
 
 from delphi.kb.model import ClassifierThresholds
+from delphi.platform.clock import Clock
 from delphi.sim.api import current_dataset
 from delphi.sim.bank import accounts, customers, devices, login_events, payees, payments
 from delphi.sim.catalog import datasets
@@ -123,11 +124,14 @@ class BackgroundTraffic:
     submit: Submit
     tick: timedelta
 
-    def make(self, conn: Connection, tick_id: UUID, at: datetime) -> list[UUID]:
+    def make(self, conn: Connection, tick_id: UUID, clock: Clock) -> list[UUID]:
         """This tick's background payments, written in ``conn``'s transaction."""
         dataset = current_dataset(conn)
         if dataset is None:
             return []  # nothing seeded yet: no customers to pay
+        # Stamped after the dataset read, as the transfers are: a seed that commits during the
+        # tick has written its marker already, so every row here is after it (#375 review).
+        at = clock.now()
         rng = keyed_rng(dataset.seed, "background", str(tick_id))
         mean = self.tick.total_seconds() / self.config.demo_background.mean_interval_s
         ids = [
