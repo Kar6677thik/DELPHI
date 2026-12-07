@@ -50,6 +50,7 @@ from sqlalchemy.dialects.postgresql import ARRAY, JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session, sessionmaker
 
+from delphi.kb.issues import Issue
 from delphi.kb.model import (
     KnowledgeBase,
     Language,
@@ -57,7 +58,6 @@ from delphi.kb.model import (
     QuestionOption,
     QuestionVariant,
 )
-from delphi.kb.issues import Issue
 from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
 from delphi.kb.validate import validate_kb
 from delphi.llm.port import Purpose
