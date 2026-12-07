@@ -248,9 +248,12 @@ leaves open; they don't change any definition:
   rank (`rank_shown` null) is not the top; a refresh counts like any request.
 - **Order heatmap.** A request's position counts its case's earlier investigator requests, even
   before the window. Positions from `DELPHI_TRACE_HEATMAP_POSITIONS` (8) on share the last column.
-- **Stalls.** The gap is between consecutive investigator events of the case, in the window, so
-  the wait before anyone opens a case is queue time, not a stall. The threshold is
-  `DELPHI_TRACE_STALL_MINUTES` (10), on event times the api stamps with the wall clock. The
+- **Stalls.** The gap is between consecutive investigator events of the case, in the window, up
+  to the case's disposition. So the wait before anyone opens a case is queue time, not a stall,
+  and a read after the disposition (the DD pack opened the next day, a view of the closed case)
+  is not work on it: it neither stalls the case nor counts it. The threshold is
+  `DELPHI_TRACE_STALL_MINUTES` (10). The server stamps its own events with the wall clock; the
+  console's view events carry the browser's time, kept between the case's opening and now. The
   `DELPHI_TRACE_STALL_LIST_LIMIT` (10) longest gaps are listed. Time to disposition is the
   `DISPOSITION` event's `seconds_since_opened`; its median is continuous, as on the Overview.
 - **Uncertainty per minute.** As the evaluation computes it (doc 22 §4): Σ (H(before) − H(after))

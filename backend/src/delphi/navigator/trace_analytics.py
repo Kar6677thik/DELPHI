@@ -11,9 +11,12 @@ not an investigator's choice, so they are left out everywhere:
   the case's first investigator request, all time), positions from ``heatmap_positions`` on
   pooled into the last column.
 - **Stalls**: a case stalls when two of its consecutive investigator events in the window are
-  more than ``stall_minutes`` apart (real time: the api stamps events with the wall clock). The
-  wait before anyone opens the case is queue time, not a stall, so it is not counted. And the
-  median time to disposition by case type, from the ``DISPOSITION`` events.
+  more than ``stall_minutes`` apart. The server stamps its own events with the wall clock; the
+  console's view events carry the browser's time, kept between the case's opening and now. The
+  wait before anyone opens the case is queue time, and a read after its disposition (an auditor
+  opening the DD pack the next day) is not work on it, so neither counts: a case's events stop
+  at its ``disposed_at``, the time of its ``DISPOSITION`` event. And the median time to
+  disposition by case type, from the ``DISPOSITION`` events.
 - **Uncertainty reduced per investigator minute** (docs/22 §4's definition, as the evaluation
   computes it): Σ (H(before) − H(after)) over the evidence records investigators requested,
   divided by Σ of each source's ``expected_minutes`` in the case's pinned KB. Superseded records
@@ -31,7 +34,7 @@ from datetime import datetime
 from uuid import UUID
 
 import numpy as np
-from sqlalchemy import and_, func, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from delphi.engine import entropy_bits
@@ -156,7 +159,9 @@ def trace_analytics(
         )
     ]
 
-    # Stalls: the longest gap between consecutive investigator events of each case.
+    # Stalls: the longest gap between consecutive investigator events of each case, up to its
+    # disposition. ``dispose`` writes ``disposed_at`` and the DISPOSITION event at one time.
+    c = cases.c
     gaps = (
         select(
             t.case_id,
@@ -164,7 +169,8 @@ def trace_analytics(
                 "epoch", t.at - func.lag(t.at).over(partition_by=t.case_id, order_by=(t.at, t.id))
             ).label("gap_s"),
         )
-        .where(investigator)
+        .select_from(trace_events.join(cases, c.id == t.case_id))
+        .where(investigator, or_(c.disposed_at.is_(None), t.at <= c.disposed_at))
         .subquery()
     )
     per_case = (
@@ -187,7 +193,6 @@ def trace_analytics(
     ]
 
     # Median time to disposition by case type.
-    c = cases.c
     seconds = t.payload["seconds_since_opened"].as_float()
     to_disposition = [
         DispositionTime(
