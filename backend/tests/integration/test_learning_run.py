@@ -337,3 +337,26 @@ def test_a_candidate_in_shadow_is_still_built_on(env: Env) -> None:  # noqa: F81
     second = _run(env)
     assert second["base_kb_version_id"] == c1
     assert _ess(env, second["candidate_kb_version_id"]) == pytest.approx(30.0)
+
+
+def test_the_keyset_read_of_decided_sessions_walks_an_index(env: Env) -> None:  # noqa: F811
+    """#353: a batch reads decided sessions in (decided_at, id) order from an index instead of
+    sorting every qualifying one. Sorting is switched off, so the plan shows whether an index
+    gives the order: on this small table the planner would otherwise pick a sort."""
+    for m in range(3):
+        _labelled(env, m, "NOT_ON_CALL")
+    with env.owner.begin() as conn:
+        conn.execute(text("SET LOCAL enable_sort = off"))
+        plan = "\n".join(
+            r[0]
+            for r in conn.execute(
+                text(
+                    "EXPLAIN SELECT id FROM delphi.guardian_sessions"
+                    " WHERE status = 'DECIDED' AND (decided_at, id) > (:t, :i)"
+                    " ORDER BY decided_at, id LIMIT 2000"
+                ),
+                {"t": T0, "i": uuid4()},
+            )
+        )
+    assert "guardian_sessions_decided_idx" in plan, plan
+    assert "Sort" not in plan, plan
