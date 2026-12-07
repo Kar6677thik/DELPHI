@@ -186,7 +186,7 @@ def promote_kb_version(
     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-    other status (any other CANDIDATE is shadowed first)."""
+    other status (any other CANDIDATE, which can't be shadowed either)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         # Before the draft lookup: a draft entering shadow meanwhile waits, so its version is

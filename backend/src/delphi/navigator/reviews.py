@@ -42,7 +42,7 @@ from uuid import UUID
 
 from sqlalchemy import BigInteger, column, exists, func, or_, select, text, true
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
-from sqlalchemy.dialects.postgresql import distinct_on, insert
+from sqlalchemy.dialects.postgresql import array, distinct_on, insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, sessionmaker
 
@@ -438,11 +438,13 @@ def open_complaint_reviews(
     limit: int,
     backoff: Backoff,
     demo_time: bool = False,
+    eligible_at: datetime | None = None,
 ) -> Swept:
     """docs/09 §1: try up to ``limit`` candidates, one for each home-bank account a complaint
     reported after ``since`` names, unless it has an open review, or a review opened after the
-    latest such complaint, or is backing off after a failed open. In the caller's transaction."""
-    now = clock.now()
+    latest such complaint, or is backing off after a failed open. Eligibility is judged at
+    ``eligible_at`` (default: now). In the caller's transaction."""
+    now = eligible_at if eligible_at is not None else clock.now()
     swept = Swept()
     for account_id, _reported_at in complaint_candidates(session, now, since=since, limit=limit):
         try_open(
@@ -459,13 +461,51 @@ def open_complaint_reviews(
     return swept
 
 
+def complaint_waiting(account_id: Any, since: datetime) -> Any:
+    """True while a complaint reported after ``since`` names the account and no review has opened
+    since it: the complaint pass's to open. It reads what is committed when the query runs, not
+    the batch's eligibility time, so a complaint reported mid-batch keeps the mule pass off the
+    account, and the next batch opens it with the complaint (#307 review).
+
+    Both subqueries correlate explicitly: auto-correlation reaches only the SELECT around a
+    subquery, so the review check, two levels down, would join the caller's table (``payments``)
+    afresh and match any account's review (#307 review)."""
+    c, k = bank.complaints.c, cases.c
+    reviewed = (
+        exists()
+        .where(
+            k.subject_account_id == account_id,
+            k.type == CaseType.ACCOUNT_REVIEW.value,
+            or_(k.status != CaseStatus.DISPOSED.value, k.opened_at >= c.reported_at),
+        )
+        .correlate_except(cases)
+    )
+    return (
+        exists()
+        .where(
+            c.counterparty_account_ids.contains(array([account_id])),
+            c.reported_at > since,
+            ~reviewed,
+        )
+        .correlate_except(bank.complaints)
+    )
+
+
 def mule_candidates(
-    session: Session, now: datetime, *, threshold: float, window: timedelta, limit: int
+    session: Session,
+    now: datetime,
+    *,
+    threshold: float,
+    window: timedelta,
+    limit: int,
+    complaint_since: datetime | None = None,
 ) -> list[UUID]:
     """docs/09 §1: home-bank accounts whose stored mule score is at least ``threshold``, credited
     in ``(now − window, now]`` after their latest review (none open, none opened at or after the
     credit), oldest credit first, at most ``limit`` accounts. Each account counts once (its
-    oldest such credit), so one busy mule cannot fill a batch."""
+    oldest such credit), so one busy mule cannot fill a batch. With ``complaint_since``, an
+    account with a complaint waiting for the complaint pass (``complaint_waiting``) is left to
+    it."""
     s, a, p, k = bank.account_scores.c, bank.accounts.c, bank.payments.c, cases.c
     reviewed = exists().where(
         k.subject_account_id == p.payee_account_id,
@@ -487,6 +527,11 @@ def mule_candidates(
             p.executed_at <= now,
             ~reviewed,
             ~backing_off(p.payee_account_id, now),
+            *(
+                ()
+                if complaint_since is None
+                else (~complaint_waiting(p.payee_account_id, complaint_since),)
+            ),
         )
         .ext(distinct_on(p.payee_account_id))
         .order_by(p.payee_account_id, p.executed_at, p.id)
@@ -508,9 +553,13 @@ def open_mule_reviews(
     limit: int,
     backoff: Backoff,
     demo_time: bool = False,
+    eligible_at: datetime | None = None,
+    complaint_since: datetime | None = None,
 ) -> Swept:
     """docs/09 §1, the mule-scorer trigger: try up to ``limit`` suspects (above), with the
-    mule-scorer prior alone (no complaint to add). In the caller's transaction."""
+    mule-scorer prior alone (no complaint to add). Eligibility is judged at ``eligible_at``
+    (default: now). With ``complaint_since`` (the complaint pass's lookback), an account with a
+    complaint waiting for that pass is skipped. In the caller's transaction."""
     version = get_version(session, kb_version_id)
     if version is None:
         raise DelphiError(f"No KB version {kb_version_id}.", code=ProblemCode.VALIDATION_FAILED)
@@ -518,10 +567,11 @@ def open_mule_reviews(
     swept = Swept()
     for account_id in mule_candidates(
         session,
-        clock.now(),
+        eligible_at if eligible_at is not None else clock.now(),
         threshold=navigator.mule_sweep_threshold,
         window=timedelta(hours=navigator.mule_credit_window_h),
         limit=limit,
+        complaint_since=complaint_since,
     ):
         try_open(
             session,
@@ -580,6 +630,12 @@ class AccountReviewSweepJob:
                 active = active_version(session)
                 if active is None:
                     return result(reason="no ACTIVE KB version")
+                # One eligibility time for both triggers (#307 review): with two clock reads, an
+                # account whose back-off ended between them was skipped by the complaint pass and
+                # opened by the mule pass, without the complaint, and its open review then kept
+                # the complaint from being attached. A complaint reported after this time is
+                # kept from the mule pass by ``complaint_since``.
+                eligible_at = self.clock.now()
                 complaints = open_complaint_reviews(
                     session,
                     self.clock,
@@ -589,6 +645,7 @@ class AccountReviewSweepJob:
                     limit=room,
                     backoff=self.limits.backoff,
                     demo_time=self.demo_time,
+                    eligible_at=eligible_at,
                 )
                 left = room - len(complaints.tried)
                 mules = (
@@ -599,6 +656,8 @@ class AccountReviewSweepJob:
                         limit=left,
                         backoff=self.limits.backoff,
                         demo_time=self.demo_time,
+                        eligible_at=eligible_at,
+                        complaint_since=since,
                     )
                     if left > 0
                     else Swept()

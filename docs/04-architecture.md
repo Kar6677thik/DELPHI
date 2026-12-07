@@ -171,7 +171,10 @@ them.
 - **Lease:** `locked_until = now + job_lease_s` (60 s). A background thread renews it every
   third of the lease while the handler runs, and progress reports also renew it. Every write
   after the claim is guarded by `locked_by = <worker slot> AND status = RUNNING`, so a worker
-  that lost its lease cannot overwrite the job.
+  that lost its lease cannot overwrite the job. A handler that writes its results after a long
+  call outside any transaction (a model call) takes the same guard in its write transaction
+  with `JobContext.owns`, which locks the job's row: a lost lease writes nothing, and the job
+  can't be claimed again while the write runs.
 - **Failure:** an exception sends the job back to QUEUED with `run_after = now + 30 s · 2^(attempt−1)`
   (`job_retry_backoff_s`) while attempts remain (`max_attempts`, default 3). After that it is
   FAILED. A job whose worker dies on its last attempt is set to FAILED by the scheduler loop

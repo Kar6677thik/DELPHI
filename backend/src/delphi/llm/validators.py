@@ -60,18 +60,82 @@ _URL = re.compile(
 # amount written with digit grouping (``4,80,000``) is not a phone number. Dates and clock times
 # are removed first (``_without_dates``), so "29.11.2026 (5.30 pm)" is not read as one number.
 _PHONE = re.compile(r"\+?\(?\d(?:[\s.()-]{0,3}\d){9,}")
-# A day/month/year date with a four-digit year, standing alone: not inside a longer run of
-# digit groups such as "+91-22-2345-6789"; and a clock time with am/pm ("5.30 pm").
-_CALENDAR_DATE = re.compile(
-    r"(?<![+\d./(-])(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d|[./-]\d)"
-)
+# A clock time with am/pm ("5.30 pm").
 _CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECASE)
 
 
+# For the phone check (#322, #307 review), the date and time tokens: an ISO date (with an
+# optional time), a clock time, a day/month/year date and a clock time with am/pm, each found
+# where a digit group starts and ends, never inside one. ``_DATE_TIME`` stays as it is for the
+# number checks.
+_ISO_DATE_TOKEN = re.compile(
+    r"(?<!\d)\d{4}-\d{2}-\d{2}"
+    r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
+)
+_CLOCK_TOKEN = re.compile(r"(?<![\d:])\d{1,2}:\d{2}(?::\d{2})?(?![\d:])")
+# A day/month/year date with a four-digit year. Like the tokens above it only refuses to start
+# or end inside a digit group, so a bracket or other punctuation around it is fine
+# ("(29.11.2026 10:30)", #307 review); whether digits sit next to it ("+91-22-11-2026-12") is
+# ``_without_dates``'s call.
+_CALENDAR_TOKEN = re.compile(
+    r"(?<!\d)(?:0?[1-9]|[12]\d|3[01])([./-])(?:0?[1-9]|1[0-2])\1\d{4}(?!\d)"
+)
+_DATE_TOKENS = (_ISO_DATE_TOKEN, _CLOCK_TOKEN, _CALENDAR_TOKEN, _CLOCK_AM_PM)
+_CALENDAR_DATES = (_ISO_DATE_TOKEN, _CALENDAR_TOKEN)
+# What groups a phone number's digits (``_PHONE``): up to three spaces, dots, dashes or brackets.
+_GROUPING = re.compile(r"[\s.()-]{1,3}")
+_DIGIT_BEFORE = re.compile(r"(?:\+|\d[\s.()-]{0,3})\Z")
+# On a unit's right only a dash or a dot right before a digit carries its grouping on
+# ("2026-11-29-12"). A space or a bracket starts something new: a count ("(12 attempts)",
+# "12 people"), or a phone number of its own, which has its own ten digits (#307 review).
+_DIGIT_AFTER = re.compile(r"[.-]\d")
+
+
 def _without_dates(text: str) -> str:
-    for pattern in (_DATE_TIME, _CALENDAR_DATE, _CLOCK_AM_PM):
-        text = pattern.sub(" ", text)
-    return text
+    """``text`` with its dates and times blanked out, for the phone check. A date and a time
+    joined only by a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026
+    (5.30 pm)"), but two dates never are: "1-2-2026-3-4-2026" is one run of twelve digits
+    (#307 review). A unit is removed only when it stands alone: no digit within that grouping
+    on its left, and none joined by a dash or a dot on its right (``_DIGIT_AFTER``). One that
+    is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
+    its digits count toward a phone number (#307 review); one whose only neighbour is on the
+    right, past a colon, keeps just its digits after that colon."""
+    spans = sorted(
+        (*m.span(), pattern in _CALENDAR_DATES)
+        for pattern in _DATE_TOKENS
+        for m in pattern.finditer(text)
+    )
+    units: list[list[int]] = []
+    dated: list[bool] = []  # whether each unit holds a calendar date
+    for start, end, is_date in spans:
+        if units and (
+            start <= units[-1][1]
+            or (not (dated[-1] and is_date) and _GROUPING.fullmatch(text, units[-1][1], start))
+        ):
+            units[-1][1] = max(units[-1][1], end)
+            dated[-1] = dated[-1] or is_date
+        else:
+            units.append([start, end])
+            dated.append(is_date)
+    parts: list[str] = []
+    last = 0
+    for start, end in units:
+        if _DIGIT_BEFORE.search(text, max(0, start - 4), start):
+            continue  # a longer digit run on its left: all its digits stay
+        cut = end
+        if _DIGIT_AFTER.match(text, end):
+            # Digits on its right join only the unit's last group. A colon breaks a phone
+            # number's grouping, so after "10:30" that group is "30", and the date and hour
+            # before the colon stand apart ("29.11.2026 10:30-12", #307 review). Without a
+            # colon the run goes through the whole unit, which stays.
+            colon = text.rfind(":", start, end)
+            if colon == -1:
+                continue
+            cut = colon + 1
+        parts += [text[last:start], " "]
+        last = cut
+    parts.append(text[last:])
+    return "".join(parts)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,18 +233,30 @@ def _check_text(
                 failures.append(f"decision language: {m.group(0)!r}")
 
 
+def variant_text_issues(text: str) -> list[str]:
+    """docs/15 §5 rule 6 for one question or option text: no link and no phone number. Also
+    used for a reviewer's edit (#110)."""
+    issues: list[str] = []
+    if _URL.search(text):
+        issues.append("contains a link")
+    if _PHONE.search(_without_dates(text)):  # dates are not phone numbers (#322)
+        issues.append("contains a phone number")
+    return issues
+
+
 def _check_variants(
     variants: QuestionVariants, payload: Mapping[str, Any], failures: list[str]
 ) -> None:
     source_keys = sorted(str(o["key"]) for o in payload.get("options", []))
     for v in variants.variants:
+        if not v.text.strip():  # the schema refuses "", and this blank text too (#307 review)
+            failures.append(f"{v.language}: the question is empty")
+        if any(not o.text.strip() for o in v.options):  # an option's label too (#307 review)
+            failures.append(f"{v.language}: an option's text is empty")
         if sorted(o.key for o in v.options) != source_keys:
             failures.append(f"{v.language}: option keys differ from the source's")
         for text in [v.text, *(o.text for o in v.options)]:
-            if _URL.search(text):
-                failures.append(f"{v.language}: contains a link")
-            if _PHONE.search(_without_dates(text)):
-                failures.append(f"{v.language}: contains a phone number")
+            failures.extend(f"{v.language}: {issue}" for issue in variant_text_issues(text))
 
 
 def validate(purpose: Purpose, parsed: BaseModel | None, payload: Mapping[str, Any]) -> Validation:

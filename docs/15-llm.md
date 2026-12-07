@@ -9,7 +9,7 @@ fallback).
 |---|---|---|---|
 | `EVIDENCE_NARRATIVE` | online job, per evidence record | 1–3 sentence finding with citations, shown on the evidence card | template per source |
 | `CASE_SUMMARY` | online job, on DD pack request | A summary paragraph at the top of the DD pack | template |
-| `QUESTION_VARIANTS` | offline job, triggered by an FDE | Draft question variants and translations (hi/te/ta), status `PENDING_REVIEW` | none: no variants are created |
+| `QUESTION_VARIANTS` | offline job, triggered by an FDE | Draft question variants: English rewordings and translations (hi/te/ta), status `PENDING_REVIEW` | none: no variants are created |
 | `TYPOLOGY_DESCRIPTION` | Scout job | Suggested name and description of a candidate typology | template (doc 11 §2) |
 
 **Forbidden, and enforced by design:** choosing probes or evidence, setting probabilities or
@@ -112,9 +112,16 @@ Option keys MUST equal the source probe's keys exactly.
    `llm/validators.py`.
 5. **Length** ≤ 400 chars (narrative), ≤ 1,200 chars (case summary).
 6. **Question variants**: option keys match exactly; the text has no URLs and no phone numbers;
-   length ≤ 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
+   the question and each option label are not blank, and the text is at most 300 chars. A URL is any `scheme://`, `www.` or `host.tld` (a top-level domain of two
    or more letters); a phone number is ten or more digits, in any script, grouped by spaces, dots,
-   dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass. Variants are *never* auto-approved.
+   dashes or brackets. Amounts with comma grouping, decimals, dates and clock times pass, when a
+   date or time stands on its own: a date and its time together (`29.11.2026 (5.30 pm)`) with no
+   digit within that grouping on its left, and none joined by a dash or a dot on its right. One
+   next to other digits that way (`2026-11-29-12`, `98765 2026-11-29`) is part of that digit
+   run, so its digits count toward a phone number. A space or a bracket after a date starts
+   something new (`2026-11-29 (12 attempts)`), and on the right of a time, digits join only
+   what follows its colon.
+   Variants are *never* auto-approved.
 
 Validation results are stored in `llm_calls.validation`.
 

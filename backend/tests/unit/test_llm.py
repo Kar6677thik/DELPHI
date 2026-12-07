@@ -6,6 +6,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from delphi.kb.loader import load_and_validate
 from delphi.llm.minimise import minimise, pseudonym
@@ -188,6 +189,28 @@ def test_too_long_or_uncited_fails_the_schema() -> None:
     assert not validate(Purpose.EVIDENCE_NARRATIVE, None, FAN_IN).passed
 
 
+def test_a_blank_question_fails_the_schema_and_the_validators() -> None:
+    """#307 review: the table's CHECK is never what refuses it."""
+    with pytest.raises(ValidationError):
+        QuestionVariant(language="te", text="", options=[])
+    blank = _variants(["FAMILY"])
+    blank.variants[0].text = "  "
+    result = validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE)
+    assert "te: the question is empty" in result.failures
+
+
+def test_a_blank_option_fails_the_schema_and_the_validators() -> None:
+    """#307 review: an empty option label is refused as an empty question is, and a blank one
+    by the validators (the table checks only the question)."""
+    with pytest.raises(ValidationError):
+        VariantOption(key="FAMILY", text="")
+    blank = _variants(["FAMILY", "SHOPPING"])
+    assert validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE).passed
+    blank.variants[0].options[1].text = "   "
+    result = validate(Purpose.QUESTION_VARIANTS, blank, _SOURCE)
+    assert result.failures == ("te: an option's text is empty",)
+
+
 def _variants(keys: list[str], text: str = "What is this payment for?") -> QuestionVariants:
     options = [VariantOption(key=k, text=k.lower()) for k in keys]
     return QuestionVariants(variants=[QuestionVariant(language="te", text=text, options=options)])
@@ -238,6 +261,19 @@ def test_question_variants_reject_any_link(text: str) -> None:
         "Call +91-22-2345-6789 now",
         "Call 91-22-2345 6789 now",
         "Call 29-11-2026-6789 at 10:30",
+        # A date or time next to other digits, within a phone number's grouping, is part of
+        # that digit run, not a date on its own (#307).
+        "Call 2026-11-29-12 now",
+        "Call 98765-2026-11-29 now",
+        "Call 98765 4321-10:30 now",
+        "Call 98765 2026-11-29 now",
+        "Call 98765 4321 5.30 pm",
+        "Call 98765-29-11-2026 now",
+        "Call +91-22-11-2026-12 now",
+        # Two dates in a row are not one date-and-time unit: their twelve digits are a run.
+        "Call 1-2-2026-3-4-2026 now",
+        "Call 1.2.2026.3.4.2026 now",
+        "Call 98765 43210 at 10:30 now",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],
 )
@@ -261,6 +297,11 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "Was the payment on 29-11-2026 at 5:30 PM?",
         "Was the payment on 2026-11-29 10:30 for your family?",
         "Was the payment on 29/11/2026 10:30:15 for your family?",
+        "Was the payment on 2026-11-29T10:30:00+05:30, or (2026-11-30)?",
+        "Was it on 29.11.2026 (5.30 pm), at 10:30 a.m. or 2026-11-29 10:30?",
+        "Scheduled for (29.11.2026 10:30). Was it (29/11/2026)?",
+        "Scheduled for 29.11.2026 10:30 (2 attempts), or 2026-11-29T10:30+05:30 3 times?",
+        "Scheduled for 2026-11-29 (12 attempts), or 29.11.2026 12 times, from 29.11.2026 10:30-12?",
         "ఈ ₹4,80,000 చెల్లింపు మీ కుటుంబం కోసమా? 5.30 pm",
         "क्या ₹1,250.50 का यह भुगतान 29.11.2026 को खरीदारी के लिए था?",
         "இந்த ₹4,80,000 பணம் குடும்பத்திற்காகவா? 10:30 மணிக்கு",
