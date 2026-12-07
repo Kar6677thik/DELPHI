@@ -1,0 +1,43 @@
+"""The in-memory frames the evaluation harness trains on (docs/22 §1, #302)."""
+
+from __future__ import annotations
+
+from collections import namedtuple
+from datetime import UTC, datetime
+from uuid import UUID
+
+import pandas as pd
+
+from delphi.sensing.offline import FRAME_COLUMNS, frames_from_records
+
+A, B = UUID(int=1), UUID(int=2)
+AT = datetime(2026, 7, 1, tzinfo=UTC)
+
+
+def _rows(table: str, *rows: tuple[object, ...]) -> list[object]:
+    row = namedtuple("row", FRAME_COLUMNS[table])  # type: ignore[misc]
+    return [row(*r) for r in rows]
+
+
+def test_ids_become_strings_and_everything_else_keeps_its_type() -> None:
+    frames = frames_from_records(
+        {
+            "accounts": _rows("accounts", (A, B, AT, "FULL"), (B, None, AT, "MINIMAL")),
+            "complaints": _rows("complaints", (AT, [A, B]), (AT, None)),
+        }
+    )
+    accounts = frames.accounts
+    assert list(accounts["id"]) == [str(A), str(B)]
+    # An id column with a missing value: the UUIDs as strings, the gap missing.
+    assert accounts["customer_id"].iloc[0] == str(B)
+    assert pd.isna(accounts["customer_id"].iloc[1])
+    assert list(accounts["kyc_level"]) == ["FULL", "MINIMAL"]
+    assert pd.api.types.is_datetime64_any_dtype(accounts["opened_at"])
+    # A uuid[] column: a tuple of strings per row, empty for a missing list.
+    assert list(frames.complaints["counterparty_account_ids"]) == [(str(A), str(B)), ()]
+
+
+def test_a_table_with_no_rows_keeps_its_columns() -> None:
+    payments = frames_from_records({}).payments
+    assert payments.empty
+    assert tuple(payments.columns) == FRAME_COLUMNS["payments"]
