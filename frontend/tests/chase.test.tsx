@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
@@ -9,7 +9,14 @@ import type {
   ChaseLien,
   ChaseView,
 } from '../src/api/chase';
-import { OUT, layoutGraph, muleFill, onwardTransfers } from '../src/components/ChaseGraph';
+import {
+  ChaseGraph as ChaseGraphView,
+  OUT,
+  flowText,
+  layoutGraph,
+  muleFill,
+  onwardTransfers,
+} from '../src/components/ChaseGraph';
 import {
   candidateStatus,
   defaultSelection,
@@ -507,6 +514,13 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     expect(graph).toHaveAccessibleName(/3 accounts and 3 flows/);
     expect(within(graph).getByText('₹2,00,000.00')).toBeInTheDocument();
     expect(within(graph).getByText('••••b222 · XBK1')).toBeInTheDocument();
+    // Its text alternative names every flow, the reported payment too (docs/18 §5).
+    const flows = within(screen.getByRole('list', { name: 'Flows of traced money' }));
+    expect(flows.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Reported payment: ••••f000 to ••••a111, ₹2,00,000.00',
+      'Onward transfer: ••••a111 to ••••b222, ₹1,000.00',
+      'Onward transfer: ••••a111 to cashed out or in flight, ₹60,000.00',
+    ]);
     const table = within(screen.getByRole('table', { name: /Freeze candidates/ }));
     const [, , second] = table.getAllByRole('row');
     expect(second).toHaveTextContent('XBK1');
@@ -626,5 +640,35 @@ describe('the Chase graph (docs/10 §7)', () => {
 
   it('lists the onward transfers newest first, without the reported payments', () => {
     expect(onwardTransfers(GRAPH).map((e) => e.payment_id.slice(-2))).toEqual(['ad', 'ac', 'ab']);
+  });
+
+  it('words a flow for the text alternative', () => {
+    expect(flowText({ from: MULE, to: OUT, taintPaise: 100, reported: false })).toBe(
+      'Onward transfer: ••••a111 to cashed out or in flight, ₹1.00',
+    );
+  });
+
+  it('draws transfers both ways between two accounts apart, each label legible', () => {
+    const [victim, mule] = GRAPH.nodes as [ChaseGraph['nodes'][0], ChaseGraph['nodes'][0]];
+    const back = {
+      ...GRAPH.edges[0],
+      payment_id: 'back',
+      from_account_id: MULE,
+      to_account_id: VICTIM,
+      taint_paise: 50_000,
+      reported: false,
+    } as ChaseGraphEdge;
+    render(
+      <ChaseGraphView
+        graph={{ nodes: [victim, mule], edges: [GRAPH.edges[0] as ChaseGraphEdge, back] }}
+      />,
+    );
+    const there = screen.getByText('₹2,00,000.00');
+    const backAgain = screen.getByText('₹500.00');
+    const gap = Math.hypot(
+      Number(there.getAttribute('x')) - Number(backAgain.getAttribute('x')),
+      Number(there.getAttribute('y')) - Number(backAgain.getAttribute('y')),
+    );
+    expect(gap).toBeGreaterThan(12);
   });
 });

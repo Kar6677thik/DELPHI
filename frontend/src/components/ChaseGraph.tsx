@@ -16,6 +16,9 @@ const MARGIN_X = 72;
 const MARGIN_Y = 48;
 const MIN_RADIUS = 8;
 const MAX_RADIUS = 24;
+/** Transfers both ways between two accounts are drawn apart, each with its own label. */
+const PAIR_OFFSET = 5;
+const LABEL_GAP = 7;
 /** The end of every flow whose payee is not an account: cashed out, or still in flight. */
 export const OUT = 'out';
 
@@ -131,6 +134,7 @@ export function ChaseGraph({ graph }: { graph: Graph }) {
   if (graph.nodes.length === 0) return null;
   const layout = layoutGraph(graph);
   const at = new Map(layout.nodes.map((n) => [n.key, n]));
+  const keys = new Set(layout.edges.map((e) => `${e.from}>${e.to}`));
   return (
     <section aria-labelledby="graph-title">
       <h2 id="graph-title" className="text-[16px] font-semibold">
@@ -166,16 +170,24 @@ export function ChaseGraph({ graph }: { graph: Graph }) {
             </marker>
           </defs>
           {layout.edges.map((edge) => {
+            const paired = keys.has(`${edge.to}>${edge.from}`);
             const from = at.get(edge.from);
             const to = at.get(edge.to);
             if (!from || !to) return null;
             const dx = to.x - from.x;
             const dy = to.y - from.y;
             const length = Math.hypot(dx, dy) || 1;
-            const x1 = from.x + (dx / length) * from.r;
-            const y1 = from.y + (dy / length) * from.r;
-            const x2 = to.x - (dx / length) * (to.r + 2);
-            const y2 = to.y - (dy / length) * (to.r + 2);
+            // The normal to the edge's direction: the reverse edge's points the other way, so a
+            // pair of transfers between two accounts sits on two sides of the line between them.
+            const nx = -dy / length;
+            const ny = dx / length;
+            const shift = paired ? PAIR_OFFSET : 0;
+            const x1 = from.x + (dx / length) * from.r + nx * shift;
+            const y1 = from.y + (dy / length) * from.r + ny * shift;
+            const x2 = to.x - (dx / length) * (to.r + 2) + nx * shift;
+            const y2 = to.y - (dy / length) * (to.r + 2) + ny * shift;
+            const labelX = (x1 + x2) / 2 + (paired ? nx * LABEL_GAP : 0);
+            const labelY = (y1 + y2) / 2 + (paired ? ny * LABEL_GAP : -LABEL_GAP + 1);
             return (
               <g key={`${edge.from}>${edge.to}`}>
                 <line
@@ -188,8 +200,8 @@ export function ChaseGraph({ graph }: { graph: Graph }) {
                   markerEnd="url(#chase-arrow)"
                 />
                 <text
-                  x={(x1 + x2) / 2}
-                  y={(y1 + y2) / 2 - 6}
+                  x={labelX}
+                  y={labelY}
                   textAnchor="middle"
                   className="figure fill-[var(--color-soft)] text-[11px]"
                 >
@@ -226,8 +238,22 @@ export function ChaseGraph({ graph }: { graph: Graph }) {
           ))}
         </svg>
       </div>
+      {/* The drawing's text alternative (WCAG 2.2 AA, docs/18 §5): every flow, reported or
+          onward, with its masked ends and amount. */}
+      <ul aria-label="Flows of traced money" className="sr-only">
+        {layout.edges.map((edge) => (
+          <li key={`${edge.from}>${edge.to}`}>{flowText(edge)}</li>
+        ))}
+      </ul>
     </section>
   );
+}
+
+/** One flow in words, for the graph's text alternative. */
+export function flowText(edge: PlacedEdge): string {
+  const to = edge.to === OUT ? 'cashed out or in flight' : maskAccount(edge.to);
+  const kind = edge.reported ? 'Reported payment' : 'Onward transfer';
+  return `${kind}: ${maskAccount(edge.from)} to ${to}, ${formatPaise(edge.taintPaise)}`;
 }
 
 /** The onward transfers, newest first (docs/10 §7): the live feed of the mule network moving
