@@ -54,7 +54,8 @@ def evaluate_shadow(
         amount_paise=amount_paise,
         vulnerable=vulnerable,
         facts=facts,
-        ran=tuple(r.probe_key for r in passive),
+        # Only the sources the shadow has: one it dropped was skipped above, and has no budget.
+        ran=tuple(r.probe_key for r in passive if r.probe_key in profile.sources),
         active=0,
         rng_seed=rng_seed,
         explore=False,  # its greedy choice: the shadow draws no exploration of its own
