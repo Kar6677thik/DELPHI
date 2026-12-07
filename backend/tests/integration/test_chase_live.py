@@ -94,6 +94,14 @@ def test_the_ring_moves_on_around_the_lien_and_the_retrace_follows(
     taint = {c["account_id"]: c["taint_paise"] for c in view["candidates"]}
     assert taint[str(cash)] == 50_000 * INR  # the money's new holder is a candidate
     assert taint[str(external)] == 70_000 * INR
+    # The re-trace rewrote the graph (#115): the onward transfer is a new edge to a hop-3 node.
+    edges = view["graph"]["edges"]
+    assert [(e["to_account_id"], e["taint_paise"]) for e in edges if not e["reported"]] == [
+        (str(external), 120_000 * INR),
+        (str(cash), 50_000 * INR),
+    ]
+    hops = {n["account_id"]: n["hop"] for n in view["graph"]["nodes"]}
+    assert hops[str(cash)] == 3 and str(onward) not in hops  # the liened move carried nothing
     with env.owner.connect() as conn:
         metrics = conn.execute(
             text("SELECT metrics FROM delphi.chase_operations WHERE id = :o"), {"o": op["id"]}

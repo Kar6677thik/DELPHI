@@ -141,6 +141,38 @@ def test_no_lien_without_the_approve_call(
     assert again.status_code == 409  # one lien per candidate
 
 
+def test_the_view_draws_the_traced_graph(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """docs/10 §7 (#115): the accounts the taint reached, by hop, with their bank and taint now,
+    and the payments that carried it: the reported one, then the onward transfer."""
+    client, _ = writer
+    source, internal, external = _scam(env)
+    created = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+    fetched = client.get(f"/api/v1/chase/operations/{created['id']}", headers=BROWSER).json()
+    for op in (created, fetched):
+        nodes = {n["account_id"]: n for n in op["graph"]["nodes"]}
+        assert [n["hop"] for n in op["graph"]["nodes"]] == [0, 1, 2]
+        mule, onward = nodes[str(internal)], nodes[str(external)]
+        assert (mule["hop"], mule["bank_code"], mule["internal"]) == (1, "DLPH", True)
+        assert mule["taint_now_paise"] == 80_000 * INR
+        assert (onward["hop"], onward["bank_code"], onward["internal"]) == (2, "XBK1", False)
+        assert onward["taint_now_paise"] == 120_000 * INR
+        reported, carried = op["graph"]["edges"]
+        assert reported["payment_id"] == str(source) and reported["reported"]
+        assert reported["to_account_id"] == str(internal)
+        assert reported["taint_paise"] == 200_000 * INR
+        assert (carried["from_account_id"], carried["to_account_id"]) == (
+            str(internal),
+            str(external),
+        )
+        assert carried["taint_paise"] == 120_000 * INR
+        assert not carried["reported"] and not carried["in_flight"]
+        banks = {c["account_id"]: c["bank_code"] for c in op["candidates"]}
+        assert banks == {str(internal): "DLPH", str(external): "XBK1"}
+
+
 def test_the_amount_is_recomputed_at_approval(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811

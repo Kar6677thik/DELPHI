@@ -26,6 +26,7 @@ from delphi.api.security import Permission, Principal, require
 from delphi.chase.api import (
     CandidateSource,
     TracedOnly,
+    account_banks,
     approve_liens,
     cfcfrms_tickets,
     chase_candidates,
@@ -33,6 +34,7 @@ from delphi.chase.api import (
     close_operation,
     create_operation,
     liens,
+    operation_graph,
     release_lien,
 )
 from delphi.kb.store import StoredVersion, get_version
@@ -58,6 +60,7 @@ class ApproveLiens(BaseModel):
 class CandidateView(BaseModel):
     id: UUID
     account_id: UUID
+    bank_code: str  # docs/10 §7: the candidate's bank
     hop: int
     taint_paise: int
     balance_paise: int
@@ -96,8 +99,41 @@ class TicketView(BaseModel):
     acknowledged_at: datetime | None
 
 
+class GraphNodeView(BaseModel):
+    """An account the taint reached (docs/10 §7): sized by ``taint_now_paise``, coloured by
+    ``p_mule``, its border by ``internal``, laid out by ``hop`` (0: the victim's account)."""
+
+    account_id: UUID
+    bank_code: str
+    internal: bool
+    hop: int
+    taint_now_paise: int
+    p_mule: float | None
+
+
+class GraphEdgeView(BaseModel):
+    """A payment that carried taint (docs/10 §7), labelled with ``taint_paise``. ``reported``:
+    one of the operation's payments; otherwise an onward transfer (the demo's live feed).
+    ``to_account_id`` is null when the money was cashed out or is still in flight."""
+
+    payment_id: UUID
+    from_account_id: UUID
+    to_account_id: UUID | None
+    at: datetime
+    taint_paise: int
+    in_flight: bool
+    reported: bool
+
+
+class GraphView(BaseModel):
+    """The last trace's graph: nodes by hop, edges oldest first."""
+
+    nodes: list[GraphNodeView]
+    edges: list[GraphEdgeView]
+
+
 class ChaseView(BaseModel):
-    """docs/16 `ChaseView` (the graph and metrics come with #114's Chase screen work)."""
+    """docs/16 `ChaseView` (the metrics come later)."""
 
     id: UUID
     complaint_id: UUID | None
@@ -107,6 +143,7 @@ class ChaseView(BaseModel):
     reported_loss_paise: int
     golden_hour_ends_at: datetime
     last_traced_at: datetime
+    graph: GraphView
     candidates: list[CandidateView]
     liens: list[LienView]
     tickets: list[TicketView]
@@ -143,6 +180,7 @@ def _view(session: Session, operation_id: UUID) -> ChaseView:
     tickets = session.execute(
         select(cfcfrms_tickets).where(cfcfrms_tickets.c.lien_id.in_([r.id for r in lien_rows]))
     ).all()
+    banks = account_banks(session, [c.account_id for c in cands])
     return ChaseView(
         id=op.id,
         complaint_id=op.complaint_id,
@@ -152,13 +190,25 @@ def _view(session: Session, operation_id: UUID) -> ChaseView:
         reported_loss_paise=op.reported_loss_paise,
         golden_hour_ends_at=op.golden_hour_ends_at,
         last_traced_at=op.last_traced_at,
-        candidates=[CandidateView.model_validate(c, from_attributes=True) for c in cands],
+        graph=_graph(session, op),
+        candidates=[
+            CandidateView.model_validate({**c._mapping, "bank_code": banks[c.account_id]})
+            for c in cands
+        ],
         liens=[LienView.model_validate(r, from_attributes=True) for r in lien_rows],
         tickets=[TicketView.model_validate(t, from_attributes=True) for t in tickets],
         max_liens_per_round=_require_version(
             session, op.kb_version_id
         ).kb.config.chase.max_liens_per_round,
         version=op.version,
+    )
+
+
+def _graph(session: Session, op: Any) -> GraphView:
+    graph = operation_graph(session, op.id, list(op.source_payment_ids))
+    return GraphView(
+        nodes=[GraphNodeView.model_validate(n, from_attributes=True) for n in graph.nodes],
+        edges=[GraphEdgeView.model_validate(e, from_attributes=True) for e in graph.edges],
     )
 
 
