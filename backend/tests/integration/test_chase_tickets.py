@@ -14,7 +14,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select, text
 
 from delphi.api.security import Principal
-from delphi.chase.api import cfcfrms_tickets, chase_operations
+from delphi.chase.api import TracedOnly, cfcfrms_tickets, chase_operations
 from delphi.chase.tickets import (
     ChaseRetraceJob,
     close_due_operations,
@@ -119,6 +119,7 @@ def test_the_operation_closes_after_the_golden_hour_with_nothing_pending(
         tickets_per_run=200,
         retrace_batch=10,
         retrace_max_per_run=50,
+        candidates=TracedOnly(),
     )
     ctx: Any = JobContext.__new__(JobContext)
     env.clock.advance(timedelta(minutes=90))  # the golden hour is over, the ticket is pending
@@ -147,6 +148,7 @@ def test_closing_stores_the_metrics_of_a_lien_placed_in_the_same_run(
         tickets_per_run=200,
         retrace_batch=10,
         retrace_max_per_run=50,
+        candidates=TracedOnly(),
     )
     ctx: Any = JobContext.__new__(JobContext)
     env.clock.advance(timedelta(minutes=90))  # acknowledged, and past the golden hour
@@ -296,6 +298,7 @@ def test_tickets_expire_with_no_seeded_dataset_a_capped_batch_at_a_time(
         tickets_per_run=1,
         retrace_batch=10,
         retrace_max_per_run=50,
+        candidates=TracedOnly(),
     )
     ctx: Any = JobContext.__new__(JobContext)
     env.clock.advance(timedelta(hours=4))  # both past ticket_expiry_min

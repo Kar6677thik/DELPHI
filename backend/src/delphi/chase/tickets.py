@@ -26,7 +26,7 @@ two; re-tracing open operations (step 5) joins it with the live mule movement (#
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import timedelta
 from functools import cache
 from typing import Any
@@ -37,7 +37,6 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.chase.operations import (
     CandidateSource,
-    TracedOnly,
     active_liens_paise,
     current_metrics,
     lock_lien_accounts,
@@ -316,8 +315,10 @@ class ChaseRetraceJob:
     tickets_per_run: int
     retrace_batch: int
     retrace_max_per_run: int
+    # The same source as the api's (#112), passed in: no default, so the worker can't fall back
+    # to unscored candidates while the api scores them (#323).
+    candidates: CandidateSource
     demo_time: bool = False
-    candidates: CandidateSource = field(default_factory=TracedOnly)
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         counts = self._settle_and_close()

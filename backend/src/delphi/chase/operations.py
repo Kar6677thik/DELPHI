@@ -506,7 +506,8 @@ def due_for_retrace(session: Session, now: datetime, *, limit: int) -> list[Any]
 def retrace_due(session: Session, clock: Clock, source: CandidateSource, *, limit: int) -> int:
     """docs/10 §5 step 5: re-trace up to ``limit`` due OPEN operations (``due_for_retrace``), in
     the caller's transaction, which ``bound_trace`` bounds. New candidates appear, existing ones
-    get their taint, balance and score now; liens are not changed. The operation's metrics are
+    get their taint, balance and score now, and those the trace left get taint 0 and no score;
+    liens are not changed. The operation's metrics are
     refreshed. Their CHASE_UPDATED events are published together at the end. Returns how many
     re-traced."""
     now = clock.now()
@@ -553,6 +554,25 @@ def retrace_due(session: Session, clock: Clock, source: CandidateSource, *, limi
                 )
                 .on_conflict_do_update(index_elements=["operation_id", "account_id"], set_=values)
             )
+        # An account this trace no longer returns (its taint moved on, or fell below the floor)
+        # keeps its row, which its liens point at, but holds no taint now: taint 0 and unscored,
+        # so it is neither ranked nor recommended. Its hop, balance and traced_at stay those of
+        # the last trace that found taint there (#323).
+        k = chase_candidates.c
+        session.execute(
+            update(chase_candidates)
+            .where(k.operation_id == op.id, k.traced_at < now)
+            .values(
+                taint_paise=0,
+                p_present=None,
+                p_mule=None,
+                erv_paise=None,
+                wrongful_cost_paise=None,
+                net_paise=None,
+                rank=None,
+                recommended=None,
+            )
+        )
         session.execute(
             update(chase_operations)
             .where(chase_operations.c.id == op.id)
