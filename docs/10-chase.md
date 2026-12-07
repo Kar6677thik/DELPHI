@@ -269,8 +269,10 @@ and the graph matches the stored candidates:
   payments' payees are hop 1. Each node has its bank, whether it is at this bank (`internal`),
   its taint now (the candidate's, else 0) and its `p_mule`;
 - **edges** are the reported payments (`reported`), then the onward transfers, oldest first. Each
-  has the taint it carried. Its payee is null when the money was cashed out or is still in
-  flight. The onward transfers, newest first, are the demo's live feed.
+  has the taint it carried. Its payee is null when the money was cashed out (a reported
+  `CASH_OUT` payment too) or is still in flight. A reported payment the tracer also carried
+  taint through is drawn once, as reported. The onward transfers, newest first, are the demo's
+  live feed.
 
 Each candidate also carries its `bank_code`.
 

@@ -48,7 +48,9 @@ def _account(e: Env, bank_code: str, balance_inr: int, *, customer: bool = False
     return account
 
 
-def _pay(e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int) -> UUID:
+def _pay(
+    e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int, channel: str = "IMPS"
+) -> UUID:
     """An executed payment with both ledger entries, ``minutes`` before now."""
     payment, at = uuid4(), T0 - timedelta(minutes=minutes)
     with e.owner.begin() as conn:
@@ -56,9 +58,9 @@ def _pay(e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int) -> UUI
             text(
                 "INSERT INTO bank.payments (id, payer_account_id, payee_account_id, amount_paise,"
                 " channel, initiated_at, status, origin, executed_at)"
-                " VALUES (:p, :a, :b, :m, 'IMPS', :t, 'EXECUTED', 'SIM_LIVE', :t)"
+                " VALUES (:p, :a, :b, :m, :c, :t, 'EXECUTED', 'SIM_LIVE', :t)"
             ),
-            {"p": payment, "a": payer, "b": payee, "m": amount_inr * INR, "t": at},
+            {"p": payment, "a": payer, "b": payee, "m": amount_inr * INR, "c": channel, "t": at},
         )
         for account, delta in ((payer, -amount_inr * INR), (payee, amount_inr * INR)):
             conn.execute(
@@ -171,6 +173,42 @@ def test_the_view_draws_the_traced_graph(
         assert not carried["reported"] and not carried["in_flight"]
         banks = {c["account_id"]: c["bank_code"] for c in op["candidates"]}
         assert banks == {str(internal): "DLPH", str(external): "XBK1"}
+
+
+def test_a_reported_payment_is_drawn_once_and_not_as_an_onward_transfer(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review: both payments of a chain are reported. The tracer carries taint through the
+    second, but it is one reported edge, and the feed's onward transfers do not hold it."""
+    client, _ = writer
+    source, internal, external = _scam(env)
+    with env.owner.connect() as conn:
+        onward = conn.execute(
+            text("SELECT id FROM bank.payments WHERE payer_account_id = :a"), {"a": internal}
+        ).scalar_one()
+    op = _post(client, "/chase/operations", {"payment_ids": [str(source), str(onward)]}).json()
+    edges = op["graph"]["edges"]
+    assert sorted(e["payment_id"] for e in edges) == sorted([str(source), str(onward)])
+    assert all(e["reported"] for e in edges)
+    assert {n["account_id"] for n in op["graph"]["nodes"]} >= {str(internal), str(external)}
+
+
+def test_a_reported_cash_out_has_no_payee_on_the_graph(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review, docs/10 §7: a cashed-out payment's payee is null, as for an onward one, so
+    the cash account is not drawn as a node."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 100_000, customer=True)
+    cash = _account(env, "DLPH", 0)
+    source = _pay(env, victim, cash, 30_000, minutes=20, channel="CASH_OUT")
+    op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+    [edge] = op["graph"]["edges"]
+    assert edge["payment_id"] == str(source) and edge["reported"]
+    assert edge["to_account_id"] is None
+    assert str(cash) not in {n["account_id"] for n in op["graph"]["nodes"]}
 
 
 def test_the_amount_is_recomputed_at_approval(

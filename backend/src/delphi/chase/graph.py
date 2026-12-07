@@ -4,6 +4,8 @@ carried it, from the operation's last trace.
 Each trace and re-trace stores its flows (``store_flows``); ``operation_graph`` reads them back
 with the reported payments, so a read never traces again and the graph matches the stored
 candidates. The reported payments are the hop-0 → hop-1 edges: the victim's account is hop 0.
+A reported cash-out has no payee on the graph (the money left), and a reported payment is never
+also an onward edge, even when the tracer carried taint through it.
 """
 
 from __future__ import annotations
@@ -15,6 +17,7 @@ from uuid import UUID
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from delphi.chase.ledger import CASH_OUT_CHANNEL
 from delphi.chase.tables import chase_candidates, chase_flows
 from delphi.chase.tracer import TraceResult
 from delphi.sim import api as bank
@@ -95,6 +98,7 @@ def operation_graph(
             p.payer_account_id,
             p.payee_account_id,
             p.amount_paise,
+            p.channel,
             func.coalesce(p.executed_at, p.initiated_at).label("at"),
         )
         .where(p.id.in_(source_payment_ids))
@@ -110,9 +114,15 @@ def operation_graph(
         if account is not None and hop is not None:
             hops[account] = min(hops.get(account, hop), hop)
 
+    # A reported cash-out's money left the bank's accounts: no payee on the graph.
+    payee = {r.id: None if r.channel == CASH_OUT_CHANNEL else r.payee_account_id for r in reported}
+    # A reported payment the tracer also carried taint through (two reported payments in a
+    # chain) is drawn once, as reported, and is not an onward transfer in the feed.
+    reported_ids = {r.id for r in reported}
+    flows = [r for r in flows if r.payment_id not in reported_ids]
     for r in reported:
         reach(r.payer_account_id, _VICTIM_HOP)
-        reach(r.payee_account_id, _FIRST_HOP)
+        reach(payee[r.id], _FIRST_HOP)
     for r in flows:
         reach(r.from_account_id, r.from_hop)
         reach(r.to_account_id, r.to_hop)
@@ -132,7 +142,7 @@ def operation_graph(
         GraphEdge(
             r.id,
             r.payer_account_id,
-            r.payee_account_id,
+            payee[r.id],
             r.at,
             r.amount_paise,
             in_flight=False,
