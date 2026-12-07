@@ -34,7 +34,7 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/chase/:id` | Chase | all (write: `chase:write`) | doc 10 §7 |
 | `/scout` | Typology Scout | all (write: `fde`) | queue size, run button, clusters with distinguishing features |
 | `/scout/drafts/:id` | Typology draft editor | all (write: `fde`) | metadata form, likelihood row editor with live normalisation and ESS picker, source enablement, backtest report, shadow progress, promote/reject |
-| `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, promote/rollback |
+| `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, rollback (promotion is on the draft page) |
 | `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject |
 | `/learning` | Learning | all | learning runs and diff reports, OPE table, probe yield chart with alerts, trace analytics |
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
@@ -115,8 +115,22 @@ diff reports (#120), the OPE table and the probe yield chart are added as their 
   - Only CANDIDATE, DRAFT and BACKTESTED drafts can be edited. `scout.cluster.created` refreshes
     both pages; a job either page started refreshes them when it ends. Not every `job.updated`
     does (a `SIM_TICK` runs every few seconds).
+  - **Shadow and promotion** (#119, doc 11 §5–6), below the backtest: where the draft stands
+    in words; "Put revision N in shadow" for a draft backtested at its current revision;
+    "Promote to the KB in use" while it is in shadow, with the server's reason when refused
+    (four-eyes, too few shadow evaluations, a stale parent); a link to its KB version; and
+    "Reject the draft", enabled once a reason is typed. Actions are `fde` only.
+  - Promote and Reject ask for confirmation first, as the police alert does. Promote names the
+    version it retires and the one taking over. Reject says that a draft in shadow takes its
+    shadow version with it. Promote is disabled, with a line saying why, for an engineer who
+    edited the draft (four-eyes; the server checks it too). An open draft in shadow is re-read
+    like the others, so another engineer's promotion shows.
   - Not yet on the page: enabling a disabled source (the API takes `enabled_sources`), the loss
-    block, F3 stages and contexts, and shadow progress with promote/reject (#119).
+    block, F3 stages and contexts, and the shadow's progress (its evaluation count and report).
+- `/kb`: a RETIRED version that was once ACTIVE (`activated_at` set) shows a "Roll back" card
+  (`fde`). It takes a reason, then "Roll back to vN" asks for confirmation, naming the version it
+  retires, before it posts `POST /kb/versions/{id}/rollback`. The action stays pending until the
+  versions are read again, so a second click cannot post it twice.
 
 **M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
 countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_breached`),
@@ -212,7 +226,7 @@ approved English question, and its likelihood table (outcome × hypothesis, wash
 hypothesis colour); choosing an answer shows the belief that answer alone would leave from even
 odds, with each hypothesis's factor against its even share. That is an explainer, not the engine's
 update (which starts from the session's prior). A version with a parent shows `GET …/diff`;
-"Export as YAML" downloads `GET …/export`. Promote and rollback follow with the shadow evaluations.
+"Export as YAML" downloads `GET …/export`. The "Roll back" card is described with the routes above.
 
 **Admin (#231):** `/admin` opens with one readiness line, then a strip from `GET /status`: the
 dataset (with the seeding progress while it is made) and each sensing model's ACTIVE version,
