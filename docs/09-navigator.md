@@ -37,6 +37,18 @@ triggers and the console come with M5 (#103, #109).
   `DELPHI_REVIEW_SWEEP_BATCH` reviews (25), each under a 30 s statement timeout and 16 MB
   `work_mem`, and at most `DELPHI_REVIEW_SWEEP_MAX_PER_RUN` reviews (100) per run; the next run
   carries on. A run that finds another one sweeping (advisory lock 50) skips.
+- Each batch judges eligibility once: both triggers use the same time for their candidates
+  (back-off ended, complaint reported, credit received), so an account whose back-off ends
+  mid-batch is not opened by the mule trigger without its complaint (#307 review).
+- The mule trigger also skips an account named by a complaint the complaint trigger has yet to
+  open: reported within the lookback, with no review opened since. It reads what is committed
+  when its query runs, so an account whose complaint arrives mid-batch is left to the complaint
+  trigger, and the next batch or run opens it with the complaint (#307 review). A complaint that
+  commits after the mule trigger has opened the account's review is not added to that review.
+  The complaint trigger opens a new review for it only if it was reported after that review
+  opened (`reported_at` later than `opened_at`), once that review is disposed and while the
+  complaint is within the lookback. A complaint reported earlier is not attached to that review,
+  and opens no review of its own.
 - **One bad account cannot block the sweep (#290).** Each candidate opens in a savepoint. If its
   open fails (an error in the evidence fetch or the case insert, say), only that account rolls
   back: the failure is recorded in `review_sweep_failures` (attempts, last error, next attempt)

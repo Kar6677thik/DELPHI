@@ -7,11 +7,15 @@
   still be ACTIVE (``KB_STALE_PARENT``), enough shadow evaluations (``SHADOW_INSUFFICIENT``:
   ``scout.shadow_min_sessions``, ``…_demo`` in DEMO), and an approver the caller allows
   (``FOUR_EYES_REQUIRED``; the typology draft's editors for a draft, docs/11 §6).
-  CANDIDATE → ACTIVE directly is reserved for learning runs, question-bank approvals and
-  sensing-class updates (docs/07 §1), none of which exists yet, so a CANDIDATE is refused.
+  ``promote`` refuses a CANDIDATE: nothing moves a CANDIDATE to SHADOW.
+- **Activate a candidate:** CANDIDATE → ACTIVE directly (``activate_candidate``), which
+  docs/07 §1 allows for learning runs, question-bank approvals and sensing-class updates, each
+  behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
+  question-bank batch's CANDIDATE waits for its own guarded promotion.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
   becomes RETIRED.
-- **Reject:** a CANDIDATE or SHADOW version becomes REJECTED.
+- **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
+  question-bank batch put in it wait for the next batch again.
 
 Every function runs in the caller's transaction and locks the rows it changes first.
 """
@@ -43,6 +47,7 @@ from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 from sqlalchemy.sql import Subquery
 
+from delphi.kb.question_variants import release_rejected
 from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
@@ -142,9 +147,10 @@ def promote(
     status = KbStatus(target.status)
     if status is KbStatus.CANDIDATE:
         raise DelphiError(
-            f"KB version {version_id} is a CANDIDATE: shadow it first. Only learning runs, "
-            "question-bank approvals and sensing-class updates may go straight to ACTIVE "
-            "(docs/07 §1).",
+            f"KB version {version_id} is a CANDIDATE, and only a SHADOW version is promoted "
+            "this way. A CANDIDATE goes straight to ACTIVE only through its producer's guarded "
+            "promotion (docs/07 §1), which learning runs have and question-bank batches don't "
+            "have yet.",
             code=ProblemCode.INVALID_STATE_TRANSITION,
         )
     if status is not KbStatus.SHADOW:
@@ -296,7 +302,8 @@ def rollback(
 def reject(
     session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str | None = None
 ) -> None:
-    """CANDIDATE or SHADOW → REJECTED (docs/07 §1)."""
+    """CANDIDATE or SHADOW → REJECTED (docs/07 §1). A question-bank batch's variants go back
+    to waiting for the next batch (docs/07 §9)."""
     target = _locked(session, version_id)
     if KbStatus(target.status) not in (KbStatus.CANDIDATE, KbStatus.SHADOW):
         raise _wrong_state(version_id, target.status, "CANDIDATE or SHADOW")
@@ -305,6 +312,7 @@ def reject(
         .where(kb_versions.c.id == version_id)
         .values(status=KbStatus.REJECTED.value, version=target.version + 1)
     )
+    release_rejected(session, version_id)
     record(
         session,
         clock,

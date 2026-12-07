@@ -7,8 +7,9 @@ so every handler must be idempotent (it upserts its results, keyed by the job).
 
 Every write after the claim is guarded by `locked_by = <this worker> AND status = 'RUNNING'`, so
 a worker that lost its lease (it stalled past `locked_until` and someone else took the job) can
-no longer change the job. Times come from the `Clock` port, so tests can expire a lease without
-waiting.
+no longer change the job. A handler takes the same guard for its own writes with
+`JobContext.owns`, in their transaction. Times come from the `Clock` port, so tests can expire a
+lease without waiting.
 """
 
 from __future__ import annotations
@@ -393,6 +394,25 @@ class JobContext:
 
     def report(self, progress: float) -> bool:
         return self.queue.heartbeat(self.job, self.worker_id, progress)
+
+    def owns(self, session: Session) -> bool:
+        """In the handler's own write transaction: lock the job's row and say whether this worker
+        still holds the job (the guard on every queue write after the claim). On False the
+        handler writes nothing: its lease was lost and another attempt owns the outcome. On True
+        no other worker can claim the job (the claim skips locked rows) until the transaction
+        ends, so a result committed with it can't race a successor's."""
+        held = session.execute(
+            select(jobs.c.id)
+            .where(
+                jobs.c.id == self.job.id,
+                jobs.c.locked_by == self.worker_id,
+                jobs.c.status == JobStatus.RUNNING.value,
+            )
+            .with_for_update()
+        ).first()
+        if held is None:
+            log.warning("job.lease_lost", job_id=str(self.job.id), worker=self.worker_id)
+        return held is not None
 
 
 @dataclass(slots=True)
