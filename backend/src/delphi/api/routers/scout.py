@@ -495,10 +495,16 @@ def shadow_typology_draft(
     draft_id: UUID,
     request: Request,
     principal: Annotated[Principal, Depends(require(Permission.FDE))],
+    if_match: Annotated[str | None, Header(alias="If-Match")] = None,
 ) -> JSONResponse:
     """docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
-    ACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,
-    or while another version is in shadow; 422 with `errors` if it breaks a KB rule."""
+    ACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer
+    reviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its
+    current revision, or while another version is in shadow; 422 with `errors` if it breaks a
+    KB rule."""
+    expected = if_match_version(
+        if_match, missing="Putting a draft in shadow needs an If-Match header with its ETag."
+    )
     platform = _platform(request)
     try:
         with platform.sessions.begin() as session:
@@ -508,7 +514,14 @@ def shadow_typology_draft(
             active = active_version(session)
             if active is None:
                 raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
-            row = shadow_draft(session, platform.clock, active, draft_id, by=principal.user_id)
+            row = shadow_draft(
+                session,
+                platform.clock,
+                active,
+                draft_id,
+                expected_version=expected,
+                by=principal.user_id,
+            )
             view = _draft_view(row, active.kb)
     except DraftInvalidError as err:
         return problem(
