@@ -383,13 +383,25 @@ def _transition(session: Session, clock: Clock, row: Any, by: UUID, **values: An
 
 
 def shadow_draft(
-    session: Session, clock: Clock, active: StoredVersion, draft_id: UUID, *, by: UUID
+    session: Session,
+    clock: Clock,
+    active: StoredVersion,
+    draft_id: UUID,
+    *,
+    expected_version: int,
+    by: UUID,
 ) -> Any:
     """docs/11 §5: a BACKTESTED draft enters shadow. ACTIVE + the draft becomes a SHADOW KB
     version (parent: ACTIVE), and the draft is IN_SHADOW. The backtest must be of the current
-    revision; at most one version is in shadow at a time (docs/07 §1)."""
+    revision; at most one version is in shadow at a time (docs/07 §1). ``expected_version`` is
+    the draft version the engineer reviewed: an edit or a backtest since then is a conflict, so
+    a click never shadows a revision they did not see (#362)."""
     lifecycle_lock(session)
     row = _row(session, draft_id, lock=True)
+    if row.version != expected_version:
+        raise VersionConflictError(
+            "The draft changed since you loaded it; reload it and review it again."
+        )
     if DraftStatus(row.status) is not DraftStatus.BACKTESTED:
         raise DelphiError(
             f"A draft that is {row.status} cannot enter shadow; backtest it first.",

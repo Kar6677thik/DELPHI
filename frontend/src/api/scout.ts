@@ -148,15 +148,28 @@ export type DraftAction = 'shadow' | 'promote' | 'reject';
 
 /**
  * `POST /typology-drafts/{id}/{shadow|promote|reject}`: the draft as it now stands. Shadow and
- * promotion change the KB versions too, so their queries refresh with the Scout's.
+ * promotion change the KB versions too, so their queries refresh with the Scout's. Shadow sends
+ * the ETag of the draft `version` the page shows: 412 when someone edited or backtested it since
+ * (#362), so a click never shadows a revision the engineer did not review.
  */
 export function useDraftAction(id: string) {
   const client = useQueryClient();
   return useMutation({
-    mutationFn: async ({ action, reason }: { action: DraftAction; reason?: string }) => {
+    mutationFn: async ({
+      action,
+      reason,
+      version,
+    }: {
+      action: DraftAction;
+      reason?: string;
+      version?: number;
+    }) => {
       const response = await apiFetch(`/typology-drafts/${id}/${action}`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers: {
+          'Content-Type': 'application/json',
+          ...(version === undefined ? {} : { 'If-Match': `"${String(version)}"` }),
+        },
         body: action === 'reject' ? JSON.stringify({ reason }) : undefined,
       });
       return (await response.json()) as DraftView;

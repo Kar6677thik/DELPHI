@@ -2675,7 +2675,7 @@
           "scout"
         ],
         "summary": "Shadow Typology Draft",
-        "description": "docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside\nACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,\nor while another version is in shadow; 422 with `errors` if it breaks a KB rule.",
+        "description": "docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside\nACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer\nreviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its\ncurrent revision, or while another version is in shadow; 422 with `errors` if it breaks a\nKB rule.",
         "operationId": "shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post",
         "parameters": [
           {
@@ -2686,6 +2686,22 @@
               "type": "string",
               "format": "uuid",
               "title": "Draft Id"
+            }
+          },
+          {
+            "name": "If-Match",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "If-Match"
             }
           }
         ],
