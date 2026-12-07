@@ -558,8 +558,16 @@ simulator is enabled.
 
 **Implementation of step 2 (#101).** `delphi.sim.background.make_background_payment`, as
 `delphi_sim`, makes one background session: one payment, not a whole scenario instance, so the
-monitor shows a steady stream of sessions. `SIM_TICK` does not call it yet; the tick's step 2
-comes next.
+monitor shows a steady stream of sessions.
+
+Each `SIM_TICK` runs step 2 after step 1, in its own transaction. It makes
+Poisson(tick / `demo_background.mean_interval_s`) such payments: a 10 s tick and 20 s give 0.5 a
+tick. The draws come from `keyed_rng(dataset seed, "background", tick job id)`, and the payment
+ids are keyed by the tick's job id. Once the transaction commits, the tick submits each payment
+to the worker's Guardian runner (runner `WORKER`, mode `AUTOPLAY`, doc 08 §2), and the simulated
+customer answers from the payment's ground truth. A tick redone after it committed finds its
+payments and submits them again; the runner keeps one session per payment. The worker wires
+step 2 only when the simulator is enabled. Before a dataset is seeded, a tick makes none.
 - **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
   `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
   `rate_per_10k` (§4).
