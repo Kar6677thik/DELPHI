@@ -577,8 +577,10 @@ comes next.
 - **Login.** Every session starts with a login `login_lead_s` before (§4), from the session's
   device: from home, except an ATO's (above). It is never before the device was first seen,
   nor at or before the seed's marker, since the demo reset deletes `login_events` by `at` (§10).
-- **Nothing for a skipped draw.** A draw with no payer, payee, device or balance makes no
-  payment, and every check runs before the first write, so it writes nothing.
+- **Nothing for a skipped draw.** A draw with no payer, payee or device, with an amount the
+  payer cannot fund (as in the history, #55), or whose login cannot both follow the seed's
+  marker and lead what it leads (an ATO in the minutes after the seed) makes no payment. Every
+  check runs before the first write, so it writes nothing.
 - **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
   telemetry comes from the scenario's targets (§5.1), and its scenario instance and
   `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
