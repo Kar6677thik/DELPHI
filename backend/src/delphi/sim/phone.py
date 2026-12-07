@@ -93,8 +93,10 @@ def initiate_payment(
     at: datetime,
     *,
     payment_id: UUID | None = None,
+    origin: str = DEMO_ORIGIN,
 ) -> UUID:
-    """Create the `DEMO` payment, ``PENDING_GUARDIAN``, and its session telemetry. The payer
+    """Create the payment (``origin`` `DEMO` from the phone, `SIM_LIVE` from the simulator's
+    background traffic), ``PENDING_GUARDIAN``, and its session telemetry. The payer
     must be an active home-bank customer account and the device one of that customer's; the
     payee another account. Anything else is the caller's mistake (422). ``payment_id`` is a
     fresh UUIDv7 unless the caller keys it (a story runner's retry finds its payment)."""
@@ -128,7 +130,7 @@ def initiate_payment(
             initiated_at=at,
             device_id=request.device_id,
             status=PaymentStatus.PENDING_GUARDIAN.value,
-            origin=DEMO_ORIGIN,
+            origin=origin,
             story_local_time=request.story_local_time,
             story=request.story,
         )
