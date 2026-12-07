@@ -1,7 +1,7 @@
 """The planner's exploration set E on each active probe run (docs/06 §10, docs/12 §3, #319).
 
-Revision ID: 0025
-Revises: 0024
+Revision ID: 0029
+Revises: 0028
 Create Date: 2026-11-29
 
 Off-policy evaluation needs the set E the planner drew an active probe from. Until now it was
@@ -18,8 +18,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0025"
-down_revision = "0024"
+revision = "0029"
+down_revision = "0028"
 branch_labels = None
 depends_on = None
 
