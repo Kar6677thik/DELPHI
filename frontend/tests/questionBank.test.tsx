@@ -543,7 +543,8 @@ describe('the question bank review', () => {
     await screen.findByRole('option', { name: 'Collect intent check' });
     const draft = screen.getByRole('button', { name: 'Draft' });
     await user.click(draft);
-    expect(await screen.findByText("Could not read the job's progress")).toBeVisible();
+    // A 403 is FORBIDDEN, so the job alert's heading says so (ProblemAlert).
+    expect(await screen.findByText("You don't have permission to do this")).toBeVisible();
     // The job may still be running: a second one now would leave its drafts unrefreshed.
     expect(draft).toBeDisabled();
     expect(screen.getByText(/Draft waits until this job's progress can be read/)).toBeVisible();
