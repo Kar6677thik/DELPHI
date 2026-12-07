@@ -28,19 +28,20 @@ from sqlalchemy import (
     Boolean,
     Column,
     DateTime,
+    Float,
     Integer,
     MetaData,
     Table,
     Text,
-    bindparam,
+    cast,
     func,
     select,
-    text,
     update,
 )
-from sqlalchemy.dialects.postgresql import ARRAY, JSONB
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
+from sqlalchemy.sql import Subquery
 
 from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
 from delphi.platform.audit import ActorType, record
@@ -275,43 +276,38 @@ def shadow_version(session: Session) -> int | None:
     ).scalar_one_or_none()
 
 
-# Both read each subject's latest evaluation of the version, so a subject evaluated more than once
-# counts once. A subject is attributed to the hypothesis its posterior makes the most probable; a
-# tie goes to the first key in alphabetical order, so the count is deterministic.
-_SHADOW_COUNTS = text(
-    """
-WITH latest AS (
-  SELECT DISTINCT ON (subject_type, subject_id)
-         id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
-  FROM delphi.shadow_evaluations
-  WHERE kb_version_id = :version_id
-  ORDER BY subject_type, subject_id, at DESC, id DESC
-)
-SELECT count(*) AS evaluations,
-       count(*) FILTER (WHERE agrees) AS agreeing,
-       count(*) FILTER (WHERE (
-         SELECT e.key FROM jsonb_each_text(posterior) AS e
-         ORDER BY e.value::float8 DESC, e.key LIMIT 1
-       ) = ANY(:new)) AS attributed
-FROM latest
-"""
-).bindparams(bindparam("new", type_=ARRAY(Text)))
-_SHADOW_DISAGREEMENTS = text(
-    """
-WITH latest AS (
-  SELECT DISTINCT ON (subject_type, subject_id)
-         id, subject_type, subject_id, posterior, decision, would_select_first, agrees, at
-  FROM delphi.shadow_evaluations
-  WHERE kb_version_id = :version_id
-  ORDER BY subject_type, subject_id, at DESC, id DESC
-)
-SELECT subject_type, subject_id, decision, would_select_first, at
-FROM latest
-WHERE NOT agrees
-ORDER BY at DESC, id DESC
-LIMIT :limit
-"""
-)
+def _latest_evaluations(version_id: int) -> Subquery:
+    """Each subject's latest evaluation of the version, so a subject evaluated more than once
+    counts once."""
+    s = shadow_evaluations.c
+    return (
+        select(
+            s.id,
+            s.subject_type,
+            s.subject_id,
+            s.posterior,
+            s.decision,
+            s.would_select_first,
+            s.agrees,
+            s.at,
+        )
+        .where(s.kb_version_id == version_id)
+        .distinct(s.subject_type, s.subject_id)
+        .order_by(s.subject_type, s.subject_id, s.at.desc(), s.id.desc())
+        .subquery("latest")
+    )
+
+
+def _most_probable(posterior: Any) -> Any:
+    """The hypothesis a posterior makes the most probable; a tie goes to the first key in
+    alphabetical order, so the count is deterministic."""
+    entry = func.jsonb_each_text(posterior).table_valued("key", "value").alias("entry")
+    return (
+        select(entry.c.key)
+        .order_by(cast(entry.c.value, Float).desc(), entry.c.key)
+        .limit(1)
+        .scalar_subquery()
+    )
 
 
 def shadow_report(session: Session, version_id: int, *, disagreements: int = 50) -> dict[str, Any]:
@@ -334,9 +330,25 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
         and key in parent.kb.sources
         and not parent.kb.sources[key].enabled
     )
-    counts = session.execute(_SHADOW_COUNTS, {"version_id": version_id, "new": new}).one()
+    latest = _latest_evaluations(version_id)
+    counts = session.execute(
+        select(
+            func.count().label("evaluations"),
+            func.count().filter(latest.c.agrees).label("agreeing"),
+            func.count().filter(_most_probable(latest.c.posterior).in_(new)).label("attributed"),
+        ).select_from(latest)
+    ).one()
     rows = session.execute(
-        _SHADOW_DISAGREEMENTS, {"version_id": version_id, "limit": disagreements}
+        select(
+            latest.c.subject_type,
+            latest.c.subject_id,
+            latest.c.decision,
+            latest.c.would_select_first,
+            latest.c.at,
+        )
+        .where(~latest.c.agrees)
+        .order_by(latest.c.at.desc(), latest.c.id.desc())
+        .limit(disagreements)
     ).all()
     return {
         "kb_version_id": version_id,
