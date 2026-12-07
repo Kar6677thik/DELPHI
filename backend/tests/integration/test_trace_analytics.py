@@ -24,6 +24,7 @@ from delphi.engine import entropy_bits
 from delphi.kb.store import get_version
 from delphi.navigator.api import CaseRecord, get_case, trace_analytics
 from delphi.navigator.tables import evidence_records
+from delphi.navigator.trace_analytics import WORK_MEM
 
 from .test_cases import (  # noqa: F401 - pytest fixtures
     BROWSER,
@@ -218,6 +219,43 @@ def test_the_window_counts_only_its_events_but_positions_count_the_whole_case(
     assert pooled.stalls.stalled == 1 and pooled.stalls.longest == []
 
 
+def test_reads_after_a_disposition_are_not_stalls(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """The owner's review of #344: A is disposed at 13 minutes, and the next day someone reads its
+    DD pack and the console sends a view. Neither is work on the case: A's longest gap stays
+    11 minutes, and a window that holds only those reads has no case in it."""
+    client, _ = writer
+    a = _story(env, client)["a"]
+    env.clock.advance(timedelta(hours=23))
+    response = client.get(f"/api/v1/cases/{a.id}/dd-pack")
+    assert response.status_code == 200, response.text
+    _view(client, a, env)
+    until = env.clock.now() + timedelta(seconds=1)
+    with env.sessions() as s:
+        whole = trace_analytics(
+            s,
+            since=T0,
+            until=until,
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+        )
+        reads_only = trace_analytics(
+            s,
+            since=env.clock.now() - timedelta(hours=1),
+            until=until,
+            stall_minutes=10.0,
+            heatmap_positions=8,
+            stall_list_limit=10,
+        )
+    assert (whole.stalls.cases, whole.stalls.stalled, whole.stalls.share) == (2, 1, 0.5)
+    assert [(x.case_id, x.longest_gap_minutes) for x in whole.stalls.longest] == [(a.id, 11.0)]
+    assert (reads_only.stalls.cases, reads_only.stalls.stalled) == (0, 0)
+    assert reads_only.stalls.share is None
+
+
 def test_an_empty_window_has_no_rates(env: Env) -> None:  # noqa: F811
     with env.sessions() as s:
         result = trace_analytics(
@@ -235,7 +273,7 @@ def test_an_empty_window_has_no_rates(env: Env) -> None:  # noqa: F811
     assert result.uncertainty.records == 0 and result.uncertainty.bits_per_minute is None
 
 
-def test_each_statement_of_a_refresh_is_cut_off_after_the_timeout(env: Env) -> None:  # noqa: F811
+def test_a_refresh_is_bounded_by_the_timeout_and_work_mem(env: Env) -> None:  # noqa: F811
     with env.sessions() as s:
         trace_analytics(
             s,
@@ -248,6 +286,7 @@ def test_each_statement_of_a_refresh_is_cut_off_after_the_timeout(env: Env) -> N
         )
         # SET LOCAL: for the rest of this transaction only.
         assert s.execute(text("SHOW statement_timeout")).scalar_one() == "1234ms"
+        assert s.execute(text("SHOW work_mem")).scalar_one() == WORK_MEM
 
 
 def test_the_api_serves_the_analytics_and_caches_them_for_60_s(
