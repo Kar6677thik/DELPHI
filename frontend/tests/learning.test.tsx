@@ -96,7 +96,7 @@ describe('the Learning page (docs/18 §2, docs/12 §6)', () => {
     expect(screen.getByText(/Column 3\+ counts every request from position 3 on/)).toBeVisible();
 
     // The longest stall links to its case, and the median time to disposition by type.
-    expect(screen.getByRole('link', { name: 'Case 01930000' })).toHaveAttribute(
+    expect(screen.getByRole('link', { name: `Case ${STALLED}` })).toHaveAttribute(
       'href',
       `/cases/${STALLED}`,
     );
@@ -106,6 +106,36 @@ describe('the Learning page (docs/18 §2, docs/12 §6)', () => {
     );
     const hold = within(disposition.getByRole('row', { name: /Payment hold/ }));
     expect(hold.getAllByRole('cell').map((c) => c.textContent)).toEqual(['2', '14.5 min']);
+  });
+
+  it('names each stalled case by its whole id', async () => {
+    // UUIDv7: cases opened within ~65 s share their first eight characters.
+    const first = '01930000-0000-7000-8000-00000000ca5e';
+    const second = '01930000-0001-7000-8000-0000000b0a75';
+    setMockSession('viewer');
+    server.use(
+      http.get('/api/v1/learning/trace-analytics', () =>
+        HttpResponse.json({
+          ...BUSY,
+          stalls: {
+            ...BUSY.stalls,
+            stalled: 2,
+            share: 1,
+            longest: [
+              { case_id: first, longest_gap_minutes: 30 },
+              { case_id: second, longest_gap_minutes: 11 },
+            ],
+          },
+        }),
+      ),
+    );
+    renderApp('/learning');
+    const links = await screen.findAllByRole('link', { name: /^Case 01930000/ });
+    expect(links.map((l) => l.textContent)).toEqual([`Case ${first}`, `Case ${second}`]);
+    expect(links.map((l) => l.getAttribute('href'))).toEqual([
+      `/cases/${first}`,
+      `/cases/${second}`,
+    ]);
   });
 
   it('asks for the window chosen', async () => {

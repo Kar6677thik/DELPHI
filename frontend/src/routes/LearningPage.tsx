@@ -13,7 +13,6 @@ import { ProblemAlert } from '../components/ProblemAlert';
 import { humanise, keyText } from '../lib/format';
 
 const PERCENT = 100;
-const CASE_ID_SHOWN = 8;
 // The heatmap's one hue (the accent, --color-accent), stronger for more requests. The strongest
 // cell stays dark enough for white figures (≥ 4.5:1 on the surface).
 const HEAT_RGB = '74 138 214';
@@ -221,11 +220,12 @@ function Stalls({ data }: { data: TraceAnalytics }) {
               {longest.map((s) => (
                 <tr key={s.case_id} className="border-b border-line last:border-0">
                   <th scope="row" className="py-3 pr-6 font-normal">
+                    {/* The whole id: UUIDv7s of cases opened within ~65 s share a prefix. */}
                     <Link
                       to={`/cases/${s.case_id}`}
-                      className="font-mono text-soft underline decoration-control underline-offset-4 hover:text-ink"
+                      className="font-mono break-all text-soft underline decoration-control underline-offset-4 hover:text-ink"
                     >
-                      Case {s.case_id.slice(0, CASE_ID_SHOWN)}
+                      Case {s.case_id}
                     </Link>
                   </th>
                   <td className="figure py-3 text-right text-ink">
