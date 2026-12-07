@@ -24,8 +24,9 @@ scenario instance: the live demo shows a steady stream of sessions, not victims'
 
 Everything is drawn from the caller's ``rng`` and every id is keyed by ``payment_id``, so a
 retried tick redoes the same payments exactly. Runs as ``delphi_sim`` in the caller's
-transaction. A draw that cannot become a payment (no customer, payee, device or balance) makes
-none and writes nothing.
+transaction. A draw that cannot become a payment (no customer, payee or device, an amount the
+payer cannot fund, or no room for its login after the seed's marker) makes none and writes
+nothing.
 """
 
 from __future__ import annotations
@@ -178,8 +179,9 @@ def make_background_payment(
     if payer is None:
         return None
     plan = _plan(conn, rng, scenario, payer, payment_id=payment_id, at=at, config=config)
-    # Every check comes before the first write, so a skipped draw writes nothing (#379).
-    if plan is None or plan.amount_paise <= 0:
+    # Every check comes before the first write, so a skipped draw writes nothing (#379). A
+    # payment the payer cannot fund is not made, as in the history (docs/14 §4, #55).
+    if plan is None or not 0 < plan.amount_paise <= payer.balance_paise:
         return None
     device = plan.device
     login = login_before(
@@ -194,6 +196,10 @@ def make_background_payment(
         lead_s=config.login_lead_s,
         not_before=_login_floor(conn, device.first_seen_at),
     )
+    # Just after the seed's marker the floor can push the login past what it leads (an ATO's
+    # login would follow its own mule's saving): such a draw is not made.
+    if login.at >= plan.session_at:
+        return None
     if plan.new_phone:
         _write_phone(conn, rng, device, payer.customer_id, login.at, created_at=at, config=config)
     _write_login(conn, login)
