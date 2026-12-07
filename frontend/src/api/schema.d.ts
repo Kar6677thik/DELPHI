@@ -911,8 +911,10 @@ export interface paths {
         /**
          * Shadow Typology Draft
          * @description docs/11 §5: ACTIVE + the BACKTESTED draft becomes a SHADOW KB version, evaluated beside
-         *     ACTIVE from now on; the draft is IN_SHADOW. 409 unless BACKTESTED at its current revision,
-         *     or while another version is in shadow; 422 with `errors` if it breaks a KB rule.
+         *     ACTIVE from now on; the draft is IN_SHADOW. `If-Match` names the draft the engineer
+         *     reviewed: 412 if it was edited or backtested since (#362). 409 unless BACKTESTED at its
+         *     current revision, or while another version is in shadow; 422 with `errors` if it breaks a
+         *     KB rule.
          */
         post: operations["shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post"];
         delete?: never;
@@ -4937,7 +4939,9 @@ export interface operations {
     shadow_typology_draft_api_v1_typology_drafts__draft_id__shadow_post: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                "If-Match"?: string | null;
+            };
             path: {
                 draft_id: string;
             };

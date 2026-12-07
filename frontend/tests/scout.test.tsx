@@ -625,6 +625,7 @@ describe('the typology draft editor', () => {
   it('puts a backtested draft in shadow, then says what promotion needs (#119)', async () => {
     serve(draft({ status: 'BACKTESTED', backtest_report: REPORT, backtested_revision: 2 }));
     let posted = '';
+    let ifMatch: string | null = null;
     const inShadow = draft({ status: 'IN_SHADOW', shadow_kb_version_id: 7 });
     server.use(
       http.get('/api/v1/typology-drafts/:id', () =>
@@ -636,6 +637,7 @@ describe('the typology draft editor', () => {
       ),
       http.post('/api/v1/typology-drafts/:id/shadow', ({ request }) => {
         posted = new URL(request.url).pathname;
+        ifMatch = request.headers.get('If-Match');
         return HttpResponse.json(inShadow);
       }),
     );
@@ -644,11 +646,50 @@ describe('the typology draft editor', () => {
     await user.click(within(section).getByRole('button', { name: 'Put revision 2 in shadow' }));
     expect(await within(section).findByText(/In shadow as KB version 7/)).toBeVisible();
     expect(posted).toBe(`/api/v1/typology-drafts/${DRAFT_ID}/shadow`);
+    expect(ifMatch).toBe('"4"'); // the version this page showed (#362)
     expect(within(section).getByRole('link', { name: 'See KB version 7' })).toHaveAttribute(
       'href',
       '/kb?v=7',
     );
     expect(within(section).getByRole('button', { name: 'Promote to the KB in use' })).toBeVisible();
+  });
+
+  it('refuses to shadow a revision changed since the page loaded it, and shows the new one', async () => {
+    const backtested = (revision: number, version: number) =>
+      draft({
+        status: 'BACKTESTED',
+        backtest_report: REPORT,
+        backtested_revision: revision,
+        revision,
+        version,
+      });
+    let refused = false;
+    serve(backtested(2, 4));
+    server.use(
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(refused ? backtested(3, 6) : backtested(2, 4)),
+      ),
+      http.post('/api/v1/typology-drafts/:id/shadow', ({ request }) => {
+        refused = true;
+        return problem(
+          412,
+          'Precondition Failed',
+          'VERSION_CONFLICT',
+          'The draft changed since you loaded it; reload it and review it again.',
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.click(within(section).getByRole('button', { name: 'Put revision 2 in shadow' }));
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not put the draft in shadow');
+    expect(alert).toHaveTextContent('review it again');
+    // The refetch shows the revision now backtested, so the next click names it.
+    expect(
+      await within(section).findByRole('button', { name: 'Put revision 3 in shadow' }),
+    ).toBeVisible();
   });
 
   /** A draft in shadow as KB version 7 that the signed-in engineer never edited. */
