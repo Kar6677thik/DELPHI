@@ -34,6 +34,7 @@ from delphi.guardian.store import (
 )
 from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.kb.loader import load_and_validate
+from delphi.kb.model import KnowledgeBase, LossCell
 from delphi.kb.store import ensure_kb_v1
 from delphi.navigator.api import get_case
 from delphi.platform.clock import FixedClock
@@ -663,3 +664,173 @@ def test_a_passive_run_starts_before_it_completes(
         ).all()
     assert runs
     assert all(r.started_at <= r.completed_at for r in runs)
+
+
+# ---------------------------------------------------------------- shadow evaluation (#119)
+
+
+def _shadow_of_active(env: Env) -> int:
+    """A SHADOW version identical to ACTIVE: its evaluations must reproduce ACTIVE's."""
+    from delphi.kb.store import KbStatus, active_version, insert_version
+
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        return insert_version(
+            s,
+            env.clock,
+            active.kb,
+            status=KbStatus.SHADOW,
+            change_summary="same",
+            parent_id=active.id,
+        )
+
+
+def _shadow_rows(env: Env) -> list[Any]:
+    with env.owner.connect() as conn:
+        return list(conn.execute(text("SELECT * FROM delphi.shadow_evaluations ORDER BY id")))
+
+
+@pytest.mark.parametrize(
+    ("prior", "outcomes", "decision"),
+    [(GENUINE, CLEAN, "RELEASE"), (DIGITAL_ARREST, SCAM, "PROTECTIVE_HOLD")],
+)
+def test_a_shadow_like_active_reproduces_the_decision(
+    env: Env, prior: str, outcomes: Mapping[str, str], decision: str
+) -> None:
+    """docs/11 §5: the shadow sees the same inputs and outcomes. A shadow identical to ACTIVE
+    stores the session's posterior and decision, and agrees."""
+    version_id = _shadow_of_active(env)
+    result = _run(env, env.service(FixedPrior(prior), outcomes), env.payment(480_000))
+    assert isinstance(result, Decided) and result.session.decision == decision
+    [row] = _shadow_rows(env)
+    assert (row.kb_version_id, row.subject_type, row.subject_id) == (
+        version_id,
+        "GUARDIAN_SESSION",
+        result.session.id,
+    )
+    assert row.decision == decision and row.agrees
+    assert row.posterior == pytest.approx(dict(result.session.posterior or {}))
+
+
+def test_without_a_shadow_nothing_is_recorded(env: Env) -> None:
+    result = _run(env, env.service(FixedPrior(GENUINE), CLEAN), env.payment(480_000))
+    assert isinstance(result, Decided)
+    assert _shadow_rows(env) == []
+
+
+def _decided_audits(env: Env, session_id: UUID) -> int:
+    return env.count(
+        "SELECT count(*) FROM delphi.audit_log WHERE action = 'guardian.session.decided'"
+        " AND entity_id = :s",
+        s=str(session_id),
+    )
+
+
+def test_a_failing_shadow_never_blocks_the_decision(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _shadow_of_active(env)
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise RuntimeError("the shadow profile is broken")
+
+    monkeypatch.setattr(service_module, "evaluate_shadow", broken)
+    payment = env.payment(480_000)
+    result = _run(env, env.service(FixedPrior(GENUINE), CLEAN), payment)
+    assert isinstance(result, Decided) and result.session.decision == "RELEASE"
+    assert _shadow_rows(env) == []
+    assert env.payment_row(payment).status == "EXECUTED"
+    assert _decided_audits(env, result.session.id) == 1
+
+
+def test_a_failing_shadow_statement_rolls_back_only_the_savepoint(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real SQL error inside the savepoint (the subject type breaks the table's CHECK) leaves
+    the decision's transaction usable: the payment, the session and the audit entry commit."""
+    _shadow_of_active(env)
+    monkeypatch.setattr(service_module, "GUARDIAN_SESSION", "NOT_A_SUBJECT_TYPE")
+    payment = env.payment(480_000)
+    result = _run(env, env.service(FixedPrior(DIGITAL_ARREST), SCAM), payment)
+    assert isinstance(result, Decided) and result.session.decision == "PROTECTIVE_HOLD"
+    assert _shadow_rows(env) == []
+    assert env.payment_row(payment).status == "HELD"
+    assert _decided_audits(env, result.session.id) == 1
+
+
+def test_the_fail_safe_runs_no_shadow(env: Env, monkeypatch: pytest.MonkeyPatch) -> None:
+    """FR-GDN-13: the fail-safe decides without running the engine, so a session that fails
+    while planning is not planned again for the shadow."""
+    _shadow_of_active(env)
+    calls: list[object] = []
+    monkeypatch.setattr(service_module, "evaluate_shadow", lambda *a, **kw: calls.append(a) or None)
+    svc = env.service(FixedPrior(GENUINE, q=1.0, p_mule=None), UNSURE)
+    started = svc.start(env.payment(50_000), mode=SessionMode.LIVE, runner=Runner.API)
+    asyncio.run(svc.passive(started.id))
+
+    def broken(*_args: object, **_kw: object) -> None:
+        raise FloatingPointError("injected")
+
+    monkeypatch.setattr(procedure_module, "plan_next", broken)
+    result = svc.plan(started.id)
+    assert isinstance(result, Decided)
+    assert result.session.terminal_reason is TerminalReason.ENGINE_ERROR
+    assert calls == [] and _shadow_rows(env) == []
+
+
+def test_a_fast_path_session_is_evaluated_in_the_shadow(env: Env) -> None:
+    """docs/11 §5: every decided session counts, the fast path's too."""
+    version_id = _shadow_of_active(env)
+    payment = env.payment(2_000)
+    result = _run(env, env.service(FixedPrior(GENUINE_SURE, p_mule=None), CLEAN), payment)
+    assert isinstance(result, Decided)
+    assert result.session.terminal_reason is TerminalReason.FAST_PATH
+    [row] = _shadow_rows(env)
+    assert (row.kb_version_id, row.decision, row.agrees) == (version_id, "RELEASE", True)
+
+
+def _lenient(kb: KnowledgeBase) -> KnowledgeBase:
+    """ACTIVE with every Guardian RELEASE loss zero: its decision is always RELEASE."""
+    zero = LossCell(base_inr=0, rate=0, vulnerability_scaled=False)
+
+    def released(table: Mapping[str, Mapping[str, LossCell]]) -> dict[str, dict[str, LossCell]]:
+        return {
+            k: {**cells, "RELEASE": zero} if "RELEASE" in cells else dict(cells)
+            for k, cells in table.items()
+        }
+
+    hypotheses = {
+        k: h.model_copy(update={"loss": released(h.loss)}) for k, h in kb.hypotheses.items()
+    }
+    profiles = {
+        k: p.model_copy(update={"loss": released(p.loss)}) for k, p in kb.decision_profiles.items()
+    }
+    return kb.model_copy(update={"hypotheses": hypotheses, "decision_profiles": profiles})
+
+
+def test_a_shadow_that_differs_from_active_records_a_disagreement(env: Env) -> None:
+    from delphi.kb.lifecycle import shadow_report
+    from delphi.kb.store import KbStatus, active_version, insert_version
+
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        version_id = insert_version(
+            s,
+            env.clock,
+            _lenient(active.kb),
+            status=KbStatus.SHADOW,
+            change_summary="lenient",
+            parent_id=active.id,
+        )
+    result = _run(env, env.service(FixedPrior(DIGITAL_ARREST), SCAM), env.payment(480_000))
+    assert isinstance(result, Decided) and result.session.decision == "PROTECTIVE_HOLD"
+    [row] = _shadow_rows(env)
+    assert (row.decision, row.agrees) == ("RELEASE", False)
+    with env.sessions() as s:
+        report = shadow_report(s, version_id)
+    assert (report["evaluations"], report["agreeing"]) == (1, 0)
+    [disagreement] = report["disagreements"]
+    assert disagreement["subject_id"] == str(result.session.id)
+    assert disagreement["shadow_decision"] == "RELEASE"
