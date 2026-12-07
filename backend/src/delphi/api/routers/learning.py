@@ -349,7 +349,7 @@ async def _run_refresh(platform: Platform, state: _Analytics, days: int) -> Trac
 @router.get("/learning/trace-analytics")
 async def read_trace_analytics(
     request: Request,
-    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+    _viewer: Viewer,
     days: Annotated[int, Query(ge=1, le=MAX_DAYS)] = DEFAULT_DAYS,
 ) -> TraceAnalyticsView:
     platform: Platform = request.app.state.platform
