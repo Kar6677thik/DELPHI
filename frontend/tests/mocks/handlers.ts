@@ -1,6 +1,7 @@
 import { http, HttpResponse } from 'msw';
 
 import { CSRF_HEADER } from '../../src/api/client';
+import type { TraceAnalytics } from '../../src/api/learning';
 import type {
   CaseDetail,
   CasePage,
@@ -237,6 +238,19 @@ export const MOCK_SUMMARY: MetricsSummary = {
   alerts_not_tracked: ['BACKUP_AGE', 'SSE_OUTBOX_LAG', 'PROBE_YIELD_DEGRADED'],
 };
 
+/** `GET /learning/trace-analytics` over a quiet window; tests replace it with `server.use`. */
+export const MOCK_TRACE_ANALYTICS: TraceAnalytics = {
+  window_days: 30,
+  since: '2026-10-23T10:00:00Z',
+  as_of: '2026-11-22T10:00:00Z',
+  agreement: { requests: 0, top_ranked: 0, rate: null },
+  heatmap_positions: 8,
+  order_heatmap: [],
+  stalls: { stall_minutes: 10, cases: 0, stalled: 0, share: null, longest: [] },
+  time_to_disposition: [],
+  uncertainty: { records: 0, entropy_reduced_bits: 0, evidence_minutes: 0, bits_per_minute: null },
+};
+
 export const MOCK_STATUS: StatusView = {
   dataset_ready: true,
   models_ready: true,
@@ -254,6 +268,7 @@ export const handlers = [
   http.get('/api/v1/metrics/summary', () => HttpResponse.json(MOCK_SUMMARY)),
   http.get('/api/v1/status', () => HttpResponse.json(MOCK_STATUS)),
   http.get('/api/v1/guardian/sessions', () => HttpResponse.json({ items: [], next_cursor: null })),
+  http.get('/api/v1/learning/trace-analytics', () => HttpResponse.json(MOCK_TRACE_ANALYTICS)),
   http.post('/api/v1/auth/login', async ({ request }) => {
     if (request.headers.get(CSRF_HEADER) !== '1') {
       return problem(403, 'Forbidden', 'CSRF_REJECTED', 'Missing CSRF header.', request.url);
