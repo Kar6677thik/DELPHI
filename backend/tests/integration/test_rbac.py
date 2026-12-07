@@ -90,6 +90,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("POST", "/api/v1/typology-drafts/{draft_id}/shadow"): Permission.FDE,
     ("POST", "/api/v1/typology-drafts/{draft_id}/promote"): Permission.FDE,
     ("POST", "/api/v1/typology-drafts/{draft_id}/reject"): Permission.FDE,
+    ("GET", "/api/v1/typology-drafts/{draft_id}/shadow-report"): Permission.VIEW,
     ("POST", "/api/v1/guardian/sessions"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/guardian/sessions/{session_id}/probe-responses"): Permission.DEMO_DRIVE,
     ("POST", "/api/v1/guardian/sessions/{session_id}/cancel"): Permission.DEMO_DRIVE,
