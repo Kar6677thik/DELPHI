@@ -791,7 +791,12 @@ function Lifecycle({ draft }: { draft: DraftView }) {
   const send = (action: DraftAction) => {
     if (action === 'reject' && reason.trim() === '') return; // cleared after confirming opened
     act.mutate(
-      { action, reason: action === 'reject' ? reason.trim() : undefined },
+      {
+        action,
+        reason: action === 'reject' ? reason.trim() : undefined,
+        // The revision this page shows is the one shadowed, or a 412 (#362).
+        version: action === 'shadow' ? draft.version : undefined,
+      },
       {
         onSuccess: () => {
           // The button pressed may be gone now: keep the focus in the section.
