@@ -45,6 +45,9 @@ CANDIDATE ───┤                                   │                    
   (re-run the learning update, re-apply the question approvals, re-apply the typology draft, or
   re-apply the manual edit) and creates a new CANDIDATE/SHADOW. The stale version is marked
   REJECTED with the reason `superseded by rebase`. Changes are therefore never lost silently.
+  The one exception is a learning run. Its re-run learns only from subjects no run has learned
+  from yet, so the observations a stale or rejected learning candidate learned are dropped, not
+  learned again. doc 12 §2 lists this under its known limits.
   When a SHADOW version is promoted, any other CANDIDATE versions become stale by this rule.
 - Invariants, enforced by partial unique indexes: exactly one `ACTIVE`, at most one `SHADOW`.
 - Every session, case, evidence record and chase operation stores the `kb_version_id` it used.

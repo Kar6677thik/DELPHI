@@ -350,11 +350,14 @@ export interface paths {
         put?: never;
         /**
          * Promote Kb Version
-         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6); the previous ACTIVE is retired. 409
-         *     `KB_STALE_PARENT` when its parent is no longer ACTIVE, `SHADOW_INSUFFICIENT` below
-         *     `scout.shadow_min_sessions` (`…_demo` in DEMO), `FOUR_EYES_REQUIRED` when the approver
-         *     edited the typology draft it came from (or, for any other version, created it), and
-         *     `INVALID_STATE_TRANSITION` for any other status (a CANDIDATE is shadowed first).
+         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
+         *     (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
+         *     longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
+         *     its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
+         *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
+         *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
+         *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
+         *     other status (any other CANDIDATE is shadowed first).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -3009,7 +3012,7 @@ export interface components {
          * ProblemCode
          * @enum {string}
          */
-        ProblemCode: "VALIDATION_FAILED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CSRF_REJECTED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INVALID_STATE_TRANSITION" | "VERSION_CONFLICT" | "RATE_LIMITED" | "INVALID_CLIENT_SIGNALS" | "PROBE_NOT_AWAITING" | "KB_VALIDATION_FAILED" | "FOUR_EYES_REQUIRED" | "SHADOW_INSUFFICIENT" | "KB_STALE_PARENT" | "JOB_ALREADY_RUNNING" | "NOT_INITIALISED" | "INTERNAL";
+        ProblemCode: "VALIDATION_FAILED" | "UNAUTHENTICATED" | "FORBIDDEN" | "CSRF_REJECTED" | "NOT_FOUND" | "IDEMPOTENCY_CONFLICT" | "INVALID_STATE_TRANSITION" | "VERSION_CONFLICT" | "RATE_LIMITED" | "INVALID_CLIENT_SIGNALS" | "PROBE_NOT_AWAITING" | "KB_VALIDATION_FAILED" | "FOUR_EYES_REQUIRED" | "SHADOW_INSUFFICIENT" | "KB_STALE_PARENT" | "LEARNING_GUARD" | "JOB_ALREADY_RUNNING" | "NOT_INITIALISED" | "INTERNAL";
         /** ProblemFieldError */
         ProblemFieldError: {
             /** Path */
@@ -3018,6 +3021,11 @@ export interface components {
             code: string;
             /** Message */
             message: string;
+        };
+        /** PromoteRequest */
+        PromoteRequest: {
+            /** Override Reason */
+            override_reason?: string | null;
         };
         /** QueueItemView */
         QueueItemView: {
@@ -3987,7 +3995,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["PromoteRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
