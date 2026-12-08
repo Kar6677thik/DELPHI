@@ -4,8 +4,8 @@ Both processes serve ``GET /metrics`` on port 9000, which is never routed public
 The worker serves its ``GET /health`` from the same listener (docs/20 §3).
 
 Labels stay bounded: route templates, job types, status names. Never ids.
-This module defines the metrics whose subsystems exist so far. Guardian, probes, cases, LLM
-and KB-version metrics are added here when those modules land.
+This module defines the metrics whose subsystems exist so far. Guardian, cases, LLM and
+KB-version metrics are added here when those modules land.
 """
 
 from __future__ import annotations
@@ -49,6 +49,12 @@ JOBS_QUEUED = Gauge(
     ["type"],
 )
 SSE_CLIENTS = Gauge("delphi_sse_clients", "Open live-event (SSE) connections to this api.")
+PROBE_YIELD_DEGRADED = Gauge(
+    "delphi_probe_yield_degraded",
+    "1 while a source's probe yield is degraded today (docs/12 §5), else 0. Set by the worker's"
+    " PROBE_YIELD_DAILY job from the daily rows it wrote.",
+    ["source_key"],
+)
 
 
 def status_class(code: int) -> str:

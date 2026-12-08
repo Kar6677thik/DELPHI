@@ -4106,6 +4106,38 @@
         }
       }
     },
+    "/api/v1/learning/probe-yield": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Probe Yield",
+        "description": "docs/12 §5's daily yields and ``PROBE_YIELD_DEGRADED`` alerts, over the window the drift\ndetector reads for today: ``recent_days + baseline_days`` UTC days, oldest first. The rows\nare as the last ``PROBE_YIELD_DAILY`` job wrote them; the alerts are computed from them on\neach request, one per source and day it was degraded.",
+        "operationId": "read_probe_yield_api_v1_learning_probe_yield_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeYieldView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -5785,6 +5817,36 @@
           "role"
         ],
         "title": "CreateUser"
+      },
+      "DailyYieldView": {
+        "properties": {
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "description": "Guardian's COMPLETED probe runs of this source that UTC day"
+          },
+          "mean_info_yield_bits": {
+            "type": "number",
+            "title": "Mean Info Yield Bits"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_key",
+          "day",
+          "n",
+          "mean_info_yield_bits"
+        ],
+        "title": "DailyYieldView"
       },
       "DatasetRequest": {
         "properties": {
@@ -9336,6 +9398,49 @@
         ],
         "title": "ProbeRunView"
       },
+      "ProbeYieldView": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "first_day": {
+            "type": "string",
+            "format": "date",
+            "title": "First Day"
+          },
+          "today": {
+            "type": "string",
+            "format": "date",
+            "title": "Today",
+            "description": "the UTC day of the platform clock (the sim clock in DEMO)"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyYieldView"
+            },
+            "type": "array",
+            "title": "Days"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/YieldAlertView"
+            },
+            "type": "array",
+            "title": "Alerts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "first_day",
+          "today",
+          "days",
+          "alerts"
+        ],
+        "title": "ProbeYieldView"
+      },
       "Problem": {
         "properties": {
           "type": {
@@ -10573,6 +10678,47 @@
           "original"
         ],
         "title": "VariantView"
+      },
+      "YieldAlertView": {
+        "properties": {
+          "alert": {
+            "type": "string",
+            "title": "Alert"
+          },
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "recent_mean": {
+            "type": "number",
+            "title": "Recent Mean",
+            "description": "observation-weighted mean over the recent days (7) ending on day"
+          },
+          "baseline_mean": {
+            "type": "number",
+            "title": "Baseline Mean",
+            "description": "observation-weighted mean over the baseline days (28) before those"
+          },
+          "recent_count": {
+            "type": "integer",
+            "title": "Recent Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert",
+          "source_key",
+          "day",
+          "recent_mean",
+          "baseline_mean",
+          "recent_count"
+        ],
+        "title": "YieldAlertView"
       }
     }
   }
