@@ -782,6 +782,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chase/complaints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Complaints
+         * @description docs/10 §8: the complaints an investigator can start a chase from, newest first, each
+         *     with the chase already started from it; ``victim_customer_id`` narrows to one customer.
+         */
+        get: operations["read_complaints_api_v1_chase_complaints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chase/operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -1972,6 +1993,35 @@ export interface components {
             draft_status: string | null;
             /** Suggested Name */
             suggested_name: string | null;
+        };
+        /**
+         * ComplaintView
+         * @description docs/16: a complaint and the newest chase started from it (null until one is).
+         */
+        ComplaintView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Victim Customer Id
+             * Format: uuid
+             */
+            victim_customer_id: string;
+            /** Channel */
+            channel: string;
+            /** Category */
+            category: string;
+            /**
+             * Reported At
+             * Format: date-time
+             */
+            reported_at: string;
+            /** Payment Ids */
+            payment_ids: string[];
+            /** Operation Id */
+            operation_id: string | null;
         };
         /** CoolingOffAnswer */
         CoolingOffAnswer: {
@@ -5063,6 +5113,38 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ChaseView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_complaints_api_v1_chase_complaints_get: {
+        parameters: {
+            query?: {
+                victim_customer_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplaintView"][];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

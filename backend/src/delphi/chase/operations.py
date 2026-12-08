@@ -143,6 +143,58 @@ def _balances(session: Session, accounts: Mapping[UUID, Any]) -> dict[UUID, int]
     return {r.id: int(r.balance_paise) for r in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class FiledComplaint:
+    """A complaint (docs/10 §1) and the newest chase started from it, if any."""
+
+    id: UUID
+    victim_customer_id: UUID
+    channel: str
+    category: str
+    reported_at: datetime
+    payment_ids: tuple[UUID, ...]
+    operation_id: UUID | None
+
+
+def list_complaints(
+    session: Session, *, victim_customer_id: UUID | None, limit: int
+) -> list[FiledComplaint]:
+    """The complaints filed, newest first, each with its newest chase operation (None until
+    an investigator starts one, docs/10 §8): what an investigator can start a chase from."""
+    c = bank.complaints.c
+    o = chase_operations.c
+    chase = (
+        select(o.id)
+        .where(o.complaint_id == c.id)
+        .order_by(o.created_at.desc(), o.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    query = select(
+        c.id,
+        c.victim_customer_id,
+        c.channel,
+        c.category,
+        c.reported_at,
+        c.payment_ids,
+        chase.label("operation_id"),
+    ).order_by(c.reported_at.desc(), c.id.desc())
+    if victim_customer_id is not None:
+        query = query.where(c.victim_customer_id == victim_customer_id)
+    return [
+        FiledComplaint(
+            id=r.id,
+            victim_customer_id=r.victim_customer_id,
+            channel=r.channel,
+            category=r.category,
+            reported_at=r.reported_at,
+            payment_ids=tuple(r.payment_ids),
+            operation_id=r.operation_id,
+        )
+        for r in session.execute(query.limit(limit))
+    ]
+
+
 def _sources(
     session: Session, complaint_id: UUID | None, payment_ids: Sequence[UUID]
 ) -> tuple[list[UUID], datetime | None]:
