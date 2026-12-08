@@ -259,9 +259,23 @@ today:
   approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
 
-The screen re-reads the operation on `chase.updated` and `chase.lien.updated`. Still to come,
-with the fields `ChaseView` does not carry yet: the graph, the candidates' bank and the live
-feed.
+The screen re-reads the operation on `chase.updated` and `chase.lien.updated`.
+
+**The graph's data (#115, part 2).** Every trace and re-trace stores its taint flows
+(`chase_flows`, doc 17): one row per payment that carried taint onward, with the hop of each
+end. `ChaseView.graph` reads them back with the reported payments, so a read never traces again
+and the graph matches the stored candidates:
+- **nodes** are the accounts the taint reached: the victim's account is hop 0 and the reported
+  payments' payees are hop 1. Each node has its bank, whether it is at this bank (`internal`),
+  its taint now (the candidate's, else 0) and its `p_mule`;
+- **edges** are the reported payments (`reported`), then the onward transfers, oldest first. Each
+  has the taint it carried. Its payee is null when the money was cashed out (a reported
+  `CASH_OUT` payment too, unless the last trace still holds its taint at the payee (a candidate
+  with taint now above zero; a row a re-trace kept at zero for a lien does not count), #383) or is still in flight. A reported payment the tracer also carried
+  taint through is drawn once, as reported. The onward transfers, newest first, are the demo's
+  live feed.
+
+Each candidate also carries its `bank_code`. The screen does not draw the graph or the feed yet.
 
 ## 8. Inbound side (receiving bank)
 

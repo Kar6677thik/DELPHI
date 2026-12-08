@@ -24,6 +24,7 @@ function candidate(overrides: Partial<ChaseCandidate>): ChaseCandidate {
   return {
     id: '01930000-0000-7000-8000-00000000d001',
     account_id: MULE,
+    bank_code: 'DLPH',
     hop: 1,
     taint_paise: 8_000_000,
     balance_paise: 8_000_000,
@@ -85,6 +86,7 @@ function chase(overrides: Partial<ChaseView> = {}): ChaseView {
     // Far ahead, so the timer is running whenever the test runs.
     golden_hour_ends_at: '2999-01-01T00:00:00Z',
     last_traced_at: '2026-11-14T10:00:00Z',
+    graph: { nodes: [], edges: [] },
     candidates: [RECOMMENDED, NOT_RECOMMENDED],
     liens: [],
     tickets: [],
