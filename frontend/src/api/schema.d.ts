@@ -1602,6 +1602,8 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Bank Code */
+            bank_code: string;
             /** Hop */
             hop: number;
             /** Taint Paise */
@@ -1832,7 +1834,7 @@ export interface components {
         };
         /**
          * ChaseView
-         * @description docs/16 `ChaseView` (the graph and metrics come with #114's Chase screen work).
+         * @description docs/16 `ChaseView` (the metrics come later).
          */
         ChaseView: {
             /**
@@ -1863,6 +1865,7 @@ export interface components {
              * Format: date-time
              */
             last_traced_at: string;
+            graph: components["schemas"]["GraphView"];
             /** Candidates */
             candidates: components["schemas"]["CandidateView"][];
             /** Liens */
@@ -2372,6 +2375,69 @@ export interface components {
             probe_key: string;
             /** Languages */
             languages: ("en" | "hi" | "te" | "ta")[];
+        };
+        /**
+         * GraphEdgeView
+         * @description A payment that carried taint (docs/10 §7), labelled with ``taint_paise``. ``reported``:
+         *     one of the operation's payments; otherwise an onward transfer (the demo's live feed).
+         *     ``to_account_id`` is null when the money was cashed out or is still in flight.
+         */
+        GraphEdgeView: {
+            /**
+             * Payment Id
+             * Format: uuid
+             */
+            payment_id: string;
+            /**
+             * From Account Id
+             * Format: uuid
+             */
+            from_account_id: string;
+            /** To Account Id */
+            to_account_id: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Taint Paise */
+            taint_paise: number;
+            /** In Flight */
+            in_flight: boolean;
+            /** Reported */
+            reported: boolean;
+        };
+        /**
+         * GraphNodeView
+         * @description An account the taint reached (docs/10 §7): sized by ``taint_now_paise``, coloured by
+         *     ``p_mule``, its border by ``internal``, laid out by ``hop`` (0: the victim's account).
+         */
+        GraphNodeView: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Bank Code */
+            bank_code: string;
+            /** Internal */
+            internal: boolean;
+            /** Hop */
+            hop: number;
+            /** Taint Now Paise */
+            taint_now_paise: number;
+            /** P Mule */
+            p_mule: number | null;
+        };
+        /**
+         * GraphView
+         * @description The last trace's graph: nodes by hop, edges oldest first.
+         */
+        GraphView: {
+            /** Nodes */
+            nodes: components["schemas"]["GraphNodeView"][];
+            /** Edges */
+            edges: components["schemas"]["GraphEdgeView"][];
         };
         /** GuardianSessionPage */
         GuardianSessionPage: {

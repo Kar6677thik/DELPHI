@@ -104,6 +104,7 @@ CASCADED_TABLES: frozenset[str] = frozenset(
     {
         "delphi.probe_runs",  # with its Guardian session
         "delphi.chase_candidates",  # with its chase operation
+        "delphi.chase_flows",  # with its chase operation (#115)
         "delphi.liens",  # with its chase operation (and its candidate)
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)

@@ -4554,6 +4554,10 @@
             "format": "uuid",
             "title": "Account Id"
           },
+          "bank_code": {
+            "type": "string",
+            "title": "Bank Code"
+          },
           "hop": {
             "type": "integer",
             "title": "Hop"
@@ -4648,6 +4652,7 @@
         "required": [
           "id",
           "account_id",
+          "bank_code",
           "hop",
           "taint_paise",
           "balance_paise",
@@ -5335,6 +5340,9 @@
             "format": "date-time",
             "title": "Last Traced At"
           },
+          "graph": {
+            "$ref": "#/components/schemas/GraphView"
+          },
           "candidates": {
             "items": {
               "$ref": "#/components/schemas/CandidateView"
@@ -5375,6 +5383,7 @@
           "reported_loss_paise",
           "golden_hour_ends_at",
           "last_traced_at",
+          "graph",
           "candidates",
           "liens",
           "tickets",
@@ -5382,7 +5391,7 @@
           "version"
         ],
         "title": "ChaseView",
-        "description": "docs/16 `ChaseView` (the graph and metrics come with #114's Chase screen work)."
+        "description": "docs/16 `ChaseView` (the metrics come later)."
       },
       "CheckStatus": {
         "type": "string",
@@ -6773,6 +6782,133 @@
           "languages"
         ],
         "title": "GenerateRequest"
+      },
+      "GraphEdgeView": {
+        "properties": {
+          "payment_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Payment Id"
+          },
+          "from_account_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "From Account Id"
+          },
+          "to_account_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To Account Id"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "taint_paise": {
+            "type": "integer",
+            "title": "Taint Paise"
+          },
+          "in_flight": {
+            "type": "boolean",
+            "title": "In Flight"
+          },
+          "reported": {
+            "type": "boolean",
+            "title": "Reported"
+          }
+        },
+        "type": "object",
+        "required": [
+          "payment_id",
+          "from_account_id",
+          "to_account_id",
+          "at",
+          "taint_paise",
+          "in_flight",
+          "reported"
+        ],
+        "title": "GraphEdgeView",
+        "description": "A payment that carried taint (docs/10 §7), labelled with ``taint_paise``. ``reported``:\none of the operation's payments; otherwise an onward transfer (the demo's live feed).\n``to_account_id`` is null when the money was cashed out or is still in flight."
+      },
+      "GraphNodeView": {
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Account Id"
+          },
+          "bank_code": {
+            "type": "string",
+            "title": "Bank Code"
+          },
+          "internal": {
+            "type": "boolean",
+            "title": "Internal"
+          },
+          "hop": {
+            "type": "integer",
+            "title": "Hop"
+          },
+          "taint_now_paise": {
+            "type": "integer",
+            "title": "Taint Now Paise"
+          },
+          "p_mule": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "P Mule"
+          }
+        },
+        "type": "object",
+        "required": [
+          "account_id",
+          "bank_code",
+          "internal",
+          "hop",
+          "taint_now_paise",
+          "p_mule"
+        ],
+        "title": "GraphNodeView",
+        "description": "An account the taint reached (docs/10 §7): sized by ``taint_now_paise``, coloured by\n``p_mule``, its border by ``internal``, laid out by ``hop`` (0: the victim's account)."
+      },
+      "GraphView": {
+        "properties": {
+          "nodes": {
+            "items": {
+              "$ref": "#/components/schemas/GraphNodeView"
+            },
+            "type": "array",
+            "title": "Nodes"
+          },
+          "edges": {
+            "items": {
+              "$ref": "#/components/schemas/GraphEdgeView"
+            },
+            "type": "array",
+            "title": "Edges"
+          }
+        },
+        "type": "object",
+        "required": [
+          "nodes",
+          "edges"
+        ],
+        "title": "GraphView",
+        "description": "The last trace's graph: nodes by hop, edges oldest first."
       },
       "GuardianSessionPage": {
         "properties": {
