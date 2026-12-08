@@ -527,9 +527,11 @@ How the model applies the table (`delphi.sim.labels`, numbers in `sim/config/lab
   account, so they mature as GENUINE (noise) and the account is labelled only through the
   registry.
 - **Random draws.** Each payment draws its report and delay numbers from its own stream,
-  `keyed_rng(profile seed, "label", payment_id)`, and draws both whatever happens to it, so a
-  payment's labels never depend on other payments or on the policy (doc 22 §1). A
-  registry-listed account uses `keyed_rng(profile seed, "registry", account_id)`.
+  `keyed_rng(profile seed, "label", payment_id)`: the report draw first, then the delay draw.
+  Only a released fraud payment reads them, so only that case builds the stream (#302). No
+  other stream depends on it, so a payment's labels never depend on other payments or on the
+  policy (doc 22 §1). A registry-listed account uses
+  `keyed_rng(profile seed, "registry", account_id)`.
 - **Resolutions.** DELPHI outreach resolves a held or declined payment; an investigator
   disposition resolves a held one only, as in the table. Any other resolution is an error.
 - **Late complaints.** A complaint that falls after `no_complaint_maturity_days` arrives after
