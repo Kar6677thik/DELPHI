@@ -6,7 +6,7 @@ to one account of the next layer. Once every payment of the transfer is resolved
 starts the next flow. At the final layer the credit is cashed out (channel ``CASH_OUT``, to the
 bank's cash-out account) with probability 0.4, else it stays. Each flow draws from
 ``keyed_rng(seed, "flow", n)``, numbered in the order flows start, which the history's
-chronological pass fixes.
+chronological pass fixes (a demo story's flows draw from their own streams, ``stream``).
 
 The history makes the payments: a home-bank mule's is an app session (MULE_FORWARDING,
 decided by B1); an external mule's, and every cash-out, is not.
@@ -14,7 +14,9 @@ decided by B1); an external mule's, and every cash-out, is not.
 
 from __future__ import annotations
 
+import heapq
 import math
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from itertools import pairwise
@@ -67,17 +69,27 @@ def _split(rng: np.random.Generator, amount_paise: int, parts: int) -> list[int]
 
 class Forwarder:
     def __init__(
-        self, config: GeneratorConfig, network: MuleNetwork, *, seed: int, start: datetime
+        self,
+        config: GeneratorConfig,
+        rings: Iterable[Sequence[Sequence[UUID]]],
+        bank_of: Mapping[UUID, str],
+        *,
+        seed: int,
+        start: datetime,
+        stream: tuple[str, ...] = ("flow",),
     ):
+        """``rings``: each ring's account ids by layer, layer 1 first; ``bank_of``: their banks.
+        Flow ``n`` draws from ``keyed_rng(seed, *stream, n)``."""
         self.cfg = config.forwarding
         self.seed = seed
+        self.stream = stream
         self.layer_of = {
-            account: (ring, layer)
-            for ring in network.rings
-            for layer, accounts in enumerate(ring.layers)
+            account: (tuple(map(tuple, layers)), layer)
+            for layers in rings
+            for layer, accounts in enumerate(layers)
             for account in accounts
         }
-        self.bank_of = {a.id: a.bank_code for a in network.accounts}
+        self.bank_of = dict(bank_of)
         ids = IdStream(seed, "cash_out_account")
         self.cash_accounts = {
             bank: Account(
@@ -97,26 +109,39 @@ class Forwarder:
         }
         self.flows: list[_Flow | None] = []
 
+    @classmethod
+    def of_network(
+        cls, config: GeneratorConfig, network: MuleNetwork, *, seed: int, start: datetime
+    ) -> Forwarder:
+        """The history's forwarder, over every ring of the network."""
+        return cls(
+            config,
+            (ring.layers for ring in network.rings),
+            {a.id: a.bank_code for a in network.accounts},
+            seed=seed,
+            start=start,
+        )
+
     def is_mule(self, account: UUID) -> bool:
         return account in self.layer_of
 
     def arrive(self, account: UUID, amount_paise: int, at: datetime) -> list[Hop]:
         """A credit reaches a mule: the payments that will move it on."""
         flow = len(self.flows)
-        rng = keyed_rng(self.seed, "flow", str(flow))
-        ring, layer = self.layer_of[account]
+        rng = keyed_rng(self.seed, *self.stream, str(flow))
+        layers, layer = self.layer_of[account]
         dwell = self.cfg.first_layer_dwell_minutes if layer == 0 else self.cfg.deeper_dwell_minutes
         # Whole seconds: an exp-derived fraction could differ in its last bit across platforms.
         minutes = dwell.median * math.exp(dwell.sigma * rng.standard_normal())
         at += timedelta(seconds=int(minutes * _SECONDS_PER_MINUTE))
-        if layer == len(ring.layers) - 1:
+        if layer == len(layers) - 1:
             if rng.random() >= self.cfg.cash_out_share:
                 self.flows.append(None)  # the money stays
                 return []
             sink = self.cash_accounts[self.bank_of[account]].id
             self.flows.append(_Flow(sink, 1))
             return [Hop(flow, account, sink, amount_paise, at, CASH_OUT, session=False)]
-        following = ring.layers[layer + 1]
+        following = layers[layer + 1]
         target = following[int(rng.integers(len(following)))]
         parts = int(rng.integers(int(self.cfg.splits.min), int(self.cfg.splits.max) + 1))
         session = self.bank_of[account] == HOME_BANK
@@ -141,3 +166,26 @@ class Forwarder:
         if state.pending or not state.received or not self.is_mule(state.to):
             return []
         return self.arrive(state.to, state.received, at)
+
+
+def plan_flows(forwarder: Forwarder, credits: Iterable[tuple[UUID, int, datetime]]) -> list[Hop]:
+    """Every payment that moves ``credits`` (account, amount, when) down their rings, each
+    payment taken as made in full, in due order. A demo story schedules them all at once
+    (docs/14 §10): what a lien holds back at run time is the live tick's (docs/14 §8)."""
+    queue: list[tuple[datetime, int, Hop]] = []
+    order = 0
+
+    def push(hops: list[Hop]) -> None:
+        nonlocal order
+        for hop in hops:
+            heapq.heappush(queue, (hop.at, order, hop))
+            order += 1
+
+    for account, amount, at in credits:
+        push(forwarder.arrive(account, amount, at))
+    planned: list[Hop] = []
+    while queue:
+        _, _, hop = heapq.heappop(queue)
+        planned.append(hop)
+        push(forwarder.resolve(hop.flow, hop.amount_paise, hop.at))
+    return planned
