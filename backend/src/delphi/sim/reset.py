@@ -23,7 +23,9 @@ the worker's here, once this reset holds its lock), so no task drives a session 
 deletes. The transaction runs under ``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
 ``LABEL_DELIVERY_LOCK_KEY`` (no delivery interleaves) and ``CAMPAIGN_RECOMPUTE_LOCK_KEY`` (the
 recompute writes ``case_entities`` then ``campaigns``, the reverse of the reset's table locks,
-so the two would deadlock; #288 review), with a statement timeout
+so the two would deadlock; #288 review) and ``PROBE_YIELD_LOCK_KEY`` (a refresh in flight
+finishes first and none starts, so none writes aggregates of deleted runs; #388 review), with a
+statement timeout
 (``demo_reset_timeout_s``), and locks every table it writes ``IN EXCLUSIVE MODE`` (reads go on,
 writes wait), so no payment, session or case lands between its steps. The deletes are
 set-based (`DELETE … WHERE created_at > :marker`): no rows or key lists pass through Python.
@@ -33,7 +35,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Engine, column, func, or_, select, table, text, update
@@ -42,11 +44,12 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.kb.store import KbStatus, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.jobs import JobContext, JobRegistry, JobType
+from delphi.platform.jobs import JobContext, JobRegistry, JobType, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
     LABEL_DELIVERY_LOCK_KEY,
+    PROBE_YIELD_LOCK_KEY,
 )
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
@@ -60,6 +63,9 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
     # A learning run before its CANDIDATE version (#120); its contributions go with it.
     ("delphi.learning_runs", "created_at"),
+    # Rebuilt from probe_runs by PROBE_YIELD_DAILY (#356): a UTC day, so the marker's day goes
+    # too, and the next run rebuilds it from the runs the reset kept.
+    ("delphi.probe_yield_daily", "day"),
     # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
     # version's evaluations of deleted sessions and cases are demo data too).
     ("delphi.shadow_evaluations", "at"),
@@ -99,6 +105,8 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("bank.customers", "created_at"),
     ("bank.sim_phone_risk", "created_at"),
 )
+# RESET_TABLES columns that hold a UTC date, not a time: their rows from the marker's day on go.
+DAY_COLUMNS: frozenset[str] = frozenset({"day"})
 # Demo data deleted with a parent in RESET_TABLES (ON DELETE CASCADE), never by its own time.
 CASCADED_TABLES: frozenset[str] = frozenset(
     {
@@ -246,7 +254,11 @@ def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
     for name, created in RESET_TABLES:
         schema, table_name = name.split(".")
         t = table(table_name, column(created), schema=schema)
-        done = session.execute(t.delete().where(t.c[created] > marker))
+        if created in DAY_COLUMNS:  # its marker day may hold rows from after the marker
+            after = t.c[created] >= marker.astimezone(UTC).date()
+        else:
+            after = t.c[created] > marker
+        done = session.execute(t.delete().where(after))
         deleted[name] = int(done.rowcount)  # type: ignore[attr-defined]
     return deleted
 
@@ -303,6 +315,9 @@ class DemoResetJob:
             session.execute(select(func.pg_advisory_xact_lock(LABEL_DELIVERY_LOCK_KEY)))
             # Before the table locks: a recompute in flight finishes first, and none starts.
             session.execute(select(func.pg_advisory_xact_lock(CAMPAIGN_RECOMPUTE_LOCK_KEY)))
+            # Likewise a probe-yield refresh: one that read the runs before the reset would write
+            # their aggregates after it, and the refresh queued below would skip on its lock.
+            session.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
             _lock_tables(session)
             session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
             marker = _marker(session)
@@ -313,6 +328,15 @@ class DemoResetJob:
             deleted = _delete_after(session, at)
             deleted["bank.ledger_entries"] = entries
             kb_changed = _reactivate_kb_v1(session, now)
+            # The deleted probe yields leave the worker's PROBE_YIELD_DEGRADED gauge stale until
+            # the next daily run: queue a refresh now. It is visible once the reset commits, so
+            # it never reads the rows the reset is deleting.
+            refresh = enqueue(
+                session,
+                self.clock,
+                JobType.PROBE_YIELD_DAILY,
+                idempotency_key=f"PROBE_YIELD_DAILY:after-reset:{ctx.job.id}",
+            )
             # The processes load the ACTIVE KB at start-up (no hot reload): any version the
             # reset made ACTIVE, deleted or retired may be the one they hold.
             kb_touched = kb_changed or deleted["delphi.kb_versions"] > 0
@@ -325,6 +349,7 @@ class DemoResetJob:
                 "worker_sessions_dropped": dropped,
                 "kb_v1_reactivated": kb_changed,
                 "restart_needed": kb_touched,
+                "probe_yield_refresh_job": str(refresh.job_id),
             }
             record(
                 session,

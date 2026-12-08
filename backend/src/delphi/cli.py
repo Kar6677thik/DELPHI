@@ -50,6 +50,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, ensure_kb_v1
 from delphi.learning.dirichlet import LearningParams
+from delphi.learning.drift import DriftConfig
 from delphi.learning.jobs import register_learning_jobs
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
@@ -357,6 +358,7 @@ def worker_registry(
             holdout_share=settings.learning_holdout_share,
         ),
         max_subjects=settings.learning_max_subjects,
+        drift=DriftConfig.of(settings),
     )
     llm = LlmService(
         platform.sessions,
