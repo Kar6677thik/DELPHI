@@ -401,11 +401,12 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
             func.count().filter(_most_probable(latest.c.posterior).in_(new)).label("attributed"),
         ).select_from(latest)
     ).one()
-    by_subject: dict[str, int] = dict(
-        session.execute(
+    by_subject = {
+        str(subject_type): int(n)
+        for subject_type, n in session.execute(
             select(latest.c.subject_type, func.count()).group_by(latest.c.subject_type)
-        ).tuples()
-    )
+        ).all()
+    }
     rows = session.execute(
         select(
             latest.c.subject_type,

@@ -16,7 +16,7 @@ from delphi.kb.lifecycle import count_shadow_evaluations, shadow_report
 from delphi.kb.store import KbStatus, active_version, insert_version
 from delphi.navigator.api import CaseRecord, Disposition, dispose, get_case, request_evidence
 
-from .test_cases import POSTERIOR, Env, _held, _investigator, _open, env  # noqa: F401
+from .test_cases import POSTERIOR, Env, _held, _held_case, _investigator, _open, env  # noqa: F401
 
 OUTREACH = "CUSTOMER_OUTREACH_CALL"
 
@@ -81,9 +81,9 @@ def test_a_shadow_like_active_agrees_on_every_case_update(env: Env) -> None:  # 
     """Evidence and the disposition each store a CASE row: the shadow's posterior is the
     case's, its decision ACTIVE's recommendation. Only the session counts for promotion."""
     version_id = _shadow_of_active(env)
-    held = _held(env)
-    _session_evaluated(env, version_id, held.session_id)
-    case = _open(env, held, "PROTECTIVE_HOLD")
+    case = _held_case(env)  # the bank holds the payment, so the disposition can cancel it
+    assert case.guardian_session_id is not None
+    _session_evaluated(env, version_id, case.guardian_session_id)
 
     updated = _record_call(env, case)
     [row] = _case_rows(env)
