@@ -1107,7 +1107,8 @@ export interface paths {
         };
         /**
          * Read Shadow Report
-         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions and case
+         *     updates. 404 for
          *     an unknown draft, 409 for one that never entered shadow.
          */
         get: operations["read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get"];
@@ -3491,6 +3492,10 @@ export interface components {
             status: string;
             /** Evaluations */
             evaluations: number;
+            /** Evaluations By Subject */
+            evaluations_by_subject: {
+                [key: string]: number;
+            };
             /** Agreeing */
             agreeing: number;
             /** Agreement Rate */
