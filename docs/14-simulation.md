@@ -734,9 +734,8 @@ transaction, with T the job's now:
   its credits before the first run's onward debits, whose stored balances leave them out, and
   the trace would split the taint wrongly. A run is an executed `DEMO` payment from Ravi to
   Ring-7's layer 1 (a cancelled one is not). Runs take `STORY_S3_LOCK_KEY` before checking, so
-  two at once cannot both pass. On `/admin`, the staged complaint is the newest succeeded S-3
-  job with no succeeded reset after it, so "Start chase" outlives the page and ends with a
-  reset, and "Stage the story" stays off until then.
+  two at once cannot both pass. On `/admin`, S-3 is staged while Ravi has a complaint
+  (`GET /chase/complaints`, doc 10 §8), so "Stage the story" stays off until a reset deletes it.
 - **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
   everything is written in one transaction. So a retry finds the first payment and writes nothing.
 - **The result** names the story, the mode, the customer, `payment_ids`, `complaint_id` and

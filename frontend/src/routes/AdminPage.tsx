@@ -18,8 +18,8 @@ import {
   STORIES,
   useJob,
   useResetDemo,
+  useChaseStoryState,
   useRunStory,
-  useStagedComplaint,
 } from '../api/demo';
 import { useStatus } from '../api/overview';
 import type { DatasetRequest, JobStatus, JobType, JobView, StatusView } from '../api/types';
@@ -380,9 +380,9 @@ function DemoStories({ ready }: { ready: boolean }) {
 function ChaseStory({ ready }: { ready: boolean }) {
   const run = useRunStory();
   const job = useJob(run.data?.id ?? null);
-  // From the server, not this page's state: it outlives the page and ends with a reset.
-  const staged = useStagedComplaint();
-  const complaintId = staged.complaintId;
+  // The bank's complaints, not this page's state (#403): right after leaving and coming back,
+  // after a reset from anywhere, and after a retried job.
+  const state = useChaseStoryState();
   const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
   // A finished job that staged nothing: it failed (or was cancelled).
   const failed =
@@ -397,21 +397,41 @@ function ChaseStory({ ready }: { ready: boolean }) {
         <div className="flex flex-wrap gap-3">
           <button
             type="button"
-            className={complaintId ? SECONDARY : PRIMARY}
+            className={state.kind === 'none' ? PRIMARY : SECONDARY}
             // Once per seed (docs/14 §10): staged already, it waits for a demo reset.
-            disabled={staging || !ready || staged.loading || complaintId !== null}
+            disabled={staging || !ready || state.kind !== 'none'}
             onClick={() => {
               run.mutate({ story: CHASE_STORY.name, mode: 'autoplay' });
             }}
           >
             {staging ? 'Staging…' : 'Stage the story'}
           </button>
-          {complaintId && <StartChase key={complaintId} complaintId={complaintId} />}
+          {state.kind === 'staged' && (
+            <StartChase key={state.complaint.id} complaintId={state.complaint.id} />
+          )}
+          {state.kind === 'chased' && (
+            <Link to={`/chase/${encodeURIComponent(state.operationId)}`} className={PRIMARY}>
+              Open the chase
+            </Link>
+          )}
         </div>
       </div>
       <p role="status" className="mt-2 text-[12px] text-soft">
-        {complaintId ? 'Staged: Ravi’s complaint is filed. Start the chase when ready.' : ''}
+        {state.kind === 'staged'
+          ? 'Staged: Ravi’s complaint is filed. Start the chase when ready.'
+          : ''}
+        {state.kind === 'chased'
+          ? 'Ravi’s complaint is being chased. Reset the demo to stage it again.'
+          : ''}
       </p>
+      {state.kind === 'error' && (
+        <div className="mt-2 flex flex-wrap items-start gap-3">
+          <ProblemAlert error={state.error} title="Could not read whether S-3 is staged" />
+          <button type="button" className={SECONDARY} onClick={state.retry}>
+            Try again
+          </button>
+        </div>
+      )}
       {run.isError && (
         <div className="mt-2">
           <ProblemAlert error={run.error} title="Could not stage the story" />

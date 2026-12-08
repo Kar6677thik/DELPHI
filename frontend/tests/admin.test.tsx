@@ -1,8 +1,11 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { type FiledComplaint, STORY_STATE_KEY } from '../src/api/demo';
+import type { Persona } from '../src/api/phone';
 import type { JobView, StatusView, UserView } from '../src/api/types';
+import { invalidateFor } from '../src/lib/liveQueries';
 import { MOCK_STATUS, problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
@@ -65,8 +68,50 @@ const ADA = user({
   version: 1,
 });
 
+const RAVI_ID = '01930000-0000-7000-8000-00000000e001';
+const COMPLAINT_ID = '01930000-0000-7000-8000-00000000cc01';
+const OPERATION_ID = '01930000-0000-7000-8000-00000000c009';
+
+/** Ravi's complaint as `GET /chase/complaints` lists it (#403). */
+function complaint(overrides: Partial<FiledComplaint> = {}): FiledComplaint {
+  return {
+    id: COMPLAINT_ID,
+    victim_customer_id: RAVI_ID,
+    channel: 'NCRP_1930',
+    category: 'INVESTMENT_FRAUD',
+    reported_at: '2026-11-22T10:00:00Z',
+    payment_ids: ['01930000-0000-7000-8000-0000000000aa'],
+    operation_id: null,
+    ...overrides,
+  };
+}
+
+const RAVI: Persona = {
+  customer_id: RAVI_ID,
+  persona_key: 'RAVI',
+  name: 'Ravi',
+  language: 'en',
+  vulnerable: false,
+  accounts: [],
+  payees: [],
+  devices: [],
+};
+
+async function raviRow(): Promise<HTMLElement> {
+  const card = await screen.findByRole('region', { name: 'Demo stories' });
+  const row = within(card).getByText('S-3 Ravi').closest('li');
+  if (!row) throw new Error('no S-3 row');
+  return row;
+}
+
 beforeEach(() => {
   server.use(http.get('/api/v1/admin/users', () => HttpResponse.json([ADA, user()])));
+  server.use(
+    http.get('/api/v1/jobs', () => HttpResponse.json({ items: [], next_cursor: null })),
+    http.get('/api/v1/phone/personas', () => HttpResponse.json([RAVI])),
+    // No complaint filed: S-3 is not staged.
+    http.get('/api/v1/chase/complaints', () => HttpResponse.json([])),
+  );
 });
 
 describe('/admin', () => {
@@ -223,21 +268,15 @@ describe('/admin demo stories', () => {
   it('stages S-3, then starts the chase from its complaint and opens it', async () => {
     setMockSession('admin');
     const STORY_JOB = '01930000-0000-7000-8000-000000000053';
-    const COMPLAINT = '01930000-0000-7000-8000-00000000cc01';
     const OP = '01930000-0000-7000-8000-00000000c001';
     const sent: { story?: unknown; chase?: unknown; keys: (string | null)[] } = { keys: [] };
     let polls = 0;
-    const staged = job({
-      id: STORY_JOB,
-      type: 'DEMO_STORY',
-      result: { story: 'S3', mode: 'autoplay', complaint_id: COMPLAINT },
-    });
     server.use(
-      // The succeeded stories list S-3 once its job has finished.
-      http.get('/api/v1/jobs', ({ request }) => {
-        const type = new URL(request.url).searchParams.get('type');
-        const items = type === 'DEMO_STORY' && polls >= 2 ? [staged] : [];
-        return HttpResponse.json({ items, next_cursor: null });
+      http.get('/api/v1/jobs', () => HttpResponse.json({ items: [], next_cursor: null })),
+      // The complaint is filed once the job has finished.
+      http.get('/api/v1/chase/complaints', ({ request }) => {
+        expect(new URL(request.url).searchParams.get('victim_customer_id')).toBe(RAVI_ID);
+        return HttpResponse.json(polls >= 2 ? [complaint()] : []);
       }),
       http.post('/api/v1/admin/demo/scenarios/S3/run', async ({ request }) => {
         sent.story = await request.json();
@@ -248,7 +287,11 @@ describe('/admin demo stories', () => {
       http.get(`/api/v1/jobs/${STORY_JOB}`, () => {
         polls += 1;
         return HttpResponse.json(
-          polls < 2 ? job({ id: STORY_JOB, type: 'DEMO_STORY', status: 'RUNNING' }) : staged,
+          job({
+            id: STORY_JOB,
+            type: 'DEMO_STORY',
+            status: polls < 2 ? 'RUNNING' : 'SUCCEEDED',
+          }),
         );
       }),
       http.post('/api/v1/chase/operations', async ({ request }) => {
@@ -261,9 +304,7 @@ describe('/admin demo stories', () => {
       ),
     );
     const { user } = renderApp('/admin');
-    const card = await screen.findByRole('region', { name: 'Demo stories' });
-    const ravi = within(card).getByText('S-3 Ravi').closest('li');
-    if (!ravi) throw new Error('no S-3 row');
+    const ravi = await raviRow();
     // Nothing chases on its own (docs/10 §8): no "Start chase" before the story is staged.
     expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
     expect(within(ravi).queryByRole('link', { name: 'Play on the phone' })).toBeNull();
@@ -282,67 +323,138 @@ describe('/admin demo stories', () => {
     expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
     await user.click(start);
     expect(await screen.findByRole('heading', { name: 'Chase', level: 1 })).toBeVisible();
-    expect(sent.chase).toEqual({ complaint_id: COMPLAINT });
+    expect(sent.chase).toEqual({ complaint_id: COMPLAINT_ID });
     expect(sent.keys).toHaveLength(1);
     expect(sent.keys[0]).toMatch(/^[0-9a-f-]{36}$/);
   });
 
-  it('finds the staged S-3 complaint again after leaving Admin', async () => {
+  it('reads S-3 from the bank: staged after leaving Admin, chased once started', async () => {
     setMockSession('admin');
-    const story = job({
-      id: '01930000-0000-7000-8000-000000000054',
-      type: 'DEMO_STORY',
-      created_at: '2026-11-22T10:05:00Z',
-      result: {
-        story: 'S3',
-        mode: 'autoplay',
-        complaint_id: '01930000-0000-7000-8000-00000000cc02',
-      },
-    });
-    const reset = job({ type: 'DEMO_RESET', created_at: '2026-11-22T10:00:00Z' });
+    let chased = false;
     server.use(
-      http.get('/api/v1/jobs', ({ request }) => {
-        const type = new URL(request.url).searchParams.get('type');
-        const items = type === 'DEMO_STORY' ? [story] : type === 'DEMO_RESET' ? [reset] : [];
-        return HttpResponse.json({ items, next_cursor: null });
-      }),
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(chased ? { operation_id: OPERATION_ID } : {})]),
+      ),
     );
     renderApp('/admin');
-    const card = await screen.findByRole('region', { name: 'Demo stories' });
-    const ravi = within(card).getByText('S-3 Ravi').closest('li');
-    if (!ravi) throw new Error('no S-3 row');
+    let ravi = await raviRow();
     expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+    expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+    cleanup();
+    // Started from another tab, or before a reload: open it, never start a second one.
+    chased = true;
+    renderApp('/admin');
+    ravi = await raviRow();
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPERATION_ID}`,
+    );
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
     expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
   });
 
-  it('offers S-3 again once a demo reset has deleted its complaint', async () => {
+  it('offers S-3 again once a reset has deleted its complaint', async () => {
     setMockSession('admin');
-    const story = job({
-      id: '01930000-0000-7000-8000-000000000055',
-      type: 'DEMO_STORY',
-      created_at: '2026-11-22T10:00:00Z',
-      result: {
-        story: 'S3',
-        mode: 'autoplay',
-        complaint_id: '01930000-0000-7000-8000-00000000cc03',
-      },
-    });
-    const reset = job({ type: 'DEMO_RESET', created_at: '2026-11-22T10:05:00Z' });
-    server.use(
-      http.get('/api/v1/jobs', ({ request }) => {
-        const type = new URL(request.url).searchParams.get('type');
-        const items = type === 'DEMO_STORY' ? [story] : type === 'DEMO_RESET' ? [reset] : [];
-        return HttpResponse.json({ items, next_cursor: null });
-      }),
-    );
     renderApp('/admin');
-    const card = await screen.findByRole('region', { name: 'Demo stories' });
-    const ravi = within(card).getByText('S-3 Ravi').closest('li');
-    if (!ravi) throw new Error('no S-3 row');
+    const ravi = await raviRow();
     await waitFor(() => {
       expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeEnabled();
     });
     expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+  });
+
+  it('says when it cannot tell whether S-3 is staged, and tries again', async () => {
+    setMockSession('admin');
+    let fail = true;
+    server.use(
+      http.get('/api/v1/chase/complaints', ({ request }) =>
+        fail
+          ? problem(500, 'Internal error', 'INTERNAL', 'The database is away.', request.url)
+          : HttpResponse.json([complaint()]),
+      ),
+    );
+    const { user } = renderApp('/admin');
+    const ravi = await raviRow();
+    expect(
+      await within(ravi).findByText('Could not read whether S-3 is staged', {}, { timeout: 5_000 }),
+    ).toBeVisible();
+    expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+    fail = false;
+    await user.click(within(ravi).getByRole('button', { name: 'Try again' }));
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+  });
+
+  it('finds Ravi once the dataset is seeded, with no reload', async () => {
+    setMockSession('admin');
+    let seeded = false;
+    server.use(
+      http.get('/api/v1/status', () =>
+        HttpResponse.json(seeded ? READY : { ...READY, dataset_ready: false, models_ready: false }),
+      ),
+      http.get('/api/v1/phone/personas', () => HttpResponse.json(seeded ? [RAVI] : [])),
+      http.get('/api/v1/chase/complaints', () => HttpResponse.json([complaint()])),
+    );
+    const { queryClient } = renderApp('/admin');
+    const ravi = await raviRow();
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+    });
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+    // The dataset job ends: its job.updated event refreshes the status, and the personas follow.
+    seeded = true;
+    invalidateFor(queryClient, 'job.updated');
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+  });
+
+  it('opens the chase once one is started elsewhere (chase.updated)', async () => {
+    setMockSession('admin');
+    let chased = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(chased ? { operation_id: OPERATION_ID } : {})]),
+      ),
+    );
+    const { queryClient } = renderApp('/admin');
+    const ravi = await raviRow();
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+    chased = true;
+    invalidateFor(queryClient, 'chase.updated');
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPERATION_ID}`,
+    );
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+  });
+
+  it('keeps Start chase, and its key, through a failed refresh', async () => {
+    setMockSession('admin');
+    let fail = false;
+    const keys: (string | null)[] = [];
+    server.use(
+      http.get('/api/v1/chase/complaints', ({ request }) =>
+        fail
+          ? problem(500, 'Internal error', 'INTERNAL', 'The database is away.', request.url)
+          : HttpResponse.json([complaint()]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        return problem(503, 'Unavailable', 'UNAVAILABLE', 'Try again.', request.url);
+      }),
+    );
+    const { queryClient, user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    await waitFor(() => {
+      expect(keys).toHaveLength(1);
+    });
+    fail = true;
+    await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
+    expect(within(ravi).queryByText('Could not read whether S-3 is staged')).toBeNull();
+    await user.click(within(ravi).getByRole('button', { name: 'Start chase' }));
+    await waitFor(() => {
+      expect(keys).toHaveLength(2);
+    });
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('waits for the dataset and the models', async () => {

@@ -76,6 +76,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("GET", "/api/v1/guardian/sessions"): Permission.VIEW,
     ("GET", "/api/v1/guardian/sessions/{session_id}"): Permission.VIEW,
     ("GET", "/api/v1/guardian/sessions/{session_id}/dd-pack"): Permission.VIEW,
+    ("GET", "/api/v1/chase/complaints"): Permission.VIEW,
     ("POST", "/api/v1/chase/operations"): Permission.CHASE_WRITE,
     ("GET", "/api/v1/chase/operations/{operation_id}"): Permission.VIEW,
     ("POST", "/api/v1/chase/operations/{operation_id}/liens"): Permission.CHASE_WRITE,
