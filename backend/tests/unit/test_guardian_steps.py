@@ -1,18 +1,27 @@
-"""Where the Guardian's start and plan run (ADR-0016, #285): on threads of the api process by
-default, or in a pool of worker processes, each with its own service."""
+"""Where the Guardian's start, plan and passive claim and apply run (ADR-0016, #285): on threads
+of the api process by default, or in a pool of worker processes, each with its own service."""
 
 from __future__ import annotations
 
 import asyncio
 import os
+from datetime import UTC, datetime
 from functools import partial
+from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
 
+from delphi.guardian.service import GuardianService, PassiveClaim
 from delphi.guardian.steps import PoolSteps, ThreadSteps, install_service
-from delphi.guardian.store import Runner, SessionMode
+from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode, SessionStatus
+from delphi.kb.loader import load_and_validate
+from delphi.platform.clock import SystemClock
+from delphi.probes.api import PassiveRequest, PassiveResult, PassiveStatus, passive_executor
+from delphi.probes.registry import CLASSIFIER_NAMES
+
+KB_DIR = Path(__file__).resolve().parents[3] / "kb"
 
 
 class _Service:
@@ -23,6 +32,12 @@ class _Service:
 
     def plan(self, session_id: UUID) -> Any:
         return (os.getpid(), session_id)
+
+    def claim_passive(self, session_id: UUID) -> Any:
+        return (os.getpid(), "claim", session_id)
+
+    def apply_passive(self, session_id: UUID, version: int, results: tuple[Any, ...]) -> Any:
+        return (os.getpid(), "apply", session_id, version, results)
 
 
 def _install_fake() -> None:
@@ -62,6 +77,88 @@ def test_pool_steps_run_the_service_in_a_worker_process() -> None:
     assert worker != os.getpid()
     assert started[1:] == (payment, SessionMode.LIVE, Runner.API)
     assert planned == (worker, session)  # the same worker kept its service
+
+
+def test_pool_steps_run_the_passive_claim_and_apply_in_a_worker_process() -> None:
+    """ADR-0016: the claim and the apply cross the boundary; the results go in as data."""
+    steps = PoolSteps(1, _install_fake)
+    session = uuid4()
+    results = (PassiveResult("BENEFICIARY_INTEL", PassiveStatus.OK, outcome="CLEAN"),)
+
+    async def both() -> tuple[Any, Any]:
+        return (
+            await steps.claim_passive(session),
+            await steps.apply_passive(session, 3, results),
+        )
+
+    try:
+        claimed, applied = asyncio.run(both())
+    finally:
+        steps.shutdown()
+    assert claimed[0] != os.getpid()
+    assert claimed[1:] == ("claim", session)
+    assert applied == (claimed[0], "apply", session, 3, results)
+
+
+def _record(version: int) -> GuardianSessionRecord:
+    return GuardianSessionRecord(
+        id=uuid4(),
+        payment_id=uuid4(),
+        status=SessionStatus.PASSIVE_PROBING,
+        decision=None,
+        terminal_reason=None,
+        kb_version_id=1,
+        posterior=None,
+        unexplained=False,
+        mode=SessionMode.LIVE,
+        runner=Runner.API,
+        rng_seed=0,
+        started_at=datetime(2026, 1, 1, tzinfo=UTC),
+        decided_at=None,
+        case_id=None,
+        version=version,
+    )
+
+
+class _Passive:
+    """Records what the service sends to its passive steps."""
+
+    def __init__(self, claim: PassiveClaim) -> None:
+        self.claim = claim
+        self.applied: list[tuple[UUID, int, tuple[PassiveResult, ...]]] = []
+
+    async def claim_passive(self, session_id: UUID) -> PassiveClaim:
+        return self.claim
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        self.applied.append((session_id, probing_version, results))
+        return self.claim.probing
+
+
+def test_the_passive_phase_claims_and_applies_through_the_given_steps() -> None:
+    """The service runs the probes itself; the claim and the apply go to ``steps``, and the
+    claim's KB is resolved by version id."""
+    executor = passive_executor(1)
+    service = GuardianService(
+        None,  # type: ignore[arg-type]  # the steps do every database read
+        SystemClock(),
+        None,  # type: ignore[arg-type]
+        {},
+        executor,
+        otp_key=b"k" * 32,
+    )
+    service._kbs[1] = load_and_validate(KB_DIR, CLASSIFIER_NAMES)
+    probing = _record(version=7)
+    request = PassiveRequest(probing.payment_id, uuid4(), uuid4(), None, probing.started_at)
+    steps = _Passive(PassiveClaim(probing, (), request, kb_version_id=1))
+    try:
+        after = asyncio.run(service.passive(probing.id, steps))
+    finally:
+        executor.shutdown()
+    assert after is probing
+    assert steps.applied == [(probing.id, 7, ())]
 
 
 def test_a_pool_worker_without_a_service_says_so() -> None:

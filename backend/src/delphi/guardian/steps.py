@@ -15,13 +15,16 @@ Two implementations of ``GuardianSteps``:
 
 Only plain, picklable data crosses the process boundary. ``start`` takes the payment id, the
 mode and the runner, and returns the ``GuardianSessionRecord``. ``plan`` takes the session id
-and returns ``Decided`` or ``NextProbe``.
+and returns ``Decided`` or ``NextProbe``. The passive claim takes the session id and returns
+the record or a ``PassiveClaim`` (the KB crosses by version id); the passive apply takes the
+session id, the claim's version and the probe results, and returns the record. The passive
+probes themselves run in the api, on its event loop and passive pool.
 
 The pool starts its workers with ``spawn``: the api process runs threads (the event loop's
 executor, the passive probes' pool), and ``fork`` could copy a lock one of them holds.
 
-This module covers start and plan. The passive phase's claim and apply, and the crash rules of
-ADR-0016 point 4, follow in later PRs (#285). Until then a broken pool fails the step like any
+This module covers start, plan and the passive claim and apply. The crash rules of ADR-0016
+point 4 follow in a later PR (#285). Until then a broken pool fails the step like any
 other error: the session task falls back to ``fail_safe``.
 """
 
@@ -35,18 +38,26 @@ from functools import partial
 from typing import Protocol
 from uuid import UUID
 
-from delphi.guardian.service import GuardianService, PlanOutcome
+from delphi.guardian.service import GuardianService, PassiveClaim, PlanOutcome
 from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode
+from delphi.probes.api import PassiveResult
 
 
 class GuardianSteps(Protocol):
-    """The steps a ``SessionRunner`` sends off its event loop."""
+    """The steps a ``SessionRunner`` sends off its event loop. It is also the service's
+    ``PassiveSteps``: the passive phase's claim and apply."""
 
     async def start(
         self, payment_id: UUID, *, mode: SessionMode, runner: Runner
     ) -> GuardianSessionRecord: ...
 
     async def plan(self, session_id: UUID) -> PlanOutcome: ...
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim: ...
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord: ...
 
     def shutdown(self) -> None: ...
 
@@ -66,6 +77,16 @@ class ThreadSteps:
 
     async def plan(self, session_id: UUID) -> PlanOutcome:
         return await asyncio.to_thread(self._service.plan, session_id)
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+        return await asyncio.to_thread(self._service.claim_passive, session_id)
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        return await asyncio.to_thread(
+            self._service.apply_passive, session_id, probing_version, results
+        )
 
     def shutdown(self) -> None:
         pass  # the threads belong to the event loop's default executor
@@ -95,6 +116,16 @@ def _plan_in_worker(session_id: UUID) -> PlanOutcome:
     return _worker_service().plan(session_id)
 
 
+def _claim_passive_in_worker(session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+    return _worker_service().claim_passive(session_id)
+
+
+def _apply_passive_in_worker(
+    session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+) -> GuardianSessionRecord:
+    return _worker_service().apply_passive(session_id, probing_version, results)
+
+
 class PoolSteps:
     """Each step in a pool of ``workers`` processes (ADR-0016). ``initializer`` runs once in
     each worker and must call ``install_service``; it is pickled to the worker (``spawn``), so
@@ -118,6 +149,18 @@ class PoolSteps:
     async def plan(self, session_id: UUID) -> PlanOutcome:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._pool, _plan_in_worker, session_id)
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, _claim_passive_in_worker, session_id)
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(
+            self._pool, _apply_passive_in_worker, session_id, probing_version, results
+        )
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)

@@ -207,7 +207,7 @@ class SessionRunner:
             if current.status in DONE:
                 return current
             if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
-                await self._service.passive(session_id)
+                await self._service.passive(session_id, self._steps)
             elif current.status is SessionStatus.PLANNING:
                 await self._plan_and_ask(session_id)
             else:  # AWAITING_CUSTOMER: an answer, or the deadline
