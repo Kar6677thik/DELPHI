@@ -405,6 +405,9 @@ def worker_registry(
         application_name="delphi-worker-sim",
         ping_idle_s=settings.db_ping_idle_s,
     )
+    service, free_pool = _guardian_service(platform, kb)
+    customer = LiveCustomer(sim_engine, load_response_models(), kb.config.classifiers)
+    guardian = worker_guardian(service, customer, platform.sessions, platform.clock)
     register_sim_jobs(
         registry,
         sim_engine=sim_engine,
@@ -412,18 +415,18 @@ def worker_registry(
         kb=kb,
         allowed_profiles=settings.allowed_dataset_profiles,
         record_outreach=_outreach_recorder(platform),
-        # SIM_TICK moves the mule network only in a simulated deployment (docs/14 §8).
+        # SIM_TICK moves the mule network and makes background payments only in a simulated
+        # deployment (docs/14 §8); the worker's Guardian runner decides those payments.
         held=placed_lien_totals if settings.simulation_enabled else None,
+        background_submit=guardian.submit if settings.simulation_enabled else None,
     )
-    service, free_pool = _guardian_service(platform, kb)
-    customer = LiveCustomer(sim_engine, load_response_models(), kb.config.classifiers)
-    guardian = worker_guardian(service, customer, platform.sessions, platform.clock)
     register_story_job(
         registry,
         sim_engine=sim_engine,
         clock=platform.clock,
         customer=customer,
         submit=guardian.submit,
+        held=placed_lien_totals,
     )
     register_reset_job(
         registry,
