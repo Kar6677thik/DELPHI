@@ -38,7 +38,7 @@ not against the docs. Paths are relative to `backend/src/delphi/` unless they sa
 | `dangerouslySetInnerHTML` banned | OK | `frontend/eslint.config.js`; it is never used |
 | DD pack HTML escaped | Fixed (docs) | `guardian/ddpack.py` escapes every value with `html.escape`. docs/19 named Jinja2, so it now says what the code does |
 | Bounded request strings | Fixed | The disposition `decision`/`typology` and the evidence request `source_key`/`outcome` were unbounded. They are now 1–64 characters (`api/routers/cases.py`) |
-| Amount ≤ ₹10 crore | OK | Payment create refuses more (`MAX_AMOUNT_PAISE`, #246); rechecked in open item 3 |
+| Amount ≤ ₹10 crore | Fixed | Payment create refuses more (`MAX_AMOUNT_PAISE`, #246). The recheck found the limit set to 10⁹ paise (₹1 crore); it is now 10¹⁰ |
 | Separate request DTOs; idempotency per docs/16 | OK | `api/routers/*`, `platform/idempotency.py` |
 
 ## Information disclosure
@@ -99,7 +99,8 @@ not against the docs. Paths are relative to `backend/src/delphi/` unless they sa
 2. **`If-Match`:** decided. docs/16 §1 now separates edits (`If-Match`) from actions (an `Idempotency-Key`, or a state guard).
 3. **Recheck when built:** four-eyes promotion (#119) is rechecked below (OK). The other two are
    built and checked:
-   - payment create refuses an amount over ₹10 crore (`MAX_AMOUNT_PAISE`, #246);
+   - payment create refuses an amount over ₹10 crore (`MAX_AMOUNT_PAISE`, #246). The 2026-12-08
+     recheck found it set to 10⁹ paise (₹1 crore) and fixed it to 10¹⁰;
    - the live Guardian keys its OTP digests with `Settings.otp_key` from `DELPHI_SECRET_KEY` (#271).
 
 ## Recheck: four-eyes promotion (2026-12-08)
@@ -118,4 +119,4 @@ draft, even an ADMIN. Checked on `main` after #347 (#119 part A):
 | Tests | OK | `tests/integration/test_kb_lifecycle.py`: the editor is refused even with every permission, the KB route applies the draft's rule, and a draft shadowed during the lookup still gets it |
 
 With this, every docs/19 control is either OK or Fixed. The image scan and the secret scan run on
-every push (#235).
+every pull-request update and in the deploy workflow (`ci.yml`, #235).
