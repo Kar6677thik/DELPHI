@@ -287,7 +287,9 @@ are drawn in the warning colour. The candidates table gains a Bank column. Below
 onward transfers, newest first (the 20 newest shown), are the live feed: each re-read on
 `chase.updated` (a re-trace) refreshes it. There is no separate demo-mode switch: every chase
 traces simulated payments (A-06), so the feed is always shown once a trace is stored. With no
-stored trace yet, neither the graph nor the feed is drawn.
+stored trace yet, neither the graph nor the feed is drawn. Transfers both ways between two
+accounts are drawn on two lines, each with its own label. Under the drawing, a visually hidden
+list names every flow (reported or onward, masked ends, ₹) as its text alternative (docs/18 §5).
 
 ## 8. Inbound side (receiving bank)
 
