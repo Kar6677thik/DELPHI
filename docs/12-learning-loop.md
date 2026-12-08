@@ -223,7 +223,11 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
   A re-run or a demo reset can't leave a stale alert behind.
 - **The demo reset** deletes the rows from its marker's UTC day on. In the same transaction it
   queues a `PROBE_YIELD_DAILY` run, which rebuilds them from the runs the reset kept and resets
-  the gauge once the reset has committed.
+  the gauge once the reset has committed. Before its table locks, the reset waits on
+  `PROBE_YIELD_LOCK_KEY` (within its statement timeout): a refresh in flight finishes first, and
+  none starts until the reset commits, so no refresh writes aggregates of runs the reset
+  deleted. The queued run can only skip on a refresh that started after the commit, which reads
+  the kept runs too.
 
 ## 6. Investigator trace analytics
 

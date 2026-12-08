@@ -23,7 +23,9 @@ the worker's here, once this reset holds its lock), so no task drives a session 
 deletes. The transaction runs under ``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
 ``LABEL_DELIVERY_LOCK_KEY`` (no delivery interleaves) and ``CAMPAIGN_RECOMPUTE_LOCK_KEY`` (the
 recompute writes ``case_entities`` then ``campaigns``, the reverse of the reset's table locks,
-so the two would deadlock; #288 review), with a statement timeout
+so the two would deadlock; #288 review) and ``PROBE_YIELD_LOCK_KEY`` (a refresh in flight
+finishes first and none starts, so none writes aggregates of deleted runs; #388 review), with a
+statement timeout
 (``demo_reset_timeout_s``), and locks every table it writes ``IN EXCLUSIVE MODE`` (reads go on,
 writes wait), so no payment, session or case lands between its steps. The deletes are
 set-based (`DELETE … WHERE created_at > :marker`): no rows or key lists pass through Python.
@@ -47,6 +49,7 @@ from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
     LABEL_DELIVERY_LOCK_KEY,
+    PROBE_YIELD_LOCK_KEY,
 )
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
@@ -312,6 +315,9 @@ class DemoResetJob:
             session.execute(select(func.pg_advisory_xact_lock(LABEL_DELIVERY_LOCK_KEY)))
             # Before the table locks: a recompute in flight finishes first, and none starts.
             session.execute(select(func.pg_advisory_xact_lock(CAMPAIGN_RECOMPUTE_LOCK_KEY)))
+            # Likewise a probe-yield refresh: one that read the runs before the reset would write
+            # their aggregates after it, and the refresh queued below would skip on its lock.
+            session.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
             _lock_tables(session)
             session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
             marker = _marker(session)

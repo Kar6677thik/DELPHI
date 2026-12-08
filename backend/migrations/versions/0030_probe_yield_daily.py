@@ -12,7 +12,10 @@ hence the partial index.
 `delphi.probe_runs` is a Guardian write table, so the index is built `CONCURRENTLY`, outside the
 migration's transaction: a plain build would hold a SHARE lock on it, blocking the Guardian's
 inserts and updates for the whole build. As in 0027, an INVALID index left by a failed concurrent
-build is dropped first, then built afresh. The new table is created in the normal transaction.
+build is dropped first, then built afresh. The index is built before the table is created:
+the autocommit block commits what precedes it, so a table created first would stay behind a
+failed build and make the retry fail on it. Created after, the table commits with the
+revision.
 
 0001's default privileges give both application roles DML on the table. Expand/contract
 (docs/17 §1): this migration only adds a table and an index.
@@ -31,6 +34,14 @@ INDEX = "delphi.probe_runs_completed_idx"
 
 
 def upgrade() -> None:
+    # The job's read: the completed runs in its window. First, so a failed build leaves no table.
+    with op.get_context().autocommit_block():
+        # A failed earlier attempt leaves an INVALID index behind: drop it, then build afresh.
+        op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX}")
+        op.execute(
+            "CREATE INDEX CONCURRENTLY probe_runs_completed_idx "
+            "ON delphi.probe_runs (completed_at) WHERE status = 'COMPLETED'"
+        )
     op.execute(
         """
 CREATE TABLE delphi.probe_yield_daily (
@@ -42,14 +53,6 @@ CREATE TABLE delphi.probe_yield_daily (
 );
 """
     )
-    # The job's read: the completed runs in its window.
-    with op.get_context().autocommit_block():
-        # A failed earlier attempt leaves an INVALID index behind: drop it, then build afresh.
-        op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX}")
-        op.execute(
-            "CREATE INDEX CONCURRENTLY probe_runs_completed_idx "
-            "ON delphi.probe_runs (completed_at) WHERE status = 'COMPLETED'"
-        )
 
 
 def downgrade() -> None:

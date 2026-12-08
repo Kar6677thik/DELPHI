@@ -8,7 +8,7 @@ sim-days pass (the owner's third answer on #356).
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import UTC, date, datetime, time, timedelta
 from typing import Any
 from uuid import UUID, uuid4
@@ -17,6 +17,7 @@ import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
 from sqlalchemy import func, inspect, select, text
+from sqlalchemy.exc import DBAPIError
 
 from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
@@ -32,7 +33,7 @@ from delphi.learning.probe_yield import (
     refresh,
     window_start,
 )
-from delphi.platform.db import migration_head
+from delphi.platform.db import current_revision, migration_head
 from delphi.platform.jobs import JobQueue, JobRegistry, JobType, jobs
 from delphi.platform.locks import PROBE_YIELD_LOCK_KEY
 from delphi.platform.scheduler import Scheduler
@@ -40,7 +41,7 @@ from delphi.platform.settings import Settings
 from delphi.platform.wiring import Platform
 from delphi.platform.worker import run_job
 
-from ._db import MIGRATIONS_DIR
+from ._db import MIGRATIONS_DIR, engine_as, upgrade
 from .test_guardian_store import T0, Env, env  # noqa: F401 - the env fixture
 from .test_yield_drift_coaching import CONFIG, PROBE, N, _stream
 
@@ -169,6 +170,28 @@ def test_the_table_matches_its_migration(env: Env) -> None:  # noqa: F811
             )
         ).scalar_one()
     assert valid is True
+
+
+def test_a_failed_index_build_leaves_0030_retryable(create_database: Callable[[], str]) -> None:
+    """#388 review: the concurrent build commits what precedes it, so 0030 builds the index before
+    it creates the table. A failed build then leaves no table, and the retry goes through."""
+    url = create_database()
+    upgrade(url, "0029")
+    engine = engine_as(url)
+    try:
+        with engine.begin() as conn:  # a relation of that name that isn't an index: DROP fails
+            conn.execute(text("CREATE SEQUENCE delphi.probe_runs_completed_idx"))
+        with pytest.raises(DBAPIError, match="is not an index"):
+            upgrade(url, "0030")
+        with engine.begin() as conn:
+            assert current_revision(conn) == "0029"
+            assert not inspect(conn).has_table("probe_yield_daily", schema="delphi")
+            conn.execute(text("DROP SEQUENCE delphi.probe_runs_completed_idx"))
+        upgrade(url, "0030")  # the Job's retry
+        with engine.connect() as conn:
+            assert current_revision(conn) == "0030"
+    finally:
+        engine.dispose()
 
 
 def test_completed_runs_give_daily_rows_and_a_rerun_changes_nothing(env: Env) -> None:  # noqa: F811
