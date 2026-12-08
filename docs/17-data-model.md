@@ -188,6 +188,9 @@ chase_operations(id, complaint_id null, source_payment_ids uuid[], status, repor
        -- demo reset deletes an operation (doc 14 §10)
 chase_candidates(id, operation_id, account_id, hop, taint_paise, balance_paise, p_present, p_mule,
                  erv_paise, wrongful_cost_paise, net_paise, rank, recommended bool, traced_at)
+chase_flows(operation_id, seq, payment_id, from_account_id, to_account_id null, from_hop,
+            to_hop null, at, taint_paise, in_flight bool)
+       -- the last trace's taint flows, rewritten by every trace and re-trace (doc 10 §7, #115)
 liens(id, operation_id, candidate_id, account_id, bank_code, amount_paise,
       taint_at_approval_paise (amount ≤ it), status, recorded_reasons,
       evidence_refs jsonb, approved_by, approved_at, placed_at null, review_due_at null,
@@ -221,7 +224,11 @@ learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
-                  llm_call_id null, reviewed_by null, reviewed_at null, included_in_kb_version null)
+                  llm_call_id null, job_id null, reviewed_by null, reviewed_at null,
+                  included_in_kb_version null, created_at)
+       -- migration 0028 (#110); reviewed ⇔ not PENDING_REVIEW; included only if APPROVED;
+       -- llm_call_id ⇔ LLM; text 1–300 chars; idx (status, created_at, id), (job_id),
+       -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer)
 variant_exposures(customer_id, variant_id, last_shown_at, primary key(customer_id, variant_id))
 
 model_artifacts(id, kind (PRIOR|ANOMALY|MULE), version, status (ACTIVE|RETIRED|FAILED_GATE),

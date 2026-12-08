@@ -184,6 +184,27 @@ def test_a_crashed_job_is_claimed_again_after_its_lease(
     assert row["progress"] == 1.0 and row["locked_by"] is None
 
 
+def test_a_handler_writes_only_while_it_holds_the_job(
+    sessions: sessionmaker[Session], clock: FixedClock, queue: JobQueue
+) -> None:
+    """``JobContext.owns`` (#307 review): the worker that lost its lease is refused, and while the
+    holder's write transaction runs nobody can claim the job, even once that lease is over."""
+    job_id = add(sessions, clock, "owned")
+    first = queue.claim("w1", DEMO)
+    assert first is not None
+    clock.advance(CONFIG.lease + CONFIG.retry_backoff + timedelta(seconds=1))
+    second = queue.claim("w2", DEMO)
+    assert second is not None and second.id == job_id
+    with sessions.begin() as s:
+        assert not JobContext(job=first, queue=queue, worker_id="w1").owns(s)
+    with sessions.begin() as s:
+        assert JobContext(job=second, queue=queue, worker_id="w2").owns(s)
+        clock.advance(CONFIG.lease + 4 * CONFIG.retry_backoff)  # w2's lease and backoff are over
+        assert queue.claim("w3", DEMO) is None  # but its row is held while it writes
+    third = queue.claim("w3", DEMO)
+    assert third is not None and third.id == job_id
+
+
 def test_a_job_that_keeps_crashing_backs_off_longer_each_time(
     sessions: sessionmaker[Session], clock: FixedClock, queue: JobQueue
 ) -> None:

@@ -30,12 +30,12 @@ class CaseSummary(_Out):
 
 class VariantOption(_Out):
     key: str
-    text: str
+    text: str = Field(min_length=1)
 
 
 class QuestionVariant(_Out):
     language: Literal["hi", "te", "ta", "en"]
-    text: str = Field(max_length=VARIANT_MAX_CHARS)
+    text: str = Field(min_length=1, max_length=VARIANT_MAX_CHARS)
     options: list[VariantOption]
 
 

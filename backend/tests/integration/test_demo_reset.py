@@ -43,6 +43,7 @@ from .test_demo_story import (
     _run_story,
     _worker,
 )
+from .test_demo_story_s3 import run_s3
 from .test_guardian_active import ARJUN_PRIOR, story_prior
 
 
@@ -322,6 +323,29 @@ def test_live_transfers_due_before_the_seed_are_reset_too(seeded: Bank) -> None:
     assert job["result"]["schedule_rows_due_again"] == len(moved)
 
 
+def test_the_reset_removes_s3_and_s3_runs_again(seeded: Bank) -> None:
+    """#116: S-3's payments (executed before the marker when run within 10 minutes of the seed),
+    their truth, Ring-7's transfers (moved or not) and the complaint all go; balances come back."""
+    before = _state(seeded)
+    seeded.clock.advance(timedelta(minutes=5))
+    story = run_s3(seeded)
+    assert story["status"] == JobStatus.SUCCEEDED, story["error"]
+    assert _state(seeded) != before
+
+    seeded.clock.advance(timedelta(minutes=1))
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    assert _state(seeded) == before
+    deleted = job["result"]["deleted"]
+    assert deleted["bank.complaints"] == 1
+    assert deleted["bank.sim_schedule"] == story["result"]["transfers_scheduled"]
+    assert deleted["bank.payments"] >= len(story["result"]["payment_ids"])
+
+    seeded.clock.advance(timedelta(minutes=1))
+    again = run_s3(seeded)
+    assert again["status"] == JobStatus.SUCCEEDED, again["error"]
+
+
 def test_the_reset_drops_the_worker_sessions_it_deletes(seeded: Bank, kb: KnowledgeBase) -> None:
     """A session still waiting for its simulated customer is dropped before the delete, so no
     task is left driving a deleted session."""
@@ -350,6 +374,45 @@ def test_a_second_reset_at_once_skips(seeded: Bank) -> None:
         job = _reset(seeded)
     assert job["status"] == JobStatus.SUCCEEDED
     assert job["result"] == {"skipped": "another demo reset is running"}
+
+
+def test_a_kept_variant_batched_after_the_seed_is_unbatched(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """#307 review: a variant approved before the seed and batched into a KB version after it
+    keeps its row, but no longer points at the version the reset deletes."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    variant = uuid4()
+    with seeded.owner.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO delphi.question_variants (id, probe_key, language, text, options,"
+                " status, generated_by, reviewed_at, created_at) VALUES (:id, 'PURPOSE_QUESTION',"
+                " 'te', 'A Telugu wording', '[]'::jsonb, 'APPROVED', 'HUMAN', :at, :at)"
+            ),
+            {"id": variant, "at": marker - timedelta(hours=1)},
+        )
+    seeded.clock.advance(timedelta(minutes=1))
+    with seeded.sessions.begin() as s:
+        batched = insert_version(
+            s, seeded.clock, kb, status=KbStatus.CANDIDATE, change_summary="batch"
+        )
+        s.execute(
+            text("UPDATE delphi.question_variants SET included_in_kb_version = :v WHERE id = :id"),
+            {"v": batched, "id": variant},
+        )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kept = conn.execute(
+            text(
+                "SELECT status, included_in_kb_version FROM delphi.question_variants WHERE id = :id"
+            ),
+            {"id": variant},
+        ).one()
+        gone = conn.execute(select(kb_versions.c.id).where(kb_versions.c.id == batched)).first()
+    assert tuple(kept) == ("APPROVED", None) and gone is None
 
 
 def test_a_campaign_recompute_in_flight_finishes_before_the_reset(seeded: Bank) -> None:

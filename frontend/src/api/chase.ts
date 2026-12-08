@@ -11,6 +11,9 @@ export type ChaseView = Schemas['ChaseView'];
 export type ChaseCandidate = Schemas['CandidateView'];
 export type ChaseLien = Schemas['LienView'];
 export type ChaseTicket = Schemas['TicketView'];
+export type ChaseGraph = Schemas['GraphView'];
+export type ChaseGraphNode = Schemas['GraphNodeView'];
+export type ChaseGraphEdge = Schemas['GraphEdgeView'];
 
 /** Every chase query sits under this key, so a `chase.*` event refreshes them all. */
 export const CHASE_ROOT_KEY = ['chase'] as const;

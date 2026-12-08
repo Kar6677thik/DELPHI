@@ -29,6 +29,7 @@ from sqlalchemy import Connection, Text, and_, cast, func, literal, or_, select,
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
+from delphi.chase.graph import store_flows
 from delphi.chase.ledger import CASH_OUT_CHANNEL, load_trace_inputs, visible_until
 from delphi.chase.metrics import LienFacts, operation_metrics
 from delphi.chase.tables import cfcfrms_tickets, chase_candidates, chase_operations, liens
@@ -228,6 +229,7 @@ def create_operation(
             version=1,
         )
     )
+    store_flows(session, op_id, traced)
     for n, c in enumerate(source.candidates(session, kb, traced, now)):
         session.execute(
             chase_candidates.insert().values(
@@ -554,6 +556,7 @@ def retrace_due(session: Session, clock: Clock, source: CandidateSource, *, limi
                 )
                 .on_conflict_do_update(index_elements=["operation_id", "account_id"], set_=values)
             )
+        store_flows(session, op.id, traced)
         # An account this trace no longer returns (its taint moved on, or fell below the floor)
         # keeps its row, which its liens point at, but holds no taint now: taint 0 and unscored,
         # so it is neither ranked nor recommended. Its hop, balance and traced_at stay those of

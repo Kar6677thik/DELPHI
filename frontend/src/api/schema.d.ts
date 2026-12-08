@@ -266,11 +266,13 @@ export interface paths {
         put?: never;
         /**
          * Run Story
-         * @description Queue a `DEMO_STORY` job for S1 or S2 (202 with the job). Its result names the story's
-         *     customer and, in `autoplay`, the payment and its WORKER session; in `interactive`, the
-         *     `payment` to pay from the mock phone. 422 for S3 and S4 (a later release) or an unknown
-         *     mode; 503 NOT_INITIALISED until the dataset and models are ready, while the simulation is
-         *     off, or (interactive) while this process has no Guardian runner.
+         * @description Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the
+         *     story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
+         *     `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
+         *     payments released 10 minutes earlier and the complaint filed now; no chase starts until an
+         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 503
+         *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
+         *     and S2 interactive) while this process has no Guardian runner.
          */
         post: operations["run_story_api_v1_admin_demo_scenarios__story__run_post"];
         delete?: never;
@@ -357,7 +359,7 @@ export interface paths {
          *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
          *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
          *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE is shadowed first).
+         *     other status (any other CANDIDATE, which can't be shadowed either).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -439,6 +441,113 @@ export interface paths {
          * @description The version as the `kb/` YAML tree, zipped (docs/07 §1).
          */
         get: operations["export_kb_version_api_v1_kb_versions__version_id__export_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Variants
+         * @description Drafted variants, oldest first, each with the ACTIVE KB's English original (docs/18 §2).
+         *     ``status=PENDING_REVIEW`` is the review queue; ``status=APPROVED&included=false`` is what
+         *     "Approve batch" would take.
+         */
+        get: operations["read_variants_api_v1_question_bank_variants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/generate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Generate Variants
+         * @description Queue an ``LLM_QUESTION_VARIANTS`` job: one draft per language for the probe (docs/15
+         *     §1). 404 when the ACTIVE KB's question bank has no such probe.
+         */
+        post: operations["generate_variants_api_v1_question_bank_generate_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants/{variant_id}/review": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Review Variant
+         * @description APPROVE (optionally with ``edited_text``) or REJECT a PENDING_REVIEW variant, or WITHDRAW
+         *     an APPROVED one that no KB version holds yet (with a ``reason``): it becomes REJECTED, so the
+         *     next batch goes ahead without it. Audited. 404 for an unknown variant, 409 for a variant in
+         *     any other state, 422 for an edit on anything but an approval, an edit with a link or a phone
+         *     number (docs/15 §5), or a withdrawal without a reason (only a withdrawal takes one).
+         */
+        post: operations["review_variant_api_v1_question_bank_variants__variant_id__review_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/approve-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Approve Variants
+         * @description docs/07 §9 "Approve batch": every APPROVED variant not yet included goes into one new
+         *     CANDIDATE KB version (parent = ACTIVE), for the KB lifecycle to promote (docs/07 §1). 409
+         *     when none is waiting; 422 ``KB_VALIDATION_FAILED`` when the result breaks a KB rule, naming
+         *     each variant at fault by its id, for the FDE to withdraw.
+         */
+        post: operations["approve_variants_api_v1_question_bank_approve_batch_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/question-bank/variants/{variant_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Read Variant */
+        get: operations["read_variant_api_v1_question_bank_variants__variant_id__get"];
         put?: never;
         post?: never;
         delete?: never;
@@ -1359,6 +1468,18 @@ export interface components {
             /** B2 */
             B2: string;
         };
+        /** BatchView */
+        BatchView: {
+            /** Kb Version Id */
+            kb_version_id: number;
+            /** Variant Count */
+            variant_count: number;
+            /**
+             * Variant Ids
+             * @description The first 100 of the variants' ids, oldest first; variant_count says how many the version holds.
+             */
+            variant_ids: string[];
+        };
         /** BiometricAnswer */
         BiometricAnswer: {
             /**
@@ -1481,6 +1602,8 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Bank Code */
+            bank_code: string;
             /** Hop */
             hop: number;
             /** Taint Paise */
@@ -1711,7 +1834,7 @@ export interface components {
         };
         /**
          * ChaseView
-         * @description docs/16 `ChaseView` (the graph and metrics come with #114's Chase screen work).
+         * @description docs/16 `ChaseView` (the metrics come later).
          */
         ChaseView: {
             /**
@@ -1742,6 +1865,7 @@ export interface components {
              * Format: date-time
              */
             last_traced_at: string;
+            graph: components["schemas"]["GraphView"];
             /** Candidates */
             candidates: components["schemas"]["CandidateView"][];
             /** Liens */
@@ -1883,6 +2007,11 @@ export interface components {
          * @enum {string}
          */
         DdPackFormat: "json" | "html";
+        /**
+         * Decision
+         * @enum {string}
+         */
+        Decision: "APPROVE" | "REJECT" | "WITHDRAW";
         /**
          * DiffOp
          * @enum {string}
@@ -2229,6 +2358,86 @@ export interface components {
             new_decision: string;
             /** Risk Change Paise */
             risk_change_paise: number;
+        };
+        /** GenerateQueued */
+        GenerateQueued: {
+            /**
+             * Job Id
+             * Format: uuid
+             */
+            job_id: string;
+            /** Created */
+            created: boolean;
+        };
+        /** GenerateRequest */
+        GenerateRequest: {
+            /** Probe Key */
+            probe_key: string;
+            /** Languages */
+            languages: ("en" | "hi" | "te" | "ta")[];
+        };
+        /**
+         * GraphEdgeView
+         * @description A payment that carried taint (docs/10 §7), labelled with ``taint_paise``. ``reported``:
+         *     one of the operation's payments; otherwise an onward transfer (the demo's live feed).
+         *     ``to_account_id`` is null when the money was cashed out or is still in flight.
+         */
+        GraphEdgeView: {
+            /**
+             * Payment Id
+             * Format: uuid
+             */
+            payment_id: string;
+            /**
+             * From Account Id
+             * Format: uuid
+             */
+            from_account_id: string;
+            /** To Account Id */
+            to_account_id: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Taint Paise */
+            taint_paise: number;
+            /** In Flight */
+            in_flight: boolean;
+            /** Reported */
+            reported: boolean;
+        };
+        /**
+         * GraphNodeView
+         * @description An account the taint reached (docs/10 §7): sized by ``taint_now_paise``, coloured by
+         *     ``p_mule``, its border by ``internal``, laid out by ``hop`` (0: the victim's account).
+         */
+        GraphNodeView: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Bank Code */
+            bank_code: string;
+            /** Internal */
+            internal: boolean;
+            /** Hop */
+            hop: number;
+            /** Taint Now Paise */
+            taint_now_paise: number;
+            /** P Mule */
+            p_mule: number | null;
+        };
+        /**
+         * GraphView
+         * @description The last trace's graph: nodes by hop, edges oldest first.
+         */
+        GraphView: {
+            /** Nodes */
+            nodes: components["schemas"]["GraphNodeView"][];
+            /** Edges */
+            edges: components["schemas"]["GraphEdgeView"][];
         };
         /** GuardianSessionPage */
         GuardianSessionPage: {
@@ -2662,10 +2871,29 @@ export interface components {
             /** Option Key */
             option_key: string;
         };
+        /** OptionView */
+        OptionView: {
+            /** Key */
+            key: string;
+            /** Text */
+            text: string;
+        };
         /** OptionalReasonRequest */
         OptionalReasonRequest: {
             /** Reason */
             reason?: string | null;
+        };
+        /**
+         * OriginalView
+         * @description The ACTIVE KB's canonical English variant, shown beside a draft (docs/18 §2).
+         */
+        OriginalView: {
+            /** Variant Id */
+            variant_id: string;
+            /** Text */
+            text: string;
+            /** Options */
+            options: components["schemas"]["OptionView"][];
         };
         /** OtpAnswer */
         OtpAnswer: {
@@ -3084,6 +3312,20 @@ export interface components {
             /** Reason */
             reason: string;
         };
+        /** ReviewRequest */
+        ReviewRequest: {
+            decision: components["schemas"]["Decision"];
+            /**
+             * Edited Text
+             * @description APPROVE only: the question text as approved, replacing the draft's
+             */
+            edited_text?: string | null;
+            /**
+             * Reason
+             * @description WITHDRAW only, and needed there: why the approval is taken back
+             */
+            reason?: string | null;
+        };
         /**
          * Role
          * @enum {string}
@@ -3366,6 +3608,55 @@ export interface components {
             created_at: string;
             /** Version */
             version: number;
+        };
+        /** VariantPage */
+        VariantPage: {
+            /** Items */
+            items: components["schemas"]["VariantView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * VariantStatus
+         * @enum {string}
+         */
+        VariantStatus: "PENDING_REVIEW" | "APPROVED" | "REJECTED";
+        /** VariantView */
+        VariantView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Probe Key */
+            probe_key: string;
+            /**
+             * Language
+             * @enum {string}
+             */
+            language: "en" | "hi" | "te" | "ta";
+            /** Text */
+            text: string;
+            /** Options */
+            options: components["schemas"]["OptionView"][];
+            status: components["schemas"]["VariantStatus"];
+            /** Generated By */
+            generated_by: string;
+            /** Llm Call Id */
+            llm_call_id: string | null;
+            /** Reviewed By */
+            reviewed_by: string | null;
+            /** Reviewed At */
+            reviewed_at: string | null;
+            /** Included In Kb Version */
+            included_in_kb_version: number | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** @description the ACTIVE KB's English variant 1 of the probe; null if it has none */
+            original: components["schemas"]["OriginalView"] | null;
         };
     };
     responses: never;
@@ -4145,6 +4436,173 @@ export interface operations {
                 };
                 content: {
                     "application/zip": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_variants_api_v1_question_bank_variants_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["VariantStatus"] | null;
+                probe_key?: string | null;
+                included?: boolean | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantPage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    generate_variants_api_v1_question_bank_generate_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GenerateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GenerateQueued"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    review_variant_api_v1_question_bank_variants__variant_id__review_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ReviewRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    approve_variants_api_v1_question_bank_approve_batch_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_variant_api_v1_question_bank_variants__variant_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                variant_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["VariantView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
