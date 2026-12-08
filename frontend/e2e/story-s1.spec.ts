@@ -2,11 +2,12 @@ import { expect, type Locator, type Page, test } from '@playwright/test';
 
 import { approvedTexts, resetToSeed } from './demo';
 
-// E2E-S1, the Guardian half (docs/21 §4, #101): Kamala, on a call with an unknown number and
-// typing normally, pays a "safe account" at her script's 23:40 (#291); answering what is asked
-// as her persona script does (purpose, then the spell-breaker with an app switch), she ends on
-// the protective screen. The Navigator half (the case, the outreach, the DD pack) follows with
-// #105/#108.
+// E2E-S1 (docs/21 §4, #101): Kamala, on a call with an unknown number and typing normally,
+// pays a "safe account" at her script's 23:40 (#291); answering what is asked as her persona
+// script does (purpose, then the spell-breaker with an app switch), she ends on the protective
+// screen. Then the Navigator half, in template mode: her case runs the COERCION protocol with
+// the outreach call pinned; the investigator records CONFIRMS_COERCION, disposes CONFIRM_FRAUD,
+// and the DD pack is complete (FR-NAV-10, FR-NAV-11).
 // The stack needs the demo dataset with its personas and trained models (ci.yml e2e job).
 const USERNAME = process.env.E2E_USERNAME ?? 'admin';
 const PASSWORD = process.env.E2E_PASSWORD ?? 'dev-only-admin-pw';
@@ -18,6 +19,10 @@ const STEP_UP_AFTER_MS = 2_000;
 /** Staging the story is a worker job; each probe waits on the planner. */
 const STAGED_WITHIN_MS = 60_000;
 const DECIDED_WITHIN_MS = 90_000;
+/** The hold opens the case; each evidence record's narrative is a worker job (docs/09 §7). */
+const CASE_WITHIN_MS = 30_000;
+const DD_PACK_WITHIN_MS = 60_000;
+const OUTREACH = 'Customer outreach call';
 /** Kamala reads Telugu: an APPROVED `te` variant if the KB has one, else English (#4). */
 const KAMALA_LANGUAGE = 'te';
 /** The yes/no questions (docs/08 §4) the Guardian may put to her; she answers "No". */
@@ -41,11 +46,11 @@ async function switchAppAndBack(page: Page): Promise<void> {
   }
 }
 
-test('E2E-S1 (Guardian): Kamala answers as scripted and is protected', async ({
+test('E2E-S1: Kamala is protected, and her case ends in a complete DD pack', async ({
   page,
   baseURL,
 }) => {
-  test.setTimeout(4 * 60_000);
+  test.setTimeout(6 * 60_000);
   await page.goto('/');
   await page.getByLabel('Username').fill(USERNAME);
   await page.getByLabel('Password').fill(PASSWORD);
@@ -197,4 +202,60 @@ test('E2E-S1 (Guardian): Kamala answers as scripted and is protected', async ({
     // Any failure says what the session did, from the server's view.
     throw new Error(`${String(error)}\n${await trail()}`, { cause: error });
   }
+
+  // The Navigator half: the hold opened her case.
+  let caseId = '';
+  await expect
+    .poll(
+      async () => {
+        const s = (await (await page.request.get(`/api/v1/guardian/sessions/${id}`)).json()) as {
+          case_id: string | null;
+        };
+        caseId = s.case_id ?? '';
+        return caseId;
+      },
+      { timeout: CASE_WITHIN_MS, message: 'the protective hold opened a case' },
+    )
+    .not.toBe('');
+  await page.goto(`/cases/${caseId}`);
+  await expect(page.getByRole('heading', { name: 'Navigator console' })).toBeVisible();
+  // The COERCION protocol (docs/09 §6), with the outreach call pinned at the top.
+  await expect(page.getByText('Coercion', { exact: true })).toBeVisible();
+  const next = page.getByRole('table', { name: 'Evidence to fetch next, best first' });
+  const first = next.getByRole('row').nth(1);
+  await expect(first).toContainText(OUTREACH);
+  await expect(first.getByText('Protocol', { exact: true })).toBeVisible();
+
+  await first.getByRole('button', { name: 'Record call' }).click();
+  const call = page.getByRole('form', { name: 'Record the outreach call' });
+  await call.getByRole('radio', { name: 'Confirms coercion' }).check();
+  await call.getByLabel('Note').fill('She was told to move the money to a safe account.');
+  await call.getByRole('button', { name: 'Record' }).click();
+  await expect(call).toHaveCount(0);
+
+  const decide = page.getByRole('form', { name: 'Decide the case' });
+  await decide.getByRole('radio', { name: /^Confirm fraud/ }).check();
+  await decide.getByLabel('Typology').selectOption('APP_DIGITAL_ARREST');
+  await decide.getByLabel('Confidence (1–5)').selectOption('5');
+  const rationale = decide.getByLabel('Override rationale');
+  if (await rationale.isVisible()) {
+    await rationale.fill('The outreach call confirmed coercion.');
+  }
+  await decide.getByRole('button', { name: 'Decide' }).click();
+  await expect(page.getByRole('form', { name: 'Decide the case' })).toHaveCount(0);
+
+  // The DD pack completes once the call's narrative is written (a worker job).
+  await expect
+    .poll(
+      async () =>
+        (
+          (await (await page.request.get(`/api/v1/cases/${caseId}`)).json()) as {
+            dd_pack_complete: boolean;
+          }
+        ).dd_pack_complete,
+      { timeout: DD_PACK_WITHIN_MS, message: 'the DD pack is complete' },
+    )
+    .toBe(true);
+  await page.goto(`/cases/${caseId}/dd-pack`);
+  await expect(page.getByRole('status').filter({ hasText: 'Complete' })).toBeVisible();
 });
