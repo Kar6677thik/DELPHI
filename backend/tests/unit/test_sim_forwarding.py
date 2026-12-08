@@ -171,6 +171,16 @@ def test_a_story_plans_its_ring_flows_to_the_end(
     assert [h.at for h in history] != [h.at for h in hops]  # another stream
 
 
+def test_plan_flows_refuses_a_used_forwarder(config: GeneratorConfig, network: MuleNetwork) -> None:
+    """A retry must plan the same schedule, so it needs a fresh forwarder (#394 review)."""
+    ring = network.rings[0]
+    at = config.fixed_history_end.astimezone(UTC)
+    forwarder = _forwarder(config, network)
+    forwarder.arrive(ring.layers[0][0], 7_500_000, at)
+    with pytest.raises(ValueError, match="fresh Forwarder"):
+        plan_flows(forwarder, [(ring.layers[0][0], 7_500_000, at)])
+
+
 @pytest.fixture(scope="module")
 def long_test(config: GeneratorConfig, kb: KnowledgeBase) -> Dataset:
     profiles = {
