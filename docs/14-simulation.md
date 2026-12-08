@@ -554,7 +554,45 @@ LOCKED`). Each becomes an EXECUTED `SIM_LIVE` payment (its id is the row's, so a
 with both ledger entries at the due time, and the row is marked done. A payer's PLACED liens are
 honoured (§9): it moves `min(amount, balance − liened)`, nothing at 0, and tries once. The
 payers' lien-account locks (doc 10 §5) are taken first. `SIM_TICK` is registered whenever the
-simulator is enabled; step 2 (background payments) is not here yet.
+simulator is enabled.
+
+**Implementation of step 2 (#101).** `delphi.sim.background.make_background_payment`, as
+`delphi_sim`, makes one background session: one payment, not a whole scenario instance, so the
+monitor shows a steady stream of sessions.
+
+Each `SIM_TICK` runs step 2 after step 1, in its own transaction. It makes
+Poisson(tick / `demo_background.mean_interval_s`) such payments: a 10 s tick and 20 s give 0.5 a
+tick. The draws come from `keyed_rng(dataset seed, "background", tick job id)`, and the payment
+ids are keyed by the tick's job id. Once the transaction commits, the tick submits each payment
+to the worker's Guardian runner (runner `WORKER`, mode `AUTOPLAY`, doc 08 §2), and the simulated
+customer answers from the payment's ground truth. A tick redone after it committed finds its
+payments and submits them again; the runner keeps one session per payment. The worker wires
+step 2 only when the simulator is enabled. Before a dataset is seeded, a tick makes none.
+- **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
+  `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
+  `rate_per_10k` (§4).
+- **Payer.** An active home-bank customer who is not a persona (§6).
+- **Genuine routine.** One of the customer's saved payees, uniformly, on their newest device, with
+  the routine's amount and channel for the payee's type (§3).
+- **Fraud.** A layer-1 mule the customer has not saved yet, saved as their payee minutes before
+  (`payee_lead_minutes`) and labelled "Family N" like any person payee (N: its place among all
+  the customer's payees, §4):
+  - ATO pays from a new phone, first seen at the attacker's login from another city 30–300 s
+    before the saving, and drains `drain_share` of the balance;
+  - digital arrest sends `balance_share` of the balance;
+  - investment sends a first deposit, capped at `max_balance_share`;
+  - digital-arrest and investment victims are coached at `coached_victims.share` (§5.2).
+- **Login.** Every session starts with a login `login_lead_s` before (§4), from the session's
+  device: from home, except an ATO's (above). It is never before the device was first seen,
+  nor at or before the seed's marker, since the demo reset deletes `login_events` by `at` (§10).
+- **Nothing for a skipped draw.** A draw with no payer, payee or device, with an amount the
+  payer cannot fund (as in the history, #55), or whose login cannot both follow the seed's
+  marker and lead what it leads (an ATO in the minutes after the seed) makes no payment. Every
+  check runs before the first write, so it writes nothing.
+- **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
+  telemetry comes from the scenario's targets (§5.1), and its scenario instance and
+  `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
+  comes from the caller's stream, so a redone tick makes the same payments.
 
 The CFCFRMS tickets (§9) are settled by `CHASE_RETRACE`, not here: it acknowledges the tickets
 whose simulated latency has elapsed and expires overdue ones (doc 10 §5, #113).
