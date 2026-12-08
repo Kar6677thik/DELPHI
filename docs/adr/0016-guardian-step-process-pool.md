@@ -32,15 +32,24 @@ a task when its probe is answered, and the per-session rate limiter.
 1. **Steps go to a pool of worker processes; sessions stay in the api.** The api keeps one
    process, with its event loop, session tasks, SSE streams, `AnswerBoard` and rate limiter.
    A `concurrent.futures.ProcessPoolExecutor` runs the CPU-bound synchronous steps: start,
-   the passive claim and apply, plan, and decide. Each step's interface is unchanged: a
-   session id (or probe-run id) goes in, and a record comes out. The pool is called where
+   the passive claim and apply, plan, and decide. The pool is called where
    `asyncio.to_thread` is called today: the runner's `_off_loop`, and the passive phase's
    claim and apply inside `GuardianService.passive`. The passive probes themselves stay
-   async on the event loop. The apply is the one step whose input is not just an id: the
-   probe results exist only in the api until apply writes them. So the pool's apply takes a
-   serialisable request carrying the session id, the claim's `probing.version` and the probe
-   results, and it keeps today's check that refuses a stale claim. Steps that only read or write a
-   row (`_session`, `_awaited`, `issue`, `timeout`) stay on threads.
+   async on the event loop. What crosses the process boundary is plain, picklable data:
+   - `start`: in, the payment id, `mode` and `runner`; out, the `GuardianSessionRecord`.
+   - the passive claim: in, the session id; out, either the record (a session past the
+     phase) or the record, the probe keys, the `PassiveRequest` and the pinned KB's
+     version id. The KB itself does not cross: the api resolves it by version id from its
+     own cache, as it reads any pinned version.
+   - the passive apply: in, a request carrying the session id, the claim's
+     `probing.version` and the probe results (they exist only in the api until apply writes
+     them); out, the record. It keeps today's check that refuses a stale claim.
+   - `plan`: in, the session id; out, `Decided` (the record) or `NextProbe` (the record,
+     the probe-run id the runner issues next, the probe key and the `PlanResult`).
+   - decide and `complete_start` (point 4): in, the session id; out, the record.
+
+   Steps that only read or write a row (`_session`, `_awaited`, `issue`, `timeout`) stay on
+   threads.
 2. **Each pool worker builds its own service.** At start-up a worker loads its own settings,
    database engine (its own small pool), ACTIVE KB and sensing models, and builds its own
    `GuardianService`. Nothing is shared in memory between processes; every step commits, as
@@ -73,12 +82,15 @@ a task when its probe is answered, and the per-session rate limiter.
    - **A crash during `start`.** `submit` runs `start` in the pool, and `start` commits the
      CREATED session before it returns, so a crash can leave a committed session with no
      task. On `BrokenProcessPool`, `submit` looks the payment's session up
-     (`session_for_payment`; a payment has at most one). If there is one, it spawns that
-     session's task, as `resume_all` would, and returns it. The task's first step is
-     `complete_start` when the prior is missing. If there is none, the start did not commit:
-     it starts again once. If the retry breaks too, `submit` looks the session up again and
-     spawns its task if the retry committed one. Only when there is still no session does it
-     return 503.
+     (`session_for_payment`; a payment has at most one). If there is one and its prior is
+     missing, `submit` runs `complete_start` in the pool and awaits it before it returns, so
+     the POST still returns the session after the prior and the fast path, as its contract
+     requires (a fast-path decision must not reach the phone before the POST does). Then
+     it spawns the session's task, as `resume_all` would, and returns the record. If there
+     is none, the start did not commit: it starts again once. If the retry breaks too,
+     `submit` looks the session up again and, if the retry committed one, handles it the same
+     way: `complete_start` first when its prior is missing, then its task. Only when there
+     is still no session does it return 503.
    - `resume_all` at start-up still spawns a task for every unfinished session; the task now
      runs `complete_start` first for a CREATED session with no prior.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
