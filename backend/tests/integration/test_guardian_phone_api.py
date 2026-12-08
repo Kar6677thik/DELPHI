@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import pickle
 import queue
 import socket
 import threading
@@ -17,6 +18,7 @@ import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -34,6 +36,7 @@ from delphi.guardian.active import Ui
 from delphi.guardian.api import LiveGuardian, live_guardian
 from delphi.guardian.phone import PhoneChannel, PhoneHub
 from delphi.guardian.service import IssuedProbe, PriorPort
+from delphi.guardian.steps import PoolSteps
 from delphi.guardian.store import Runner, SessionMode, get_session
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.loader import load_and_validate
@@ -53,6 +56,7 @@ from delphi.sim.api import scripted_priors
 
 from ._db import MIGRATIONS_DIR, engine_as, upgrade
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
+from .test_guardian_runner import install_story
 from .test_guardian_service import (
     CLEAN,
     GENUINE_SURE,
@@ -100,9 +104,33 @@ def _with_unreviewed(kb: KnowledgeBase) -> KnowledgeBase:
     return kb.model_copy(update={"question_bank": bank_})
 
 
-@pytest.fixture
-def env(create_database: Callable[[], str]) -> Iterator[Env]:
-    """A migrated database whose ACTIVE KB v1 also holds unreviewed question variants."""
+# Per env: its database URL when its runners use a step pool, and the pools to shut down.
+_POOL_URL: dict[int, str] = {}
+_POOLS: dict[int, list[PoolSteps]] = {}
+
+
+@pytest.fixture(params=["threads", "pool"])
+def env(request: pytest.FixtureRequest, create_database: Callable[[], str]) -> Iterator[Env]:
+    """A migrated database whose ACTIVE KB v1 also holds unreviewed question variants. Every
+    test runs with the Guardian's steps on threads and in a step pool (ADR-0016 point 6)."""
+    for built in _env(create_database):
+        if request.param == "pool":
+            _POOL_URL[id(built.env)] = built.url
+        try:
+            yield built.env
+        finally:
+            _POOL_URL.pop(id(built.env), None)
+            for steps in _POOLS.pop(id(built.env), []):
+                steps.shutdown()
+
+
+@dataclass(frozen=True)
+class _Built:
+    env: Env
+    url: str
+
+
+def _env(create_database: Callable[[], str]) -> Iterator[_Built]:
     url = create_database()
     upgrade(url)
     owner = engine_as(url)
@@ -111,7 +139,7 @@ def env(create_database: Callable[[], str]) -> Iterator[Env]:
     kb = _with_unreviewed(load_and_validate(KB_DIR, CLASSIFIER_NAMES))
     with make_session_factory(owner).begin() as s:
         assert ensure_kb_v1(s, clock, kb) is not None
-    yield Env(owner, make_session_factory(app_engine), clock)
+    yield _Built(Env(owner, make_session_factory(app_engine), clock), url)
     app_engine.dispose()
     owner.dispose()
 
@@ -208,7 +236,23 @@ def _platform(env: Env) -> Platform:
 
 
 def _live(env: Env, prior: PriorPort, outcomes: Mapping[str, str]) -> LiveGuardian:
-    return live_guardian(env.service(prior, outcomes, explore=False), env.sessions, env.clock)
+    service = env.service(prior, outcomes, explore=False)
+    return live_guardian(service, env.sessions, env.clock, _pool(env, prior, outcomes))
+
+
+def _pool(env: Env, prior: PriorPort, outcomes: Mapping[str, str]) -> PoolSteps | None:
+    """A step pool whose worker builds the same service, when this env runs with one. A prior
+    that cannot cross to a worker process (one holding an engine) keeps the steps on threads."""
+    url = _POOL_URL.get(id(env))
+    if url is None:
+        return None
+    try:
+        pickle.dumps(prior)
+    except (TypeError, pickle.PicklingError, AttributeError):
+        return None
+    steps = PoolSteps(1, partial(install_story, url, prior, dict(outcomes)))
+    _POOLS.setdefault(id(env), []).append(steps)
+    return steps
 
 
 def _app(env: Env, principal: Principal, live: LiveGuardian | None) -> FastAPI:

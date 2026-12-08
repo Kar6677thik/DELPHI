@@ -244,16 +244,26 @@ draft.
   same observations** (it cannot choose its own probes). The engine also records which probe the
   shadow *would* have chosen first. The result is stored in `shadow_evaluations`
   `{session_or_case_id, kb_version_id, posterior, decision, would_select_first}`.
+- **Case updates** (each evidence record and the disposition, #119): the case starts where the
+  shadow left its Guardian session, from that session's own shadow evaluation, and each of the
+  case's current evidence outcomes updates it under the shadow's case profile. The row stores
+  the decision the shadow would recommend, the evidence source it would fetch next (none once
+  it holds the evidence sufficient), and whether it agrees with ACTIVE's recommendation after
+  the same update. A case with no Guardian session, or whose session was decided before the
+  version went into shadow, is not evaluated. The Navigator reads the stored row, so it needs
+  nothing from the Guardian (doc 04 §4.1).
 - Exception for sources that are disabled in ACTIVE but enabled in SHADOW (like
   `COLLECT_INTENT_CHECK`): they are never shown to customers while in shadow, so their effect is
   only visible in the backtest and after promotion. The shadow report says so.
 - Shadow report: decision agreement rate with ACTIVE, the list of disagreements, new-typology
-  attribution count.
+  attribution count, over each subject's latest evaluation; the counts of sessions and cases
+  are also given apart.
 
 ## 6. Promotion (`PROMOTED`) — four-eyes
 
-- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 when
-  `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`).
+- Requires ≥ `shadow_min_sessions` Guardian sessions evaluated in shadow (default 200; **10
+  when `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`). Case evaluations don't count: a case
+  follows its own session, so counting both would count one payment twice.
 - Requires an approver with role FDE_ENGINEER or ADMIN who has **never edited any revision** of
   the draft (`typology_drafts.editors`).
 - Requires the shadow KB version's `parent_id` to still be the current ACTIVE (stale-parent

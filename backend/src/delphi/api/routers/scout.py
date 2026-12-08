@@ -586,7 +586,9 @@ class ShadowDisagreementView(BaseModel):
 class ShadowReportView(BaseModel):
     kb_version_id: int
     status: str
-    evaluations: int
+    evaluations: int  # subjects: sessions and cases, each by its latest evaluation
+    # GUARDIAN_SESSION and CASE apart; the promotion minimum counts sessions (docs/11 §6).
+    evaluations_by_subject: dict[str, int]
     agreeing: int
     agreement_rate: float | None
     new_hypotheses: list[str]
@@ -602,7 +604,8 @@ def read_shadow_report(
     request: Request,
     _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
 ) -> ShadowReportView:
-    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions and case
+    updates. 404 for
     an unknown draft, 409 for one that never entered shadow."""
     with _platform(request).sessions() as session:
         row = get_draft(session, draft_id)

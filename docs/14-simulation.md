@@ -532,9 +532,11 @@ How the model applies the table (`delphi.sim.labels`, numbers in `sim/config/lab
   account, so they mature as GENUINE (noise) and the account is labelled only through the
   registry.
 - **Random draws.** Each payment draws its report and delay numbers from its own stream,
-  `keyed_rng(profile seed, "label", payment_id)`, and draws both whatever happens to it, so a
-  payment's labels never depend on other payments or on the policy (doc 22 §1). A
-  registry-listed account uses `keyed_rng(profile seed, "registry", account_id)`.
+  `keyed_rng(profile seed, "label", payment_id)`: the report draw first, then the delay draw.
+  Only a released fraud payment reads them, so only that case builds the stream (#302). No
+  other stream depends on it, so a payment's labels never depend on other payments or on the
+  policy (doc 22 §1). A registry-listed account uses
+  `keyed_rng(profile seed, "registry", account_id)`.
 - **Resolutions.** DELPHI outreach resolves a held or declined payment; an investigator
   disposition resolves a held one only, as in the table. Any other resolution is an error.
 - **Late complaints.** A complaint that falls after `no_complaint_maturity_days` arrives after
@@ -737,9 +739,8 @@ transaction, with T the job's now:
   its credits before the first run's onward debits, whose stored balances leave them out, and
   the trace would split the taint wrongly. A run is an executed `DEMO` payment from Ravi to
   Ring-7's layer 1 (a cancelled one is not). Runs take `STORY_S3_LOCK_KEY` before checking, so
-  two at once cannot both pass. On `/admin`, the staged complaint is the newest succeeded S-3
-  job with no succeeded reset after it, so "Start chase" outlives the page and ends with a
-  reset, and "Stage the story" stays off until then.
+  two at once cannot both pass. On `/admin`, S-3 is staged while Ravi has a complaint
+  (`GET /chase/complaints`, doc 10 §8), so "Stage the story" stays off until a reset deletes it.
 - **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
   everything is written in one transaction. So a retry finds the first payment and writes nothing.
 - **The result** names the story, the mode, the customer, `payment_ids`, `complaint_id` and

@@ -15,13 +15,16 @@ so validation errors reach the caller, and then signals the ``AnswerBoard``; the
 wakes and plans the next step. A deadline that passes first makes the task call ``timeout``.
 
 The service's steps are synchronous (SQLAlchemy Core); the task runs them in threads, so the
-event loop never blocks on the database. The passive phase is already async.
+event loop never blocks on the database. The passive phase is already async. Start and plan, the
+CPU-bound steps, go through ``GuardianSteps`` (ADR-0016): threads by default, or a pool of
+processes when ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0.
 """
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
@@ -37,13 +40,16 @@ from delphi.guardian.service import (
     IssuedProbe,
     NextProbe,
 )
+from delphi.guardian.steps import GuardianSteps, ThreadSteps
 from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeRunStatus,
     Runner,
+    SessionExistsError,
     SessionMode,
     SessionStatus,
     get_session,
+    session_for_payment,
 )
 from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.platform.clock import Clock
@@ -93,6 +99,13 @@ class AnswerBoard:
 Finished = Callable[[GuardianSessionRecord], Awaitable[None]]
 
 
+@dataclass
+class _Progress:
+    """How many steps of one session task completed: a re-drive's retry budget (ADR-0016)."""
+
+    steps: int = 0
+
+
 class SessionRunner:
     """Owns the session tasks of one process (one ``Runner`` kind). ``on_finished`` hears about
     every session that ends here (decided, cancelled, or the fail-safe): the mock phone's
@@ -108,8 +121,11 @@ class SessionRunner:
         *,
         runner: Runner,
         on_finished: Finished | None = None,
+        steps: GuardianSteps | None = None,
     ) -> None:
         self._service = service
+        # Start and plan (ADR-0016): on threads here, or in a pool of processes.
+        self._steps = steps or ThreadSteps(service)
         self._channel = channel
         self._board = board
         self._sessions = sessions
@@ -123,14 +139,56 @@ class SessionRunner:
     async def submit(self, payment_id: UUID, *, mode: SessionMode) -> GuardianSessionRecord:
         """Start a session for a payment and drive it in its own task. Returns the session as
         created (or already decided, on the fast path); the task carries on in the background."""
-        record = await _off_loop(
-            lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
-        )
+        record = await self._start(payment_id, mode)
         if record.status not in DONE:
             self._spawn(record.id)
         else:
             await self._finished(record)  # the fast path, or the fail-safe at the prior
         return record
+
+    async def _start(self, payment_id: UUID, mode: SessionMode) -> GuardianSessionRecord:
+        """``start`` that a broken pool slows down but never fails (ADR-0016 point 4). The
+        payment is already PENDING_GUARDIAN, and no payment is left without its session: an
+        error here would leave one, and a same-key retry would make a second payment. A start
+        is tried in the pool twice, then on a thread of this process; a session a broken start
+        committed is finished with ``complete_start`` before the POST returns.
+
+        A dying worker can commit its start after the lookup found nothing; the next start then
+        meets the payment's session (``SessionExistsError``) and finishes that one instead. The
+        first attempt's ``SessionExistsError`` is the caller's, as without a pool."""
+        try:
+            return await self._steps.start(payment_id, mode=mode, runner=self._runner)
+        except BrokenProcessPool:
+            log.warning("guardian.start_pool_broken", payment=str(payment_id))
+        found = await _off_loop(lambda: self._session_for(payment_id))
+        if found is not None:
+            return await self._complete_start(found.id)
+        try:
+            return await self._steps.start(payment_id, mode=mode, runner=self._runner)
+        except BrokenProcessPool:
+            log.warning("guardian.start_pool_broken", payment=str(payment_id))
+            found = await _off_loop(lambda: self._session_for(payment_id))
+            if found is None:
+                try:
+                    return await _off_loop(
+                        lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
+                    )
+                except SessionExistsError:
+                    found = await _off_loop(lambda: self._session_for(payment_id))
+        except SessionExistsError:
+            found = await _off_loop(lambda: self._session_for(payment_id))
+        if found is None:  # exists, yet not found: cannot happen while sessions are never deleted
+            raise RuntimeError(f"payment {payment_id} has a session that cannot be read")
+        return await self._complete_start(found.id)
+
+    async def _complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        """``complete_start`` for ``submit``: in the pool twice, then on a thread."""
+        for _ in range(2):
+            try:
+                return await self._steps.complete_start(session_id)
+            except BrokenProcessPool:
+                log.warning("guardian.start_pool_broken", session=str(session_id))
+        return await _off_loop(lambda: self._service.complete_start(session_id))
 
     async def resume_all(self) -> list[UUID]:
         """FR-GDN-14: drive every unfinished session this process owns (docs/04 §5.1)."""
@@ -144,7 +202,7 @@ class SessionRunner:
                 ).scalars()
             )
         for session_id in ids:
-            self._spawn(session_id)
+            self._spawn(session_id, recover=True)  # a CREATED one may lack its prior
         log.info("guardian.sessions_resumed", runner=self._runner.value, count=len(ids))
         return ids
 
@@ -164,10 +222,12 @@ class SessionRunner:
 
     # ------------------------------------------------------------------ the session task
 
-    def _spawn(self, session_id: UUID) -> None:
+    def _spawn(self, session_id: UUID, *, recover: bool = False) -> None:
         if session_id in self._tasks and not self._tasks[session_id].done():
             return  # already driven by this process
-        task = asyncio.create_task(self.drive(session_id), name=f"guardian-{session_id}")
+        task = asyncio.create_task(
+            self.drive(session_id, recover=recover), name=f"guardian-{session_id}"
+        )
         self._tasks[session_id] = task
         task.add_done_callback(lambda done: self._forget(session_id, done))
 
@@ -175,17 +235,35 @@ class SessionRunner:
         if self._tasks.get(session_id) is done:  # never a newer task for the same session
             del self._tasks[session_id]
 
-    async def drive(self, session_id: UUID) -> GuardianSessionRecord:
+    async def drive(self, session_id: UUID, *, recover: bool = False) -> GuardianSessionRecord:
         """Run the session to its end from wherever it is (docs/08 §2 steps 4–9). Anything
         unexpected ends it through the fail-safe (FR-GDN-13); a cancelled task just stops, and
-        the session is resumed on the next start-up."""
-        try:
-            record = await self._drive(session_id)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            error = exc  # keep it past the except block for the thread
-            record = await _off_loop(lambda: self._service.fail_safe(session_id, error))
+        the session is resumed on the next start-up.
+
+        A step that lost its pool worker (``BrokenProcessPool``, ADR-0016 point 4) failed
+        through no fault of the session's: the session is re-driven from what it committed.
+        Only a second break with no step completed in between takes the fail-safe: the
+        session's version is no measure of progress, since a re-claim of the passive phase
+        bumps it without getting anywhere. ``recover`` (a resume, a re-drive) first finishes a
+        start that a crash cut off before the prior."""
+        progress = _Progress()
+        broken_after: int | None = None
+        while True:
+            try:
+                record = await self._drive(session_id, recover=recover, progress=progress)
+                break
+            except asyncio.CancelledError:
+                raise
+            except BrokenProcessPool as exc:
+                if progress.steps != broken_after:  # a step completed since the last break
+                    log.warning("guardian.step_redriven", session=str(session_id))
+                    broken_after, recover = progress.steps, True
+                    continue
+                error: Exception = exc
+            except Exception as exc:
+                error = exc
+            record = await asyncio.to_thread(self._service.fail_safe, session_id, error)
+            break
         await self._finished(record)
         return record
 
@@ -197,20 +275,27 @@ class SessionRunner:
         except Exception as exc:  # telling the customer must never change the session
             log.warning("guardian.on_finished_failed", session=str(record.id), exc_info=exc)
 
-    async def _drive(self, session_id: UUID) -> GuardianSessionRecord:
+    async def _drive(
+        self, session_id: UUID, *, recover: bool, progress: _Progress
+    ) -> GuardianSessionRecord:
         while True:
             current = await _off_loop(lambda: self._session(session_id))
             if current.status in DONE:
                 return current
+            if recover and current.status is SessionStatus.CREATED:
+                await self._steps.complete_start(session_id)  # no-op once the prior is built
+                recover = False
+                continue
             if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
-                await self._service.passive(session_id)
+                await self._service.passive(session_id, self._steps)
             elif current.status is SessionStatus.PLANNING:
                 await self._plan_and_ask(session_id)
             else:  # AWAITING_CUSTOMER: an answer, or the deadline
                 await self._await_answer(session_id)
+            progress.steps += 1
 
     async def _plan_and_ask(self, session_id: UUID) -> None:
-        step = await _off_loop(lambda: self._service.plan(session_id))
+        step = await self._steps.plan(session_id)
         if isinstance(step, Decided):
             return
         assert isinstance(step, NextProbe)
@@ -244,6 +329,10 @@ class SessionRunner:
             # answered (or cancelled) just as the deadline passed: nothing to time out
 
     # ------------------------------------------------------------------ reads
+
+    def _session_for(self, payment_id: UUID) -> GuardianSessionRecord | None:
+        with self._sessions() as s:
+            return session_for_payment(s, payment_id)
 
     def _session(self, session_id: UUID) -> GuardianSessionRecord:
         with self._sessions() as s:

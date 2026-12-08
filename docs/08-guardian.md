@@ -75,7 +75,17 @@ waiting run, so the task stops at once. The phone answers and cancels only sessi
 `delphi api` fills it at start-up (`cli.live_guardian_for`, #95): the prior is the sensing
 inference (`SensingInference`, #92), the passive probes use the simulated adapters over the bank
 (§5), with a `statement_timeout` of the KB's `passive_adapter_timeout_ms` plus
-`passive_statement_margin_ms`, and the passive pool has `passive_probe_threads` threads. The
+`passive_statement_margin_ms`, and the passive pool has `passive_probe_threads` threads.
+With `guardian_pool_workers` (`DELPHI_GUARDIAN_POOL_WORKERS`, default 0) above 0, a session's
+start, plan and passive claim and apply run in that many worker processes (ADR-0016, #285),
+each with its own engine and service built from the same settings and the ACTIVE KB; at 0 they
+run on threads of the api process. The passive probes stay in the api, on its event loop and
+passive pool, between the claim and the apply. The other steps stay on the api's threads.
+A pool worker that dies breaks the pool: it is replaced once, and each session whose step
+failed is driven again from what it committed; a second break with no step completed in
+between takes the fail-safe. A start is never failed by a broken pool: after two breaks it runs on a thread of
+the api, and a session a broken start committed without its prior gets it (`complete_start`)
+before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
 shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the

@@ -17,6 +17,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -42,6 +43,7 @@ from delphi.guardian.api import (
     worker_guardian,
 )
 from delphi.guardian.service import GuardianService
+from delphi.guardian.steps import PoolSteps, install_service
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.canonical import content_sha256
 from delphi.kb.issues import KbValidationError
@@ -50,6 +52,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, ensure_kb_v1
 from delphi.learning.dirichlet import LearningParams
+from delphi.learning.drift import DriftConfig
 from delphi.learning.jobs import register_learning_jobs
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
@@ -288,9 +291,30 @@ def live_guardian_for(
     platform: Platform, *, kb_source: Callable[[Platform], KnowledgeBase] = _active_kb
 ) -> tuple[LiveGuardian, Callable[[], None]]:
     """The api's Guardian runner slot (#95, docs/08 §2): an API runner for the mock phone's
-    LIVE sessions. Returns the slot and a function that frees its thread pool."""
-    service, free_pool = _guardian_service(platform, kb_source(platform))
-    return live_guardian(service, platform.sessions, platform.clock), free_pool
+    LIVE sessions. Returns the slot and a function that frees its pools.
+
+    With ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0, start and plan run in that many worker processes
+    (ADR-0016), each with its own service built by ``_init_guardian_step_worker``."""
+    service, free_threads = _guardian_service(platform, kb_source(platform))
+    workers = platform.settings.guardian_pool_workers
+    if workers == 0:
+        return live_guardian(service, platform.sessions, platform.clock), free_threads
+    steps = PoolSteps(workers, partial(_init_guardian_step_worker, platform.settings))
+
+    def free_pools() -> None:
+        steps.shutdown()
+        free_threads()
+
+    return live_guardian(service, platform.sessions, platform.clock, steps), free_pools
+
+
+def _init_guardian_step_worker(settings: Settings) -> None:
+    """A Guardian step worker's composition root (ADR-0016): its own platform (database
+    engine), the ACTIVE KB and the same service the api builds. It reads the ACTIVE KB as the
+    api does at start-up; a KB switch reaches both at the next restart."""
+    platform = build_platform(settings, process="guardian-step")
+    service, _free_threads = _guardian_service(platform, _active_kb(platform))
+    install_service(lambda: service)  # lives as long as the worker process
 
 
 @dataclass
@@ -357,6 +381,7 @@ def worker_registry(
             holdout_share=settings.learning_holdout_share,
         ),
         max_subjects=settings.learning_max_subjects,
+        drift=DriftConfig.of(settings),
     )
     llm = LlmService(
         platform.sessions,
