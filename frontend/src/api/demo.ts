@@ -3,9 +3,9 @@ import { useEffect } from 'react';
 
 import { ADMIN_QUERY_KEY } from './admin';
 import { apiFetch, getJson } from './client';
-import { type PaymentDraft, type Situation, situationOf } from './phone';
+import { type PaymentDraft, type Situation, situationOf, usePersonas } from './phone';
 import type { components } from './schema';
-import type { JobPage, JobView } from './types';
+import type { JobView } from './types';
 
 type Schemas = components['schemas'];
 
@@ -30,6 +30,8 @@ export const CHASE_STORY = {
   name: 'S3',
   title: 'S-3 Ravi',
   note: 'An investment scam: ₹3,00,000 already released, then a 1930 complaint.',
+  /** The persona whose complaint the story files (`sim/config/personas.yaml` S3). */
+  victim: 'RAVI',
 } as const;
 
 export type StoryName = (typeof STORIES)[number]['name'] | typeof CHASE_STORY.name;
@@ -66,12 +68,13 @@ export function useRunStory() {
   });
 }
 
-/** The job lists under the Admin key: a finished job (a story staged, a reset) changes them. */
+/** What a finished job (a story staged, a reset) can change: the job lists and the S-3 state. */
 const JOB_LISTS_KEY = [...ADMIN_QUERY_KEY, 'jobs'] as const;
+const STORY_STATE_KEY = [...ADMIN_QUERY_KEY, 'story-state'] as const;
 
 /**
- * `GET /jobs/{id}`, read again every second until the job finishes; then the job lists are
- * read again, so what they derive (such as the staged S-3 complaint) follows.
+ * `GET /jobs/{id}`, read again every second until the job finishes; then what it may have
+ * changed is read again (the job lists, the staged S-3 complaint).
  */
 export function useJob(id: string | null) {
   const client = useQueryClient();
@@ -86,40 +89,58 @@ export function useJob(id: string | null) {
   });
   const finished = job.data !== undefined && isFinished(job.data);
   useEffect(() => {
-    if (finished) void client.invalidateQueries({ queryKey: JOB_LISTS_KEY });
+    if (!finished) return;
+    void client.invalidateQueries({ queryKey: JOB_LISTS_KEY });
+    void client.invalidateQueries({ queryKey: STORY_STATE_KEY });
   }, [client, finished, id]);
   return job;
 }
 
-/** How many succeeded `DEMO_STORY` jobs are searched for the newest S-3. */
-const STAGED_SEARCH_LIMIT = 50;
+/** `GET /chase/complaints` (docs/16): a complaint, with the chase started from it if any. */
+export type FiledComplaint = Schemas['ComplaintView'];
+
+/** Where S-3 stands, from the bank's complaints (#403), not from the job history. */
+export type ChaseStoryState =
+  | { kind: 'loading' }
+  | { kind: 'error'; error: unknown; retry: () => void }
+  | { kind: 'none' }
+  | { kind: 'staged'; complaint: FiledComplaint }
+  | { kind: 'chased'; complaint: FiledComplaint; operationId: string };
 
 /**
- * The complaint S-3 staged since the last demo reset, read from the server's jobs (#400
- * review), so it survives leaving Admin and is gone once a reset deletes it: the newest
- * succeeded S-3 job, unless a reset succeeded after it. `loading` until both lists are read.
+ * S-3's state (docs/10 §8): the victim's newest complaint. None until the story is staged (and
+ * again after a demo reset deletes it); staged until an investigator starts its chase; then
+ * chased, with that operation.
  */
-export function useStagedComplaint(): { complaintId: string | null; loading: boolean } {
-  const stories = useQuery({
-    queryKey: [...JOB_LISTS_KEY, 'staged', 'DEMO_STORY'],
+export function useChaseStoryState(): ChaseStoryState {
+  const personas = usePersonas();
+  const victim = personas.data?.find((p) => p.persona_key === CHASE_STORY.victim)?.customer_id;
+  const complaints = useQuery({
+    queryKey: [...STORY_STATE_KEY, CHASE_STORY.name, victim],
     queryFn: () =>
-      getJson<JobPage>(
-        `/jobs?type=DEMO_STORY&status=SUCCEEDED&limit=${String(STAGED_SEARCH_LIMIT)}`,
+      getJson<readonly FiledComplaint[]>(
+        `/chase/complaints?victim_customer_id=${encodeURIComponent(victim ?? '')}&limit=1`,
       ),
+    enabled: victim !== undefined,
   });
-  const resets = useQuery({
-    queryKey: [...JOB_LISTS_KEY, 'staged', 'DEMO_RESET'],
-    queryFn: () => getJson<JobPage>('/jobs?type=DEMO_RESET&status=SUCCEEDED&limit=1'),
-  });
-  if (!stories.data || !resets.data) {
-    return { complaintId: null, loading: true };
+  const failed = personas.isError ? personas : complaints.isError ? complaints : null;
+  if (failed) {
+    return {
+      kind: 'error',
+      error: failed.error,
+      retry: () => {
+        void failed.refetch();
+      },
+    };
   }
-  const story = stories.data.items.find((j) => stagedComplaint(j) !== null);
-  const reset = resets.data.items[0];
-  if (!story || (reset && Date.parse(reset.created_at) > Date.parse(story.created_at))) {
-    return { complaintId: null, loading: false };
-  }
-  return { complaintId: stagedComplaint(story), loading: false };
+  if (personas.isPending) return { kind: 'loading' };
+  if (victim === undefined) return { kind: 'none' }; // no personas seeded: nothing to stage yet
+  if (!complaints.data) return { kind: 'loading' };
+  const [complaint] = complaints.data;
+  if (!complaint) return { kind: 'none' };
+  return complaint.operation_id === null
+    ? { kind: 'staged', complaint }
+    : { kind: 'chased', complaint, operationId: complaint.operation_id };
 }
 
 /** An interactive story, staged on the phone: who pays, what, and around them. */
@@ -150,13 +171,6 @@ export function stagedStory(job: JobView | undefined): StagedStory | null {
     telemetry?: Schemas['TelemetryIn'];
   };
   return { story, customerId, payment: draft, situation: situationOf(telemetry) };
-}
-
-/** The complaint a `DEMO_STORY` job for S-3 filed, from its result; `null` until it succeeds. */
-export function stagedComplaint(job: JobView | undefined): string | null {
-  if (job?.status !== 'SUCCEEDED' || !isRecord(job.result)) return null;
-  const { story, complaint_id: complaintId } = job.result;
-  return story === CHASE_STORY.name && typeof complaintId === 'string' ? complaintId : null;
 }
 
 /**

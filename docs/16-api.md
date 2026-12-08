@@ -116,6 +116,7 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 | Method & path | Perm | Notes |
 |---|---|---|
 | GET `/chase/operations` | `view` | list, filters `status` |
+| GET `/chase/complaints` | `view` | `?victim_customer_id=&limit=` (1–200, default 50) → `[{id, victim_customer_id, channel, category, reported_at, payment_ids, operation_id}]`, newest first. `operation_id` is the newest chase started from the complaint, null until one is (doc 10 §8, #403) |
 | POST `/chase/operations` | `chase:write` | `{complaint_id}` or `{payment_ids:[]}` → `ChaseView` |
 | GET `/chase/operations/{id}` | `view` | `ChaseView` `{graph: {nodes, edges}, candidates[], liens[], tickets[], metrics, golden_hour_ends_at, max_liens_per_round}` |
 | POST `/chase/operations/{id}/liens` | `chase:write` | `{candidate_ids: []}` → approve and place/ticket |

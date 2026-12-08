@@ -11,7 +11,13 @@ from uuid import UUID, uuid4, uuid5
 import pytest
 from sqlalchemy import func, select
 
-from delphi.chase.api import chase_operations, placed_lien_totals
+from delphi.chase.api import (
+    TracedOnly,
+    chase_operations,
+    create_operation,
+    list_complaints,
+    placed_lien_totals,
+)
 from delphi.platform.jobs import Job, JobContext, JobRegistry, JobStatus, JobType, enqueue
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
@@ -290,3 +296,29 @@ def test_a_cancelled_payment_to_the_ring_is_no_earlier_run(seeded: Bank) -> None
         cancel_payment(conn, cancelled, seeded.clock.now() - timedelta(minutes=59))
     job = run_s3(seeded)
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_s3s_complaint_is_listed_with_its_chase_once_started(seeded: Bank) -> None:  # noqa: F811
+    """docs/10 §8 (#403): the filed complaint is listed for its victim with no chase, until an
+    investigator starts one; then it is listed with that operation."""
+    job = run_s3(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    complaint = UUID(job["result"]["complaint_id"])
+    ravi = UUID(job["result"]["customer_id"])
+    with seeded.sessions() as s:
+        [filed] = list_complaints(s, victim_customer_id=ravi, limit=5)
+        assert list_complaints(s, victim_customer_id=uuid4(), limit=5) == []
+    assert (filed.id, filed.operation_id) == (complaint, None)
+    assert len(filed.payment_ids) == SPLIT
+    with seeded.sessions.begin() as s:
+        operation = create_operation(
+            s,
+            seeded.clock,
+            complaint_id=complaint,
+            payment_ids=[],
+            created_by=None,
+            source=TracedOnly(),
+        )
+    with seeded.sessions() as s:
+        [chased] = list_complaints(s, victim_customer_id=ravi, limit=5)
+    assert (chased.id, chased.operation_id) == (complaint, operation)
