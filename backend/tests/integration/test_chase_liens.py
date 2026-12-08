@@ -191,7 +191,11 @@ def test_a_reported_payment_is_drawn_once_and_not_as_an_onward_transfer(
     edges = op["graph"]["edges"]
     assert sorted(e["payment_id"] for e in edges) == sorted([str(source), str(onward)])
     assert all(e["reported"] for e in edges)
-    assert {n["account_id"] for n in op["graph"]["nodes"]} >= {str(internal), str(external)}
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert {str(internal), str(external)} <= set(hops)
+    # The mule in the middle is a reported payer too, but not the victim (#378 review).
+    assert hops[str(internal)] == 1
+    assert [h for h in hops.values() if h == 0] == [0]
 
 
 def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(

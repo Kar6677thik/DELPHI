@@ -135,8 +135,12 @@ def operation_graph(
     # chain) is drawn once, as reported, and is not an onward transfer in the feed.
     reported_ids = {r.id for r in reported}
     flows = [r for r in flows if r.payment_id not in reported_ids]
+    # The victim's account is a reported payment's payer that no reported payment paid: in a
+    # chain of reported payments (V→A, A→B), A keeps its traced hop, 1, not the victim's.
+    paid = {r.payee_account_id for r in reported}
     for r in reported:
-        reach(r.payer_account_id, _VICTIM_HOP)
+        if r.payer_account_id not in paid:
+            reach(r.payer_account_id, _VICTIM_HOP)
         reach(payee[r.id], _FIRST_HOP)
     for r in flows:
         reach(r.from_account_id, r.from_hop)
