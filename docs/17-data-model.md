@@ -369,7 +369,10 @@ write an investigator makes once per complaint, not a read.
 >= since AND decided_at < until` matched no index, so each read scanned every session. The
 two probe-run reads scanned every probe run. A monitor filter on a rare value walked
 `started_at` past every other session. Migration 0031 adds four indexes (§3). The test
-`test_hot_query_indexes.py` checks that the code's own SQL still reaches them.
+`test_hot_query_indexes.py` checks that the code's own SQL still reaches them. 0030's partial
+index on `completed_at` also matches the yields read's `status = 'COMPLETED'`, but it doesn't
+bound the window, so through it the read takes every completed run. The window's runs come
+through their sessions and the covering index.
 
 **Not changed, with the reasons:**
 

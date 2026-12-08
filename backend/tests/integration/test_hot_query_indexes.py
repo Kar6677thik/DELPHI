@@ -24,6 +24,7 @@ from delphi.guardian.views import SessionFilter, list_sessions
 UNTIL = datetime(2026, 12, 8, tzinfo=UTC)
 DECIDED_AT = "guardian_sessions_decided_at_idx"
 PROBE_COVER = "probe_runs_session_cover_idx"
+PROBE_COMPLETED = "delphi.probe_runs_completed_idx"  # 0030's, for PROBE_YIELD_DAILY's read
 
 Sent = list[tuple[str, Any]]
 
@@ -55,13 +56,24 @@ def _plans(conn: Connection, sent: Sent, *, table: str, sort: bool = True) -> li
 
 def test_the_overview_kpis_read_the_decided_window_from_indexes(owner_engine: Engine) -> None:
     """All six reads find the window's sessions by `decided_at`; the two probe-run reads then
-    reach the window's runs from the covering index, not by scanning every run."""
-    with owner_engine.connect() as conn, conn.begin():
-        with _recorded(conn) as sent:
-            guardian_kpis(Session(bind=conn), since=UNTIL - timedelta(days=1), until=UNTIL)
-        plans = _plans(conn, sent, table="guardian_sessions") + _plans(
-            conn, sent, table="probe_runs"
-        )
+    reach the window's runs from the covering index, not by scanning every run.
+
+    0030's partial index on ``completed_at`` also matches the yields read's ``status =
+    'COMPLETED'``, but it doesn't bound the window: through it the read takes every completed run.
+    On these empty tables the two cost the same, so the planner's pick is a tie. The test sets
+    0030's index aside in its transaction, which it rolls back, to check the covering index
+    matches."""
+    with owner_engine.connect() as conn:
+        tx = conn.begin()
+        try:
+            conn.execute(text(f"DROP INDEX {PROBE_COMPLETED}"))
+            with _recorded(conn) as sent:
+                guardian_kpis(Session(bind=conn), since=UNTIL - timedelta(days=1), until=UNTIL)
+            plans = _plans(conn, sent, table="guardian_sessions") + _plans(
+                conn, sent, table="probe_runs"
+            )
+        finally:
+            tx.rollback()
     assert len(plans) == 6, plans
     for plan in plans:
         # The held-decisions read may also combine it with the decision index.
