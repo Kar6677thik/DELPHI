@@ -100,7 +100,9 @@ a task when its probe is answered, and the per-session rate limiter.
      again on a thread in the api process before `submit` returns. In general, a step that
      `submit` must finish before the POST returns is tried in the pool, and after a second
      `BrokenProcessPool` it runs on a thread. So a broken pool can slow a start down, but
-     never fail it, and never return a session whose prior is missing.
+     never fail it. The POST returns a session whose prior is built, or one that
+     `complete_start`'s fail-safe has already ended in `HOLD_FOR_REVIEW`, never a CREATED
+     session still waiting for its prior.
    - `resume_all` at start-up still spawns a task for every unfinished session; the task now
      runs `complete_start` first for a CREATED session with no prior.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
