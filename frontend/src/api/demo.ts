@@ -141,7 +141,14 @@ export function useChaseStoryState(): ChaseStoryState {
       ),
     enabled: victim !== undefined,
   });
-  const failed = personas.isError ? personas : complaints.isError ? complaints : null;
+  // An error only when there is nothing to show: a failed background refresh keeps the last
+  // good state, so a mounted "Start chase" keeps its idempotency key (#405 review).
+  const failed =
+    personas.isError && !personas.data
+      ? personas
+      : complaints.isError && !complaints.data
+        ? complaints
+        : null;
   if (failed) {
     return {
       kind: 'error',

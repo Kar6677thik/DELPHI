@@ -2,7 +2,7 @@ import { cleanup, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import type { FiledComplaint } from '../src/api/demo';
+import { type FiledComplaint, STORY_STATE_KEY } from '../src/api/demo';
 import type { Persona } from '../src/api/phone';
 import type { JobView, StatusView, UserView } from '../src/api/types';
 import { invalidateFor } from '../src/lib/liveQueries';
@@ -424,6 +424,37 @@ describe('/admin demo stories', () => {
       `/chase/${OPERATION_ID}`,
     );
     expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+  });
+
+  it('keeps Start chase, and its key, through a failed refresh', async () => {
+    setMockSession('admin');
+    let fail = false;
+    const keys: (string | null)[] = [];
+    server.use(
+      http.get('/api/v1/chase/complaints', ({ request }) =>
+        fail
+          ? problem(500, 'Internal error', 'INTERNAL', 'The database is away.', request.url)
+          : HttpResponse.json([complaint()]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        return problem(503, 'Unavailable', 'UNAVAILABLE', 'Try again.', request.url);
+      }),
+    );
+    const { queryClient, user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    await waitFor(() => {
+      expect(keys).toHaveLength(1);
+    });
+    fail = true;
+    await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
+    expect(within(ravi).queryByText('Could not read whether S-3 is staged')).toBeNull();
+    await user.click(within(ravi).getByRole('button', { name: 'Start chase' }));
+    await waitFor(() => {
+      expect(keys).toHaveLength(2);
+    });
+    expect(keys[1]).toBe(keys[0]);
   });
 
   it('waits for the dataset and the models', async () => {
