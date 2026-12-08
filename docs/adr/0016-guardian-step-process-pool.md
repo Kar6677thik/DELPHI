@@ -61,13 +61,26 @@ a task when its probe is answered, and the per-session rate limiter.
      re-reads its session and continues from its stored state (CREATED or PASSIVE_PROBING:
      the passive phase again; PLANNING: plan, which reuses a PENDING run; AWAITING_CUSTOMER:
      wait). Only a second `BrokenProcessPool` for the same step falls back to `fail_safe`.
+   - **Finish the prior first.** `start` commits the CREATED session before it builds the
+     prior, so a crash between the two leaves a CREATED session with no prior. Passive
+     probing must never start from that: `_belief` would fall back to a uniform belief and
+     skip the sensing prior, the baselines and the fast path. A new pool step,
+     `complete_start(session_id)`, runs the rest of `start` for a CREATED session whose
+     prior is null: it reads the prior inputs and builds the prior, which may take the fast
+     path. If that fails, it calls `_failed`, the same fail-safe `start` uses today. Every
+     re-drive of a CREATED session runs `complete_start` before the passive phase, and so
+     does `resume_all`, which closes the same gap after a restart.
    - **A crash during `start`.** `submit` runs `start` in the pool, and `start` commits the
      CREATED session before it returns, so a crash can leave a committed session with no
      task. On `BrokenProcessPool`, `submit` looks the payment's session up
      (`session_for_payment`; a payment has at most one). If there is one, it spawns that
-     session's task, as `resume_all` would, and returns it. If there is none, the start did
-     not commit: it starts again once, then returns 503.
-   - `resume_all` at start-up is unchanged.
+     session's task, as `resume_all` would, and returns it. The task's first step is
+     `complete_start` when the prior is missing. If there is none, the start did not commit:
+     it starts again once. If the retry breaks too, `submit` looks the session up again and
+     spawns its task if the retry committed one. Only when there is still no session does it
+     return 503.
+   - `resume_all` at start-up still spawns a task for every unfinished session; the task now
+     runs `complete_start` first for a CREATED session with no prior.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
    plus one per pool worker. Memory rises by each worker's footprint, measured in the build
    PR. The api is about 314 MiB resident now; a worker loads the KB and the sensing models
