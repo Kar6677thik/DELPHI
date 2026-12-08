@@ -1,0 +1,92 @@
+# ADR-0016 — Run the Guardian's synchronous steps in a process pool
+
+- **Status:** Proposed
+- **Date:** 2026-12-08
+
+## Context
+
+NFR-02 asks for a Guardian p95 of at most 400 ms from session creation to first response, at
+20 sessions/s. The api is one Python process. Each session runs as one asyncio task (docs/04
+§5.1, `guardian/runner.py`). The service's synchronous steps (start, the passive claim and
+apply, plan, issue, decide) run in threads through `asyncio.to_thread`. Threads keep the event
+loop free while the database answers, but the scoring and planning in those steps is
+CPU-bound Python and numpy. Threads share one GIL, so all the steps together use about one
+core.
+
+The measurements in #285, on `main` with #339 and #340, locally:
+- At 8 sessions/s, p50 is 263 ms and p95 is 1,513 ms, so the process is near saturation.
+- The CPU time is spread thin: sensing `prior_inputs` takes 14.5% of busy samples, the
+  decision's DD-pack check 4.6% and `_load` 7.6%. Each further code fix is worth a few
+  percent.
+- One process tops out at about 8 sessions/s.
+
+On the server, `deploy/k8s/base/api.yaml` limits the api to `cpu: "1"`. So 20/s needs more
+than one core for the Guardian's work, whatever the code does.
+
+The api process also holds state that assumes it is the only one: the phone's SSE fan-out
+(`/phone/stream`), each session's asyncio task (`runner = API`), the `AnswerBoard` that wakes
+a task when its probe is answered, and the per-session rate limiter.
+
+## Decision
+
+1. **Steps go to a pool of worker processes; sessions stay in the api.** The api keeps one
+   process, with its event loop, session tasks, SSE streams, `AnswerBoard` and rate limiter.
+   A `concurrent.futures.ProcessPoolExecutor` runs the CPU-bound synchronous steps: start,
+   the passive claim and apply, plan, and decide. Each step's interface is unchanged: a
+   session id (or probe-run id) goes in, and a record comes out. The pool is called where
+   `asyncio.to_thread` is called today: the runner's `_off_loop`, and the passive phase's
+   claim and apply inside `GuardianService.passive`. The passive probes themselves stay
+   async on the event loop. Steps that only read or write a
+   row (`_session`, `_awaited`, `issue`, `timeout`) stay on threads.
+2. **Each pool worker builds its own service.** At start-up a worker loads its own settings,
+   database engine (its own small pool), ACTIVE KB and sensing models, and builds its own
+   `GuardianService`. Nothing is shared in memory between processes; every step commits, as
+   it does today, so the database stays the hand-off. A KB promotion or a model switch
+   reaches the workers the same way it reaches the api now: by version on the next read.
+3. **Size and switch.** `DELPHI_GUARDIAN_POOL_WORKERS` sets the pool's size. At 0 the steps
+   run on threads exactly as now, which is the default for tests and for the worker
+   process's AUTOPLAY runner. The api's deployment sets it to the number of extra cores it
+   is given.
+4. **A crashed pool worker fails one step, not the api.** If a worker dies, the step raises
+   `BrokenProcessPool`. The session task treats that like any other step error (the
+   fail-safe, `fail_safe`), and the runner rebuilds the pool. `resume_all` at start-up is
+   unchanged.
+5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
+   plus one per pool worker. Memory rises by each worker's footprint, measured in the build
+   PR. The api is about 314 MiB resident now; a worker loads the KB and the sensing models
+   too. NFR-06's namespace budget (4 CPU / 8 GB at steady state) is checked again with the
+   load test. `deploy/` is the owner's: the build PR states the numbers, and the owner
+   changes `api.yaml`.
+6. **Done when** the NFR-02 load test (locust, docs/21) shows p95 ≤ 400 ms at 20 sessions/s
+   on the server's limits, and every existing Guardian test passes with the pool both off
+   and on.
+
+## Alternatives considered
+
+- **Several api replicas or uvicorn workers.** Rejected: each assumes one process. The phone
+  fan-out would need a broker, sessions would need an owner per replica and a hand-off for
+  answers arriving at another replica, and the rate limiter would need shared state. That
+  is far more change and more failure modes than moving pure steps out.
+- **More code optimisation on one core.** Not enough. The profile is flat, and the remaining
+  items (the DD-pack check, duplicate LightGBM calls) are a few percent each, far from the
+  2.5× needed.
+- **Lowering NFR-02 to what one core sustains (about 8/s).** Rejected by the owner
+  (2026-12-08, #285): 20/s stays the target.
+- **Free-threaded Python (no GIL).** Not available for the dependency set yet (numpy,
+  LightGBM, psycopg wheels), and it would make thread safety in the service a new concern.
+
+## Consequences
+
+- **Positive:** throughput scales with cores while sessions, streams and answers keep their
+  single-process design, and each step stays a short committed transaction, so restart and
+  resume are unchanged.
+- **Negative:** more memory, one KB and model set per worker. Steps pay a pickling round trip
+  for their arguments and results. Each worker also holds database connections, so the
+  PostgreSQL connection budget grows with the pool.
+- **Harder:** a step must not depend on in-process state of the api (caches, the
+  `AnswerBoard`); this is true today and becomes a rule. Profiling a step means profiling a
+  pool worker.
+- **Follow-ups:**
+  - the build PR, with the pool, the switch, the crash handling and the load test (#285);
+  - the owner's change to `deploy/k8s/base/api.yaml` and the NFR-06 check;
+  - docs/04 §5.1 updated with the pool when it is built.
