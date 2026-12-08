@@ -6,9 +6,10 @@ from collections import namedtuple
 from datetime import UTC, datetime
 from uuid import UUID
 
+import numpy as np
 import pandas as pd
 
-from delphi.sensing.offline import FRAME_COLUMNS, frames_from_records
+from delphi.sensing.offline import FRAME_COLUMNS, _Grouped, frames_from_records
 
 A, B = UUID(int=1), UUID(int=2)
 AT = datetime(2026, 7, 1, tzinfo=UTC)
@@ -41,3 +42,24 @@ def test_a_table_with_no_rows_keeps_its_columns() -> None:
     payments = frames_from_records({}).payments
     assert payments.empty
     assert tuple(payments.columns) == FRAME_COLUMNS["payments"]
+
+
+def test_grouped_keeps_each_customers_rows_in_frame_order() -> None:
+    """Grouped once into whole columns (#302): each customer's rows in the frame's order, as
+    a per-customer groupby gave them; rows with no customer dropped; a customer with no rows
+    gets empty columns."""
+    frame = pd.DataFrame(
+        {
+            "customer_id": ["c2", "c1", None, "c2", "c1", "c2"],
+            "at_us": [5, 1, 9, 3, 7, 2],
+            "city": ["x", "a", "z", "y", "b", "w"],
+        }
+    )
+    grouped = _Grouped(frame, ("at_us", "city"))
+    for cid, g in frame.groupby("customer_id", sort=False):
+        assert grouped.values(str(cid), "city") == list(g["city"])
+        ints = grouped.ints(str(cid), "at_us")
+        assert ints.dtype == np.int64
+        assert ints.tolist() == list(g["at_us"])
+    assert grouped.values("c3", "city") == []
+    assert grouped.ints("c3", "at_us").tolist() == []
