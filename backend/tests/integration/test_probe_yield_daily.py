@@ -194,6 +194,48 @@ def test_a_failed_index_build_leaves_0030_retryable(create_database: Callable[[]
         engine.dispose()
 
 
+def test_0030_replaces_an_invalid_index_left_by_a_failed_build(
+    create_database: Callable[[], str],
+) -> None:
+    """#388 review: a concurrent build that fails leaves an INVALID index of its name behind.
+    0030's retry drops it and builds the real one."""
+    url = create_database()
+    upgrade(url, "0029")
+    engine = engine_as(url)
+    try:
+        with engine.begin() as conn:  # index names are per schema: any table of delphi will do
+            conn.execute(
+                text("CREATE TABLE delphi.scratch AS SELECT 1 AS x FROM generate_series(1, 2)")
+            )
+        with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as conn:
+            with pytest.raises(DBAPIError, match="could not create unique index"):
+                conn.execute(
+                    text(
+                        "CREATE UNIQUE INDEX CONCURRENTLY probe_runs_completed_idx"
+                        " ON delphi.scratch (x)"
+                    )
+                )
+            invalid = conn.execute(
+                text(
+                    "SELECT NOT indisvalid FROM pg_index"
+                    " WHERE indexrelid = 'delphi.probe_runs_completed_idx'::regclass"
+                )
+            ).scalar_one()
+        assert invalid  # what a failed concurrent build leaves
+        upgrade(url, "0030")
+        with engine.connect() as conn:
+            valid, definition = conn.execute(
+                text(
+                    "SELECT i.indisvalid, pg_get_indexdef(i.indexrelid) FROM pg_index i"
+                    " WHERE i.indexrelid = 'delphi.probe_runs_completed_idx'::regclass"
+                )
+            ).one()
+        assert valid
+        assert definition.startswith("CREATE INDEX probe_runs_completed_idx ON delphi.probe_runs")
+    finally:
+        engine.dispose()
+
+
 def test_completed_runs_give_daily_rows_and_a_rerun_changes_nothing(env: Env) -> None:  # noqa: F811
     d1 = T0.date() + timedelta(days=1)
     d2 = d1 + timedelta(days=1)
@@ -357,6 +399,39 @@ def test_a_refresh_already_running_is_skipped(env: Env) -> None:  # noqa: F811
     assert _rows(env) == []
     _to(env, T0.date() + timedelta(days=2))
     assert _job(env)["rows"] == 1  # the lock is free again
+
+
+def test_the_gauge_is_set_while_the_refresh_holds_its_lock(
+    env: Env,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#388 review: two worker slots can refresh one after the other. The gauge is set before
+    the lock is released, so an earlier refresh can't overwrite a later one's."""
+    held: list[bool] = []
+
+    class Spy:
+        def clear(self) -> None:
+            with env.owner.connect() as conn:
+                held.append(
+                    conn.execute(
+                        text(
+                            "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory'"
+                            " AND granted AND classid = 0 AND objid = :k"
+                        ),
+                        {"k": PROBE_YIELD_LOCK_KEY},
+                    ).scalar_one()
+                )
+
+        def labels(self, **_: str) -> Spy:
+            return self
+
+        def set(self, _: float) -> None:
+            pass
+
+    monkeypatch.setattr("delphi.learning.jobs.PROBE_YIELD_DEGRADED", Spy())
+    _to(env, T0.date() + timedelta(days=1))
+    _job(env)
+    assert held == [True]
 
 
 def test_the_refresh_bounds_its_statements(env: Env) -> None:  # noqa: F811

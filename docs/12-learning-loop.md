@@ -213,8 +213,10 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
   - One refresh runs at a time. It tries `PROBE_YIELD_LOCK_KEY` and, if another refresh holds
     it, returns `{"skipped": ...}` without waiting. After the lock, its statements are bounded by
     `statement_timeout` (30 s) and `work_mem` (16 MB), like the other recurring jobs' (#263).
-  - Then it sets `delphi_probe_yield_degraded{source_key}` (doc 20) to 1 for each source
-    degraded today, and to 0 for the other sources with rows in today's window.
+  - Then, still holding the lock, it sets `delphi_probe_yield_degraded{source_key}` (doc 20) to
+    1 for each source degraded today, and to 0 for the other sources with rows in today's
+    window. So refreshes set the gauge in the order they write, and an earlier one can't
+    overwrite a later one's.
 - **Alerts are not stored.** `drift_alerts` recomputes them from the rows when they are read:
   - the Overview raises `PROBE_YIELD_DEGRADED` for the sources degraded today (doc 20 §4);
   - `GET /learning/probe-yield` (doc 16) returns the window's rows and every alert day in it.

@@ -58,12 +58,14 @@ class ProbeYieldDailyJob:
             rows = refresh(session, today, self.config)
             if rows is None:
                 return {"skipped": "another probe-yield refresh is running"}
-            alerts = degraded(session, today, self.config)
-        down = {a.source_key for a in alerts}
-        first = window_start(today, self.config)
-        PROBE_YIELD_DEGRADED.clear()  # a source with no rows any more has no series
-        for source in sorted({r.source_key for r in rows if r.day >= first}):
-            PROBE_YIELD_DEGRADED.labels(source_key=source).set(1 if source in down else 0)
+            down = {a.source_key for a in degraded(session, today, self.config)}
+            # Set while the refresh still holds its lock (#388 review): refreshes then publish
+            # in the order they write, so an earlier one can't overwrite a later one's gauge. If
+            # the commit fails, the job fails, and its retry sets the gauge again.
+            first = window_start(today, self.config)
+            PROBE_YIELD_DEGRADED.clear()  # a source with no rows any more has no series
+            for source in sorted({r.source_key for r in rows if r.day >= first}):
+                PROBE_YIELD_DEGRADED.labels(source_key=source).set(1 if source in down else 0)
         return {"day": today.isoformat(), "rows": len(rows), "degraded": sorted(down)}
 
 
