@@ -254,6 +254,23 @@ def test_every_reported_payer_is_drawn_after_a_reported_cash_out(
         assert edge["to_account_id"] is None or edge["to_account_id"] in hops
 
 
+def test_a_reported_cycle_keeps_its_victim_at_hop_0(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review: V→A then A→V, both reported. Each is paid by the other, but V paid first, so
+    V is the victim (hop 0) and A, paid before it paid, is hop 1."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 10_000, customer=True)
+    mule = _account(env, "DLPH", 0)
+    out = _pay(env, victim, mule, 2_000, minutes=30)
+    back = _pay(env, mule, victim, 1_000, minutes=20)
+    op = _post(client, "/chase/operations", {"payment_ids": [str(out), str(back)]}).json()
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert hops[str(victim)] == 0
+    assert hops[str(mule)] == 1
+
+
 def test_the_amount_is_recomputed_at_approval(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811
