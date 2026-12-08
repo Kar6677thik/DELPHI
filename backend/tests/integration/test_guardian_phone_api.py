@@ -357,7 +357,7 @@ def test_the_personas_carry_their_accounts_payees_and_devices(env: Env) -> None:
 @pytest.mark.parametrize(
     ("changes", "why"),
     [
-        ({"amount_paise": 10_000_000 * 100 + 1}, "over ₹10 crore (docs/19 §4)"),
+        ({"amount_paise": 100_000_000 * 100 + 1}, "over ₹10 crore (docs/19 §4)"),
         ({"amount_paise": 0}, "nothing to pay"),
         ({"amount_paise": 1500.5}, "paise are integers"),
         ({"channel": "CASH_OUT"}, "not a channel the app pays on"),
