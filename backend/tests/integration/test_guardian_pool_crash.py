@@ -17,7 +17,7 @@ from sqlalchemy import select, update
 
 from delphi.guardian.runner import AnswerBoard, SessionRunner
 from delphi.guardian.service import GuardianService, PlanOutcome
-from delphi.guardian.steps import PoolSteps, ThreadSteps, install_service
+from delphi.guardian.steps import PoolSteps, ThreadSteps
 from delphi.guardian.store import (
     GuardianSessionRecord,
     Runner,
@@ -26,14 +26,10 @@ from delphi.guardian.store import (
     TerminalReason,
 )
 from delphi.guardian.tables import guardian_sessions
-from delphi.platform.clock import FixedClock
-from delphi.platform.db import make_session_factory
-from delphi.probes.api import passive_executor
 
-from ._db import engine_as
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
-from .test_guardian_runner import ScriptedCustomer
-from .test_guardian_service import OTP_KEY, T0, Env, fetchers, make_env
+from .test_guardian_runner import ScriptedCustomer, install_kamala
+from .test_guardian_service import Env, make_env
 
 
 @pytest.fixture
@@ -54,29 +50,13 @@ def pooled(create_database: Callable[[], str]) -> Iterator[tuple[Env, str]]:
         yield env, urls[0]
 
 
-def _install_kamala(url: str) -> None:
-    """A pool worker's service, built as ``Env.service`` builds the api's: the same database
-    (as the api's role), the story prior, the scripted passive adapters."""
-    app = engine_as(url, "delphi_app")
-    service = GuardianService(
-        make_session_factory(app),
-        FixedClock(T0),
-        story_prior(KAMALA_PRIOR),
-        {k: v for k, v in fetchers(KAMALA_PASSIVE).items() if k != "_release"},
-        passive_executor(threads=2),
-        otp_key=OTP_KEY,
-        explore=False,
-    )
-    install_service(lambda: service)
-
-
 def test_a_session_runs_to_the_same_decision_with_its_steps_in_a_pool(
     pooled: tuple[Env, str],
 ) -> None:
     """ADR-0016 point 6: start, the passive claim and apply, and plan run in worker processes
     that each built their own service; the api keeps the task, the probes and the answers."""
     env, url = pooled
-    steps = PoolSteps(2, partial(_install_kamala, url))
+    steps = PoolSteps(2, partial(install_kamala, url))
 
     async def scenario() -> tuple[list[str], Any]:
         service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
