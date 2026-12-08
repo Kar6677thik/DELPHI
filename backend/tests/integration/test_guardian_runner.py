@@ -1,11 +1,13 @@
 """Running Guardian sessions as asyncio tasks, and resuming them after a crash (docs/04 §5.1,
-docs/08 §2, FR-GDN-14, #95), on a real database."""
+docs/08 §2, FR-GDN-14, #95), on a real database: with the steps on threads, and in a pool of
+worker processes (ADR-0016, #285)."""
 
 from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable, Iterator, Mapping
 from datetime import timedelta
+from functools import partial
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,14 +16,19 @@ from sqlalchemy import select, text
 
 from delphi.guardian.channels import SimCustomerChannel
 from delphi.guardian.runner import AnswerBoard, SessionRunner
-from delphi.guardian.service import GuardianService, IssuedProbe
+from delphi.guardian.service import GuardianService, IssuedProbe, PriorPort
+from delphi.guardian.steps import PoolSteps, install_service
 from delphi.guardian.store import Runner, SessionMode, SessionStatus, TerminalReason
 from delphi.guardian.tables import probe_runs
 from delphi.kb.loader import load_and_validate
+from delphi.platform.clock import FixedClock
+from delphi.platform.db import make_session_factory
+from delphi.probes.api import passive_executor
 from delphi.probes.registry import CLASSIFIER_NAMES
 from delphi.sim.customer import AnswerStep, SimulatedCustomer
 from delphi.sim.response_models import load_response_models
 
+from ._db import engine_as
 from .test_guardian_active import (
     KAMALA_ANSWERS,
     KAMALA_PASSIVE,
@@ -29,14 +36,55 @@ from .test_guardian_active import (
     signals,
     story_prior,
 )
-from .test_guardian_service import KB_DIR, Env, make_env
+from .test_guardian_service import KB_DIR, OTP_KEY, T0, Env, fetchers, make_env
 
 Script = Mapping[str, tuple[dict[str, Any], float, int]]
 
 
-@pytest.fixture
-def env(create_database: Callable[[], str]) -> Iterator[Env]:
-    yield from make_env(create_database)
+# The steps each env's API runners use: threads, or a real pool (ADR-0016 point 6, #285).
+_STEPS: dict[int, PoolSteps] = {}
+
+
+@pytest.fixture(params=["threads", "pool"])
+def env(request: pytest.FixtureRequest, create_database: Callable[[], str]) -> Iterator[Env]:
+    """Every test here runs twice: with the Guardian's steps on threads (pool size 0) and in a
+    pool of two worker processes, each with its own service on the same database."""
+    urls: list[str] = []
+
+    def remembered() -> str:
+        urls.append(create_database())
+        return urls[0]
+
+    for built in make_env(remembered):
+        if request.param == "pool":
+            _STEPS[id(built)] = PoolSteps(2, partial(install_kamala, urls[0]))
+        try:
+            yield built
+        finally:
+            steps = _STEPS.pop(id(built), None)
+            if steps is not None:
+                steps.shutdown()
+
+
+def install_story(url: str, prior: PriorPort, outcomes: Mapping[str, str]) -> None:
+    """A pool worker's service, built as ``Env.service`` builds the api's: the same database
+    (as the api's role), the test's prior and passive outcomes, no exploration. Its clock stays
+    at T0: the api's clock, which the tests move, times answers and deadlines."""
+    app = engine_as(url, "delphi_app")
+    service = GuardianService(
+        make_session_factory(app),
+        FixedClock(T0),
+        prior,
+        {k: v for k, v in fetchers(outcomes).items() if k != "_release"},
+        passive_executor(threads=2),
+        otp_key=OTP_KEY,
+        explore=False,
+    )
+    install_service(lambda: service)
+
+
+def install_kamala(url: str) -> None:
+    install_story(url, story_prior(KAMALA_PRIOR), KAMALA_PASSIVE)
 
 
 class ScriptedCustomer:
@@ -66,7 +114,15 @@ class SilentCustomer:
 
 
 def _runner(env: Env, service: GuardianService, channel: Any, board: AnswerBoard) -> SessionRunner:
-    return SessionRunner(service, channel, board, env.sessions, env.clock, runner=Runner.API)
+    return SessionRunner(
+        service,
+        channel,
+        board,
+        env.sessions,
+        env.clock,
+        runner=Runner.API,
+        steps=_STEPS.get(id(env)),
+    )
 
 
 def test_a_session_runs_to_its_decision_in_its_own_task(env: Env) -> None:

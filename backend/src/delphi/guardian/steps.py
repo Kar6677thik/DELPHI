@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import threading
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -156,7 +157,9 @@ class PoolSteps:
         self._workers = workers
         self._initializer = initializer
         self._pool = self._new_pool()
-        self._replacing = asyncio.Lock()
+        # A thread lock, not an asyncio one: nothing awaits while holding it, and the steps
+        # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
+        self._replacing = threading.Lock()
         self.rebuilds = 0
 
     def _new_pool(self) -> ProcessPoolExecutor:
@@ -167,12 +170,12 @@ class PoolSteps:
         )
 
     async def _call[T](self, step: Callable[..., T], *args: Any) -> T:
-        async with self._replacing:  # a step never goes to a pool being replaced
+        with self._replacing:  # a step never goes to a pool being replaced
             pool = self._pool
         try:
             return await asyncio.get_running_loop().run_in_executor(pool, step, *args)
         except BrokenProcessPool:
-            async with self._replacing:
+            with self._replacing:
                 if self._pool is pool:  # the first to see this pool broken replaces it
                     log.warning("guardian.step_pool_broken", workers=self._workers)
                     pool.shutdown(wait=False, cancel_futures=True)
