@@ -266,11 +266,13 @@ export interface paths {
         put?: never;
         /**
          * Run Story
-         * @description Queue a `DEMO_STORY` job for S1 or S2 (202 with the job). Its result names the story's
-         *     customer and, in `autoplay`, the payment and its WORKER session; in `interactive`, the
-         *     `payment` to pay from the mock phone. 422 for S3 and S4 (a later release) or an unknown
-         *     mode; 503 NOT_INITIALISED until the dataset and models are ready, while the simulation is
-         *     off, or (interactive) while this process has no Guardian runner.
+         * @description Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the
+         *     story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
+         *     `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
+         *     payments released 10 minutes earlier and the complaint filed now; no chase starts until an
+         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 503
+         *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
+         *     and S2 interactive) while this process has no Guardian runner.
          */
         post: operations["run_story_api_v1_admin_demo_scenarios__story__run_post"];
         delete?: never;

@@ -83,6 +83,7 @@ __all__ = [
     "DATASET_REQUEST_LOCK_KEY",
     "HOME_BANK",
     "PHONE_CHANNELS",
+    "PHONE_STORIES",
     "PROFILES",
     "RUNNABLE_STORIES",
     "STATUS_FOR_DECISION",
@@ -141,10 +142,12 @@ DatasetProfile = Literal["test", "demo", "eval"]
 PROFILES: tuple[str, ...] = get_args(DatasetProfile)
 _ACTIVE = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 
-# The demo stories (docs/14 §6, §10) and how each is played; S-3 and S-4 run in a later release.
+# The demo stories (docs/14 §6, §10) and how each is played; S-4 runs in a later release.
 StoryName = Literal["S1", "S2", "S3", "S4"]
 STORIES: tuple[str, ...] = get_args(StoryName)
-RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2")
+RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2", "S3")
+# The stories the presenter's phone pays in `interactive` mode (S-3's payment was made earlier).
+PHONE_STORIES: tuple[str, ...] = ("S1", "S2")
 StoryMode = Literal["interactive", "autoplay"]
 
 
@@ -175,7 +178,7 @@ def story_of_job(session: Session, job_id: UUID, request: PaymentRequest) -> str
         or result.get("mode") != "interactive"
         or not isinstance(staged, Mapping)
         or any(staged.get(f) != sent[f] for f in _STAGED_FIELDS)
-        or result.get("story") not in RUNNABLE_STORIES
+        or result.get("story") not in PHONE_STORIES
     ):
         raise DelphiError(
             "story_job_id does not name the interactive demo story that staged this payment.",

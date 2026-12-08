@@ -5,7 +5,7 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
 ## 1. Triggers
 
 - **Complaint**: a `complaints` row naming one or more *executed* payments (the demo story S-3
-  inserts it via the scenario runner; in simulation, label arrival creates it).
+  inserts it via the scenario runner, doc 14 §10; in simulation, label arrival creates it).
 - **Manual**: an INVESTIGATOR starts a chase from a disposed `CONFIRM_FRAUD` case whose payment
   had already been executed (e.g. a released payment that later turned out to be fraud).
 
@@ -148,8 +148,9 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
 7. Auto-close: the operation becomes `CLOSED` when the golden hour has elapsed and no ticket
    is still `SENT_SIMULATED`. Manual close is allowed at any time.
 8. A complaint never starts a chase automatically in the live app (an investigator decides).
-   The evaluation harness starts one for every executed fraud with a complaint (doc 22 §4), and
-   story S-3's runner starts its chase explicitly.
+   The evaluation harness starts one for every executed fraud with a complaint (doc 22 §4).
+   Story S-3's runner files the complaint and starts no chase: the investigator starts it from
+   the complaint (owner decision 2026-12-08, #116).
 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores
