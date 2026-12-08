@@ -220,6 +220,131 @@ describe('/admin demo stories', () => {
     );
   });
 
+  it('stages S-3, then starts the chase from its complaint and opens it', async () => {
+    setMockSession('admin');
+    const STORY_JOB = '01930000-0000-7000-8000-000000000053';
+    const COMPLAINT = '01930000-0000-7000-8000-00000000cc01';
+    const OP = '01930000-0000-7000-8000-00000000c001';
+    const sent: { story?: unknown; chase?: unknown; keys: (string | null)[] } = { keys: [] };
+    let polls = 0;
+    const staged = job({
+      id: STORY_JOB,
+      type: 'DEMO_STORY',
+      result: { story: 'S3', mode: 'autoplay', complaint_id: COMPLAINT },
+    });
+    server.use(
+      // The succeeded stories list S-3 once its job has finished.
+      http.get('/api/v1/jobs', ({ request }) => {
+        const type = new URL(request.url).searchParams.get('type');
+        const items = type === 'DEMO_STORY' && polls >= 2 ? [staged] : [];
+        return HttpResponse.json({ items, next_cursor: null });
+      }),
+      http.post('/api/v1/admin/demo/scenarios/S3/run', async ({ request }) => {
+        sent.story = await request.json();
+        return HttpResponse.json(job({ id: STORY_JOB, type: 'DEMO_STORY', status: 'QUEUED' }), {
+          status: 202,
+        });
+      }),
+      http.get(`/api/v1/jobs/${STORY_JOB}`, () => {
+        polls += 1;
+        return HttpResponse.json(
+          polls < 2 ? job({ id: STORY_JOB, type: 'DEMO_STORY', status: 'RUNNING' }) : staged,
+        );
+      }),
+      http.post('/api/v1/chase/operations', async ({ request }) => {
+        sent.chase = await request.json();
+        sent.keys.push(request.headers.get('Idempotency-Key'));
+        return HttpResponse.json({ id: OP }, { status: 201 });
+      }),
+      http.get(`/api/v1/chase/operations/${OP}`, ({ request }) =>
+        problem(404, 'Not found', 'NOT_FOUND', 'Not in this test.', request.url),
+      ),
+    );
+    const { user } = renderApp('/admin');
+    const card = await screen.findByRole('region', { name: 'Demo stories' });
+    const ravi = within(card).getByText('S-3 Ravi').closest('li');
+    if (!ravi) throw new Error('no S-3 row');
+    // Nothing chases on its own (docs/10 §8): no "Start chase" before the story is staged.
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+    expect(within(ravi).queryByRole('link', { name: 'Play on the phone' })).toBeNull();
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeEnabled();
+    });
+    await user.click(within(ravi).getByRole('button', { name: 'Stage the story' }));
+    expect(sent.story).toEqual({ mode: 'autoplay' });
+    const start = await within(ravi).findByRole(
+      'button',
+      { name: 'Start chase' },
+      { timeout: 5_000 },
+    );
+    expect(within(ravi).getByText(/Ravi’s complaint is filed/)).toBeVisible();
+    // Once per seed: staged, it waits for a reset.
+    expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+    await user.click(start);
+    expect(await screen.findByRole('heading', { name: 'Chase', level: 1 })).toBeVisible();
+    expect(sent.chase).toEqual({ complaint_id: COMPLAINT });
+    expect(sent.keys).toHaveLength(1);
+    expect(sent.keys[0]).toMatch(/^[0-9a-f-]{36}$/);
+  });
+
+  it('finds the staged S-3 complaint again after leaving Admin', async () => {
+    setMockSession('admin');
+    const story = job({
+      id: '01930000-0000-7000-8000-000000000054',
+      type: 'DEMO_STORY',
+      created_at: '2026-11-22T10:05:00Z',
+      result: {
+        story: 'S3',
+        mode: 'autoplay',
+        complaint_id: '01930000-0000-7000-8000-00000000cc02',
+      },
+    });
+    const reset = job({ type: 'DEMO_RESET', created_at: '2026-11-22T10:00:00Z' });
+    server.use(
+      http.get('/api/v1/jobs', ({ request }) => {
+        const type = new URL(request.url).searchParams.get('type');
+        const items = type === 'DEMO_STORY' ? [story] : type === 'DEMO_RESET' ? [reset] : [];
+        return HttpResponse.json({ items, next_cursor: null });
+      }),
+    );
+    renderApp('/admin');
+    const card = await screen.findByRole('region', { name: 'Demo stories' });
+    const ravi = within(card).getByText('S-3 Ravi').closest('li');
+    if (!ravi) throw new Error('no S-3 row');
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+    expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+  });
+
+  it('offers S-3 again once a demo reset has deleted its complaint', async () => {
+    setMockSession('admin');
+    const story = job({
+      id: '01930000-0000-7000-8000-000000000055',
+      type: 'DEMO_STORY',
+      created_at: '2026-11-22T10:00:00Z',
+      result: {
+        story: 'S3',
+        mode: 'autoplay',
+        complaint_id: '01930000-0000-7000-8000-00000000cc03',
+      },
+    });
+    const reset = job({ type: 'DEMO_RESET', created_at: '2026-11-22T10:05:00Z' });
+    server.use(
+      http.get('/api/v1/jobs', ({ request }) => {
+        const type = new URL(request.url).searchParams.get('type');
+        const items = type === 'DEMO_STORY' ? [story] : type === 'DEMO_RESET' ? [reset] : [];
+        return HttpResponse.json({ items, next_cursor: null });
+      }),
+    );
+    renderApp('/admin');
+    const card = await screen.findByRole('region', { name: 'Demo stories' });
+    const ravi = within(card).getByText('S-3 Ravi').closest('li');
+    if (!ravi) throw new Error('no S-3 row');
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeEnabled();
+    });
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+  });
+
   it('waits for the dataset and the models', async () => {
     setMockSession('admin');
     server.use(
@@ -234,6 +359,7 @@ describe('/admin demo stories', () => {
     for (const button of within(card).getAllByRole('button', { name: 'Autoplay' })) {
       expect(button).toBeDisabled();
     }
+    expect(within(card).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
   });
 });
 
