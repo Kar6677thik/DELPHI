@@ -932,7 +932,7 @@ def generate_history(
         instances,
         plan,
         label_config,
-        Forwarder(config, network, seed=planner.seed, start=population.history_start),
+        Forwarder.of_network(config, network, seed=planner.seed, start=population.history_start),
         rings,
     )
     # The pass consumes the intents, so each is freed once processed (#58).
@@ -1323,7 +1323,7 @@ def _run(planner: _Planner, intents: list[_Intent], *, context: _RunContext) -> 
     cash_accounts = tuple(forwarder.cash_accounts.values())
     bank = _Bank(planner, context.network, cash_accounts)
     registry = _Registry(planner, context, bank)
-    ring_of = {a: ring.id for a, (ring, _) in forwarder.layer_of.items()}
+    ring_of = {a: ring.id for ring in context.network.rings for layer in ring.layers for a in layer}
     complaint_ids = IdStream(planner.seed, "complaint")
     victim_of = {
         a.id: a.customer_id

@@ -558,8 +558,16 @@ simulator is enabled.
 
 **Implementation of step 2 (#101).** `delphi.sim.background.make_background_payment`, as
 `delphi_sim`, makes one background session: one payment, not a whole scenario instance, so the
-monitor shows a steady stream of sessions. `SIM_TICK` does not call it yet; the tick's step 2
-comes next.
+monitor shows a steady stream of sessions.
+
+Each `SIM_TICK` runs step 2 after step 1, in its own transaction. It makes
+Poisson(tick / `demo_background.mean_interval_s`) such payments: a 10 s tick and 20 s give 0.5 a
+tick. The draws come from `keyed_rng(dataset seed, "background", tick job id)`, and the payment
+ids are keyed by the tick's job id. Once the transaction commits, the tick submits each payment
+to the worker's Guardian runner (runner `WORKER`, mode `AUTOPLAY`, doc 08 §2), and the simulated
+customer answers from the payment's ground truth. A tick redone after it committed finds its
+payments and submits them again; the runner keeps one session per payment. The worker wires
+step 2 only when the simulator is enabled. Before a dataset is seeded, a tick makes none.
 - **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
   `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
   `rate_per_10k` (§4).
@@ -577,8 +585,10 @@ comes next.
 - **Login.** Every session starts with a login `login_lead_s` before (§4), from the session's
   device: from home, except an ATO's (above). It is never before the device was first seen,
   nor at or before the seed's marker, since the demo reset deletes `login_events` by `at` (§10).
-- **Nothing for a skipped draw.** A draw with no payer, payee, device or balance makes no
-  payment, and every check runs before the first write, so it writes nothing.
+- **Nothing for a skipped draw.** A draw with no payer, payee or device, with an amount the
+  payer cannot fund (as in the history, #55), or whose login cannot both follow the seed's
+  marker and lead what it leads (an ATO in the minutes after the seed) makes no payment. Every
+  check runs before the first write, so it writes nothing.
 - **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
   telemetry comes from the scenario's targets (§5.1), and its scenario instance and
   `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
