@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -42,6 +43,15 @@ class _Service:
 
 def _install_fake() -> None:
     install_service(_Service)
+
+
+class _DyingService(_Service):
+    def plan(self, session_id: UUID) -> Any:
+        os._exit(1)  # the worker process dies mid-step
+
+
+def _install_dying() -> None:
+    install_service(_DyingService)
 
 
 def test_thread_steps_run_the_service_in_this_process() -> None:
@@ -159,6 +169,25 @@ def test_the_passive_phase_claims_and_applies_through_the_given_steps() -> None:
         executor.shutdown()
     assert after is probing
     assert steps.applied == [(probing.id, 7, ())]
+
+
+def test_a_dead_worker_breaks_the_step_and_the_pool_is_replaced_once() -> None:
+    """ADR-0016 point 4: the step raises ``BrokenProcessPool`` for its caller to re-drive, and
+    the next step runs on a new pool."""
+    steps = PoolSteps(1, _install_dying)
+    payment = uuid4()
+
+    async def scenario() -> Any:
+        with pytest.raises(BrokenProcessPool):
+            await steps.plan(uuid4())
+        return await steps.start(payment, mode=SessionMode.LIVE, runner=Runner.API)
+
+    try:
+        started = asyncio.run(scenario())
+    finally:
+        steps.shutdown()
+    assert steps.rebuilds == 1
+    assert started[1] == payment
 
 
 def test_a_pool_worker_without_a_service_says_so() -> None:

@@ -1,0 +1,195 @@
+"""A crashed Guardian step worker costs a retry, not the sessions (ADR-0016 point 4, #285), on
+a real database. ``BreakingSteps`` makes a chosen step raise ``BrokenProcessPool`` the way a
+dead pool worker does, before or after the step committed."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import Callable, Iterator
+from concurrent.futures.process import BrokenProcessPool
+from typing import Any
+from uuid import UUID
+
+import pytest
+from sqlalchemy import select, update
+
+from delphi.guardian.runner import AnswerBoard, SessionRunner
+from delphi.guardian.service import GuardianService, PlanOutcome
+from delphi.guardian.steps import ThreadSteps
+from delphi.guardian.store import (
+    GuardianSessionRecord,
+    Runner,
+    SessionMode,
+    SessionStatus,
+    TerminalReason,
+)
+from delphi.guardian.tables import guardian_sessions
+
+from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
+from .test_guardian_runner import ScriptedCustomer
+from .test_guardian_service import Env, make_env
+
+
+@pytest.fixture
+def env(create_database: Callable[[], str]) -> Iterator[Env]:
+    yield from make_env(create_database)
+
+
+class BreakingSteps(ThreadSteps):
+    """Thread steps whose next ``breaks[step]`` calls of ``step`` lose their worker. With
+    ``after``, the step runs (and commits) first, as when a worker dies on its way back."""
+
+    def __init__(self, service: GuardianService, env: Env, **breaks: int) -> None:
+        super().__init__(service)
+        self.env = env
+        self.breaks = dict(breaks)
+        self.after: set[str] = set()
+        self.calls: dict[str, int] = {}
+
+    def _breaks(self, step: str) -> bool:
+        self.calls[step] = self.calls.get(step, 0) + 1
+        if self.breaks.get(step, 0) > 0:
+            self.breaks[step] -= 1
+            return True
+        return False
+
+    async def start(
+        self, payment_id: UUID, *, mode: SessionMode, runner: Runner
+    ) -> GuardianSessionRecord:
+        if not self._breaks("start"):
+            return await super().start(payment_id, mode=mode, runner=runner)
+        if "start" in self.after:  # the CREATED session committed; the prior never did
+            created = await super().start(payment_id, mode=mode, runner=runner)
+            _drop_prior(self.env, created.id)
+        raise BrokenProcessPool("a step worker died")
+
+    async def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        if self._breaks("complete_start"):
+            raise BrokenProcessPool("a step worker died")
+        return await super().complete_start(session_id)
+
+    async def plan(self, session_id: UUID) -> PlanOutcome:
+        if self._breaks("plan"):
+            raise BrokenProcessPool("a step worker died")
+        return await super().plan(session_id)
+
+
+def _drop_prior(env: Env, session_id: UUID) -> None:
+    """Leave the session as a crash between ``start``'s two transactions does."""
+    with env.sessions.begin() as s:
+        s.execute(
+            update(guardian_sessions)
+            .where(guardian_sessions.c.id == session_id)
+            .values(prior=None, posterior=None)
+        )
+
+
+def _prior(env: Env, session_id: UUID) -> Any:
+    with env.sessions() as s:
+        return s.execute(
+            select(guardian_sessions.c.prior).where(guardian_sessions.c.id == session_id)
+        ).scalar_one()
+
+
+def _run(env: Env, steps_for: Callable[[GuardianService], BreakingSteps]) -> tuple[Any, Any]:
+    """Submit a payment through a runner with these steps; return the POST's record and the
+    session's end."""
+
+    async def scenario() -> tuple[Any, Any]:
+        service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+        board = AnswerBoard()
+        customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+        runner = SessionRunner(
+            service,
+            customer,
+            board,
+            env.sessions,
+            env.clock,
+            runner=Runner.API,
+            steps=steps_for(service),
+        )
+        created = await runner.submit(env.payment(480_000), mode=SessionMode.LIVE)
+        task = runner.task(created.id)
+        assert task is not None
+        return created, await asyncio.wait_for(task, 60)
+
+    return asyncio.run(scenario())
+
+
+def test_a_start_whose_worker_died_after_committing_finishes_its_prior(env: Env) -> None:
+    """The POST still returns the session with its prior built, and the session runs on."""
+    steps: list[BreakingSteps] = []
+
+    def make(service: GuardianService) -> BreakingSteps:
+        broken = BreakingSteps(service, env, start=1)
+        broken.after.add("start")
+        steps.append(broken)
+        return broken
+
+    created, decided = _run(env, make)
+    assert _prior(env, created.id) is not None
+    assert (steps[0].calls["start"], steps[0].calls["complete_start"]) == (1, 1)
+    assert decided.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_start_that_breaks_twice_runs_on_a_thread(env: Env) -> None:
+    """Never a 503: the payment is committed, so its session must be too."""
+    steps: list[BreakingSteps] = []
+
+    def make(service: GuardianService) -> BreakingSteps:
+        steps.append(BreakingSteps(service, env, start=2))
+        return steps[0]
+
+    created, decided = _run(env, make)
+    assert steps[0].calls["start"] == 2  # both in the pool; the third went to a thread
+    assert _prior(env, created.id) is not None
+    assert decided.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_complete_start_that_breaks_twice_runs_on_a_thread(env: Env) -> None:
+    def make(service: GuardianService) -> BreakingSteps:
+        broken = BreakingSteps(service, env, start=1, complete_start=2)
+        broken.after.add("start")
+        return broken
+
+    created, decided = _run(env, make)
+    assert _prior(env, created.id) is not None
+    assert decided.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_plan_that_lost_its_worker_is_driven_again(env: Env) -> None:
+    _, decided = _run(env, lambda service: BreakingSteps(service, env, plan=1))
+    assert decided.status is SessionStatus.DECIDED
+    assert decided.decision == "PROTECTIVE_HOLD"  # the same end as without the crash
+
+
+def test_a_second_break_at_the_same_point_takes_the_fail_safe(env: Env) -> None:
+    _, decided = _run(env, lambda service: BreakingSteps(service, env, plan=2))
+    assert decided.terminal_reason is TerminalReason.ENGINE_ERROR
+    assert decided.decision == "HOLD_FOR_REVIEW"
+
+
+def test_resume_finishes_a_start_cut_off_before_its_prior(env: Env) -> None:
+    """``resume_all`` after a restart: the CREATED session gets its prior before probing."""
+    service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+    started = service.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    _drop_prior(env, started.id)
+    with env.sessions.begin() as s:  # as committed by start's first transaction
+        s.execute(
+            update(guardian_sessions)
+            .where(guardian_sessions.c.id == started.id)
+            .values(status=SessionStatus.CREATED.value)
+        )
+
+    async def resume() -> Any:
+        board = AnswerBoard()
+        customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+        runner = SessionRunner(service, customer, board, env.sessions, env.clock, runner=Runner.API)
+        await runner.resume_all()
+        task = runner.task(started.id)
+        assert task is not None
+        return await asyncio.wait_for(task, 60)
+
+    decided = asyncio.run(resume())
+    assert _prior(env, started.id) is not None
+    assert decided.decision == "PROTECTIVE_HOLD"
