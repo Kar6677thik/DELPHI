@@ -40,6 +40,18 @@ def _forwarder(config: GeneratorConfig, network: MuleNetwork) -> Forwarder:
     )
 
 
+def test_a_rings_accounts_share_one_layers_tuple(
+    config: GeneratorConfig, network: MuleNetwork
+) -> None:
+    """#394 review: memory grows with the accounts, not their square. Each account points at
+    its ring's one tuple of layers."""
+    forwarder = _forwarder(config, network)
+    rings: dict[int, object] = {}
+    for layers, _ in forwarder.layer_of.values():
+        first = layers[0][0]
+        assert rings.setdefault(id(forwarder.layer_of[first][0]), layers) is layers
+
+
 def test_dwell_splits_and_targets(config: GeneratorConfig, network: MuleNetwork) -> None:
     forwarder = _forwarder(config, network)
     at = config.fixed_history_end.astimezone(UTC)

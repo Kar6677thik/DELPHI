@@ -83,10 +83,12 @@ class Forwarder:
         self.cfg = config.forwarding
         self.seed = seed
         self.stream = stream
+        # One shared tuple of layers per ring, not one per account (#394 review).
+        frozen = [tuple(map(tuple, layers)) for layers in rings]
         self.layer_of = {
-            account: (tuple(map(tuple, layers)), layer)
-            for layers in rings
-            for layer, accounts in enumerate(layers)
+            account: (ring, layer)
+            for ring in frozen
+            for layer, accounts in enumerate(ring)
             for account in accounts
         }
         self.bank_of = dict(bank_of)
