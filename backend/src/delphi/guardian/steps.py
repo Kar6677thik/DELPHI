@@ -14,7 +14,8 @@ Two implementations of ``GuardianSteps``:
   models. Nothing is shared in memory.
 
 Only plain, picklable data crosses the process boundary. ``start`` takes the payment id, the
-mode and the runner, and returns the ``GuardianSessionRecord``. ``plan`` takes the session id
+mode and the runner, and returns the ``GuardianSessionRecord``; so does ``complete_start``,
+from the session id. ``plan`` takes the session id
 and returns ``Decided`` or ``NextProbe``. The passive claim takes the session id and returns
 the record or a ``PassiveClaim`` (the KB crosses by version id); the passive apply takes the
 session id, the claim's version and the probe results, and returns the record. The passive
@@ -23,9 +24,8 @@ probes themselves run in the api, on its event loop and passive pool.
 The pool starts its workers with ``spawn``: the api process runs threads (the event loop's
 executor, the passive probes' pool), and ``fork`` could copy a lock one of them holds.
 
-This module covers start, plan and the passive claim and apply. The crash rules of ADR-0016
-point 4 follow in a later PR (#285). Until then a broken pool fails the step like any
-other error: the session task falls back to ``fail_safe``.
+A broken pool is replaced once and the failed steps raise ``BrokenProcessPool``; the
+``SessionRunner`` re-drives their sessions from the database (ADR-0016 point 4).
 """
 
 from __future__ import annotations
@@ -34,13 +34,17 @@ import asyncio
 import multiprocessing
 from collections.abc import Callable
 from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures.process import BrokenProcessPool
 from functools import partial
-from typing import Protocol
+from typing import Any, Protocol
 from uuid import UUID
 
 from delphi.guardian.service import GuardianService, PassiveClaim, PlanOutcome
 from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode
+from delphi.platform.logging import get_logger
 from delphi.probes.api import PassiveResult
+
+log = get_logger(__name__)
 
 
 class GuardianSteps(Protocol):
@@ -50,6 +54,8 @@ class GuardianSteps(Protocol):
     async def start(
         self, payment_id: UUID, *, mode: SessionMode, runner: Runner
     ) -> GuardianSessionRecord: ...
+
+    async def complete_start(self, session_id: UUID) -> GuardianSessionRecord: ...
 
     async def plan(self, session_id: UUID) -> PlanOutcome: ...
 
@@ -74,6 +80,9 @@ class ThreadSteps:
         return await asyncio.to_thread(
             partial(self._service.start, payment_id, mode=mode, runner=runner)
         )
+
+    async def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        return await asyncio.to_thread(self._service.complete_start, session_id)
 
     async def plan(self, session_id: UUID) -> PlanOutcome:
         return await asyncio.to_thread(self._service.plan, session_id)
@@ -112,6 +121,10 @@ def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> Gua
     return _worker_service().start(payment_id, mode=mode, runner=runner)
 
 
+def _complete_start_in_worker(session_id: UUID) -> GuardianSessionRecord:
+    return _worker_service().complete_start(session_id)
+
+
 def _plan_in_worker(session_id: UUID) -> PlanOutcome:
     return _worker_service().plan(session_id)
 
@@ -129,38 +142,62 @@ def _apply_passive_in_worker(
 class PoolSteps:
     """Each step in a pool of ``workers`` processes (ADR-0016). ``initializer`` runs once in
     each worker and must call ``install_service``; it is pickled to the worker (``spawn``), so
-    it is a module-level function or a ``functools.partial`` of one."""
+    it is a module-level function or a ``functools.partial`` of one.
+
+    A worker that dies breaks the whole pool: CPython fails every pending step with
+    ``BrokenProcessPool``. The first step to see it replaces the pool, once, and every step
+    that failed raises it, so its caller can re-drive the session from the database
+    (``SessionRunner``, ADR-0016 point 4). A step submitted while the pool is being replaced
+    waits for the new one."""
 
     def __init__(self, workers: int, initializer: Callable[[], None]) -> None:
         if workers < 1:
             raise ValueError("a step pool needs at least one worker; 0 means ThreadSteps")
-        self._pool = ProcessPoolExecutor(
-            max_workers=workers,
+        self._workers = workers
+        self._initializer = initializer
+        self._pool = self._new_pool()
+        self._replacing = asyncio.Lock()
+        self.rebuilds = 0
+
+    def _new_pool(self) -> ProcessPoolExecutor:
+        return ProcessPoolExecutor(
+            max_workers=self._workers,
             mp_context=multiprocessing.get_context("spawn"),
-            initializer=initializer,
+            initializer=self._initializer,
         )
+
+    async def _call[T](self, step: Callable[..., T], *args: Any) -> T:
+        async with self._replacing:  # a step never goes to a pool being replaced
+            pool = self._pool
+        try:
+            return await asyncio.get_running_loop().run_in_executor(pool, step, *args)
+        except BrokenProcessPool:
+            async with self._replacing:
+                if self._pool is pool:  # the first to see this pool broken replaces it
+                    log.warning("guardian.step_pool_broken", workers=self._workers)
+                    pool.shutdown(wait=False, cancel_futures=True)
+                    self._pool = self._new_pool()
+                    self.rebuilds += 1
+            raise
 
     async def start(
         self, payment_id: UUID, *, mode: SessionMode, runner: Runner
     ) -> GuardianSessionRecord:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._pool, _start_in_worker, payment_id, mode, runner)
+        return await self._call(_start_in_worker, payment_id, mode, runner)
+
+    async def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        return await self._call(_complete_start_in_worker, session_id)
 
     async def plan(self, session_id: UUID) -> PlanOutcome:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._pool, _plan_in_worker, session_id)
+        return await self._call(_plan_in_worker, session_id)
 
     async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(self._pool, _claim_passive_in_worker, session_id)
+        return await self._call(_claim_passive_in_worker, session_id)
 
     async def apply_passive(
         self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
     ) -> GuardianSessionRecord:
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(
-            self._pool, _apply_passive_in_worker, session_id, probing_version, results
-        )
+        return await self._call(_apply_passive_in_worker, session_id, probing_version, results)
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)

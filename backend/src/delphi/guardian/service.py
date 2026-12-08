@@ -282,15 +282,42 @@ class GuardianService:
                 payload={"payment_id": str(payment_id), "kb_version_id": created.kb_version_id},
             )
             publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(created.id), _event(created))
+        return self._with_prior(created.id, payment)
+
+    def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        """The rest of ``start`` for a CREATED session whose prior was never built: a crash
+        between ``start``'s two transactions left it so (ADR-0016 point 4). Builds the prior,
+        which may take the fast path; any other session comes back as it is. Passive probing
+        must never start without the prior: it would begin from a uniform belief."""
+        with self._sessions() as s:
+            row = s.execute(
+                select(guardian_sessions).where(guardian_sessions.c.id == session_id)
+            ).one_or_none()
+            if row is None:
+                raise NotFoundError(f"No Guardian session {session_id}.")
+            current = GuardianSessionRecord.of(row)
+            if current.status is not SessionStatus.CREATED or row.prior is not None:
+                return current
+            payment = _require(bank.get_payment(s, current.payment_id))
+        return self._with_prior(session_id, payment)
+
+    def _with_prior(self, session_id: UUID, payment: bank.PaymentView) -> GuardianSessionRecord:
         # The sensing inference reads the bank on connections of its own, so it runs between
         # the two transactions: holding one while it takes more starves the pool (#284).
         try:
             inputs = self._prior.prior_inputs(payment)
         except Exception as exc:
-            return self._failed(created.id, exc)
-        return self._guarded(created.id, lambda s, ctx: self._build_prior(s, ctx, inputs))
+            return self._failed(session_id, exc)
+        return self._guarded(session_id, lambda s, ctx: self._build_prior(s, ctx, inputs))
 
     def _build_prior(self, s: Session, ctx: _Context, inputs: PriorInputs) -> GuardianSessionRecord:
+        if (
+            ctx.record.status is not SessionStatus.CREATED
+            or ctx.prior_components["prior"] is not None
+        ):
+            # Read under the row lock: a late ``complete_start`` (an old api finishing a start
+            # during a rolling update) must not overwrite a session that moved on (#285).
+            return ctx.record
         profile = ctx.profile
         built = session_prior(profile, inputs)
         prior = built.prior
