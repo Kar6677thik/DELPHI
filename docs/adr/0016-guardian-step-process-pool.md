@@ -45,7 +45,8 @@ a task when its probe is answered, and the per-session rate limiter.
      `probing.version` and the probe results (they exist only in the api until apply writes
      them); out, the record. It keeps today's check that refuses a stale claim.
    - `plan`: in, the session id; out, `Decided` (the record) or `NextProbe` (the record,
-     the probe-run id the runner issues next, the probe key and the `PlanResult`).
+     the probe-run id the runner issues next, the probe key and the `PlanResult`, which is
+     `None` on a resume, when a PENDING probe run was already chosen and is reused).
    - decide and `complete_start` (point 4): in, the session id; out, the record.
 
    Steps that only read or write a row (`_session`, `_awaited`, `issue`, `timeout`) stay on
@@ -89,8 +90,13 @@ a task when its probe is answered, and the per-session rate limiter.
      it spawns the session's task, as `resume_all` would, and returns the record. If there
      is none, the start did not commit: it starts again once. If the retry breaks too,
      `submit` looks the session up again and, if the retry committed one, handles it the same
-     way: `complete_start` first when its prior is missing, then its task. Only when there
-     is still no session does it return 503.
+     way: `complete_start` first when its prior is missing, then its task. If there is still
+     no session, `submit` runs `start` on a thread in the api process, today's path (pool
+     size 0), instead of returning an error. The payment is already committed
+     PENDING_GUARDIAN, and `_initiate`'s rule is that no payment is left without its
+     session; a 503 here would leave one, and a same-key retry would create a second
+     payment, because the idempotency layer stores no response for a request that raised.
+     So a broken pool can slow a start down, but never fail it.
    - `resume_all` at start-up still spawns a task for every unfinished session; the task now
      runs `complete_start` first for a CREATED session with no prior.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
