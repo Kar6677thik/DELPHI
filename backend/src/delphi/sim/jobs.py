@@ -31,7 +31,9 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.ids import uuid7
 from delphi.platform.jobs import JobContext, JobRegistry, JobType, enqueue
 from delphi.platform.locks import DATASET_WRITE_LOCK_KEY
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.sim import bank
+from delphi.sim.background import BackgroundTraffic, Submit
 from delphi.sim.catalog import READY, datasets
 from delphi.sim.dataset import generate_dataset
 from delphi.sim.delivery import (
@@ -307,9 +309,11 @@ def register_sim_jobs(
     allowed_profiles: frozenset[str] | None = None,
     record_outreach: OutreachRecorder | None = None,
     held: HeldPaise | None = None,
+    background_submit: Submit | None = None,
 ) -> None:
     """Add the simulator's handlers. ``sim_engine`` connects as ``delphi_sim``. ``held`` (the
-    placed liens per account, Chase's) turns on ``SIM_TICK``'s live mule movement (#114).
+    placed liens per account, Chase's) turns on ``SIM_TICK``'s live mule movement (#114), and
+    ``background_submit`` (the worker's Guardian runner) its background payments (#101).
     ``record_outreach`` stores a simulated outreach answer as evidence (the Navigator's)."""
     registry.register(
         JobType.GENERATE_DATASET,
@@ -326,7 +330,18 @@ def register_sim_jobs(
         JobType.LABEL_DELIVERY, LabelDeliveryJob(sim_engine=sim_engine, clock=clock, kb=kb)
     )
     if held is not None:
-        registry.register(JobType.SIM_TICK, SimTickJob(sim_engine, clock, held))
+        background = None
+        if background_submit is not None:
+            responses = load_config()
+            background = BackgroundTraffic(
+                config=load_generator_config(),
+                targets=responses.telemetry_targets,
+                thresholds=kb.config.classifiers,
+                coached_share=responses.coached_victims.share,
+                submit=background_submit,
+                tick=SIM_TICK_EVERY,
+            )
+        registry.register(JobType.SIM_TICK, SimTickJob(sim_engine, clock, held, background))
     if record_outreach is not None:
         registry.register(
             JobType.SIM_OUTREACH_CALL,

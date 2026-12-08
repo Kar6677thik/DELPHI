@@ -43,6 +43,7 @@ from delphi.platform.jobs import (
     QueueConfig,
     enqueue,
 )
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs
 from delphi.platform.wiring import Platform
@@ -55,6 +56,8 @@ from delphi.probes.api import (
     passive_fetchers,
 )
 from delphi.sim import api as bank
+from delphi.sim.background import LIVE_ORIGIN
+from delphi.sim.bank import payments
 from delphi.sim.catalog import datasets
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.jobs import register_sim_jobs
@@ -62,7 +65,7 @@ from delphi.sim.persona_config import load_persona_config
 from delphi.sim.phone import initiate_payment
 from delphi.sim.response_models import load_response_models
 from delphi.sim.stories import DemoStoryJob, _write_truth, register_story_job, stage
-from delphi.sim.truth import payment_truth
+from delphi.sim.truth import payment_truth, scenario_instances
 
 from ..golden.test_story_behaviour import ARJUN_PASSIVE, KAMALA_PASSIVE
 from ._db import MIGRATIONS_DIR, engine_as, upgrade
@@ -249,6 +252,71 @@ def test_s2_autoplay_releases_after_the_biometric(seeded: Bank, kb: KnowledgeBas
         payment = bank.get_payment(s, UUID(result["payment_id"]))
     assert payment is not None and payment.status == "EXECUTED"
     assert payment.amount_paise == 180_000 * 100 and payment.channel == "UPI_PUSH"
+
+
+MAX_TICKS = 30  # Poisson(0.5) background payments a tick: none at all in 30 is e^-15
+
+
+def test_sim_tick_makes_background_payments_the_worker_decides(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """docs/14 §8 step 2 (#101): a tick's background payments are AUTOPLAY sessions on the
+    worker's runner, answered by the simulated customer from their ground truth."""
+    guardian, _ = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=guardian.submit,
+    )
+    background = (
+        select(payment_truth.c.payment_id)
+        .join(scenario_instances, scenario_instances.c.id == payment_truth.c.scenario_instance_id)
+        .where(scenario_instances.c.params["background"].as_boolean().is_(True))
+    )
+    guardian.start()
+    try:
+        made: list[UUID] = []
+        for n in range(MAX_TICKS):
+            # Each tick a tick later, as the scheduler runs them: the seed's marker is the
+            # clock's start, and a login must fall after it (#375 review).
+            seeded.clock.advance(SIM_TICK_EVERY)
+            with seeded.sessions.begin() as s:
+                enqueue(s, seeded.clock, JobType.SIM_TICK, idempotency_key=f"tick-{n}")
+            job = seeded.queue.claim(WORKER, frozenset({JobType.SIM_TICK}))
+            assert job is not None
+            run_job(seeded.queue, registry, job, WORKER)
+            with seeded.sessions() as s:
+                row = s.execute(select(jobs).where(jobs.c.id == job.id)).mappings().one()
+            assert row["status"] == JobStatus.SUCCEEDED, row["error"]
+            with seeded.sim.connect() as conn:
+                made = list(conn.execute(background).scalars())
+            assert row["result"]["background_payments"] <= len(made)
+            if made:
+                break
+        assert made, "no tick made a background payment"
+        with seeded.sessions() as s:
+            started = (
+                s.execute(
+                    select(guardian_sessions.c.id).where(guardian_sessions.c.payment_id.in_(made))
+                )
+                .scalars()
+                .all()
+            )
+        assert len(started) == len(made)
+        decided = [_decided(seeded, session_id) for session_id in started]
+    finally:
+        guardian.stop()
+    for d in decided:
+        assert d["runner"] == Runner.WORKER and d["mode"] == SessionMode.AUTOPLAY
+    with seeded.sim.connect() as conn:
+        origins = set(
+            conn.execute(select(payments.c.origin).where(payments.c.id.in_(made))).scalars()
+        )
+    assert origins == {LIVE_ORIGIN}
 
 
 def test_s1_autoplay_reaches_the_protective_hold(seeded: Bank, kb: KnowledgeBase) -> None:
