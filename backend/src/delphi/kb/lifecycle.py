@@ -76,13 +76,19 @@ def lifecycle_lock(session: Session) -> None:
     session.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
 
 
+# The subject the promotion minimum counts (docs/11 §6, ``shadow_min_sessions``): Guardian
+# sessions. Case updates are evaluated too (docs/11 §5) and appear in the report, but a case
+# follows its own session, so counting it as well would count one payment twice.
+SESSION_SUBJECT = "GUARDIAN_SESSION"
+
+
 def count_shadow_evaluations(session: Session, version_id: int) -> int:
-    """How many subjects (sessions and cases) the version was evaluated on: a subject evaluated
-    more than once counts once."""
+    """How many Guardian sessions the version was evaluated on: a session evaluated more than
+    once counts once."""
     s = shadow_evaluations.c
     subjects = (
-        select(s.subject_type, s.subject_id)
-        .where(s.kb_version_id == version_id)
+        select(s.subject_id)
+        .where(s.kb_version_id == version_id, s.subject_type == SESSION_SUBJECT)
         .distinct()
         .subquery()
     )
@@ -395,6 +401,12 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
             func.count().filter(_most_probable(latest.c.posterior).in_(new)).label("attributed"),
         ).select_from(latest)
     ).one()
+    by_subject = {
+        str(subject_type): int(n)
+        for subject_type, n in session.execute(
+            select(latest.c.subject_type, func.count()).group_by(latest.c.subject_type)
+        ).all()
+    }
     rows = session.execute(
         select(
             latest.c.subject_type,
@@ -411,6 +423,8 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
         "kb_version_id": version_id,
         "status": version.status.value,
         "evaluations": counts.evaluations,
+        # Sessions and cases apart: the promotion minimum counts sessions only (docs/11 §6).
+        "evaluations_by_subject": by_subject,
         "agreeing": counts.agreeing,
         "agreement_rate": counts.agreeing / counts.evaluations if counts.evaluations else None,
         "new_hypotheses": new,

@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 from delphi.kb.model import UNEXPLAINED
 from delphi.kb.store import get_version
 from delphi.navigator.console import case_profile, recommend
+from delphi.navigator.shadow import record_case_shadow
 from delphi.navigator.store import (
     CaseRecord,
     CaseStatus,
@@ -117,11 +118,12 @@ def dispose(
     elif typology is not None:
         raise _invalid("Only CONFIRM_FRAUD names a typology.")
 
+    vulnerable = vulnerable_payer(session, case)
     advice = recommend(
         profile,
         case.posterior,
         amount_paise=case.amount_at_stake_paise,
-        vulnerable=vulnerable_payer(session, case),
+        vulnerable=vulnerable,
     )
     recommended, risks = advice.decision, dict(advice.risk_by_decision)
     is_override = decision != recommended
@@ -202,6 +204,8 @@ def dispose(
         str(case_id),
         {"case_id": str(case_id), "status": CaseStatus.DISPOSED.value, "decision": decision},
     )
+    # docs/11 §5: a disposition is a case update, so a version in shadow is evaluated too.
+    record_case_shadow(session, case, vulnerable=vulnerable, active_decision=recommended, at=now)
     disposed = get_case(session, case_id)
     assert disposed is not None
     return disposed
