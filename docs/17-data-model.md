@@ -123,12 +123,17 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
    -- migration 0010 (#94); case_id's foreign key to cases is added by the cases migration (#97)
    -- 0027 (#353): partial index (decided_at, id) where status = 'DECIDED', for the learning
    -- run's keyset read (cases use cases_opened_at_idx)
+   -- 0031 (#129): partial index (decided_at) where decided_at is not null, for the Overview's
+   -- KPI window; (decision, started_at, id) where decision is not null and (status, started_at,
+   -- id) where status <> 'DECIDED', for the monitor's filters (§5)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
            net_value_paise, cost_paise, variant_id null, language null, raw_response jsonb,
            outcome null, posterior_before jsonb, posterior_after jsonb, info_yield_bits null,
            started_at, completed_at null, unique(session_id, seq), unique(session_id, probe_key))
    partial unique (session_id) where status = 'AWAITING_CUSTOMER'   -- migration 0010
+   -- 0031 (#129): (session_id) include (mode, status, probe_key, info_yield_bits), for the
+   -- Overview's probe KPIs (§5)
    partial index (completed_at) where status = 'COMPLETED'           -- migration 0030 (#356),
    -- built CONCURRENTLY: probe_runs is a Guardian write table
 
@@ -330,6 +335,60 @@ resets.
 - Run `EXPLAIN ANALYZE` on the five hottest queries (feature snapshot, guardian list, case list,
   chase ledger scan, metrics summary) as part of M9 (doc 25). Each must be < 50 ms on the demo
   profile.
+
+### 5.1 Measurements (#129, 2026-12-08)
+
+**How.** A fresh `demo` bank (226,664 payments, 445,438 ledger entries, 4,610 accounts) with
+3,247 Guardian sessions run through the worker's Guardian (43 cases, 5,682 probe runs). The hot
+reads went through the real API. PostgreSQL 16 recorded every statement with `pg_stat_statements`
+and logged its plan with `auto_explain` (`log_analyze`, `log_buffers`). Then
+`EXPLAIN (ANALYZE, BUFFERS)` ran on each hot read. Times are per statement, on a laptop.
+
+The live demo adds a background session every 20 s on average (doc 14 §8), about 4,300 a day. So
+the reads were also run on a copy with the sessions replicated over 30 days: 97,410 sessions and
+170,460 probe runs. That is a demo left running for a month.
+
+| Hot query | Fresh `demo` | One month, before 0031 | One month, with 0031 |
+|---|---|---|---|
+| Session creation (Guardian's reads per session) | every read ≤ 20 ms; the slowest, a probe's payee-history count (`probes/sim_adapters.py`), mean 5.0 ms; the rest mean ≤ 0.9 ms | n/a: per payment | n/a |
+| Feature snapshot (payer, payee and login history) | mean 0.7–0.9 ms, max 9.6 ms | n/a: per payment | n/a |
+| Case queue (`GET /cases`, with or without `status`) | ≤ 1.6 ms | n/a: 43 cases | n/a |
+| Chase ledger scan (`POST /chase/operations`) | ≤ 13 ms, for sources whose payee paid on 210–221 times | n/a: bounded by the trace | n/a |
+| Metrics summary, Guardian KPIs (six reads) | ≤ 18 ms each | 86–305 ms each, 884 ms in all | 1.4–12.9 ms each, 42 ms in all |
+| Guardian list, unfiltered or `status=DECIDED` | 0.2–0.4 ms | 0.3 ms | 0.3 ms |
+| Guardian list, a rare `decision` or open `status` | ≤ 1 ms | 105–118 ms | ≤ 0.4 ms |
+
+**Whole requests.** Warm requests through the API on the fresh `demo` took 9–23 ms for
+`GET /cases`, 34–42 ms for `GET /metrics/summary` and 9–31 ms for `GET /guardian/sessions`; the
+first call of each was slower (up to 186 ms) while connections and caches warmed. A chase from
+one of those heavy sources took 92–199 ms warm: about 60 ms of it is the operation's ~31
+statements, the rest is the trace and the candidate scoring in Python. The chase POST is a
+write an investigator makes once per complaint, not a read.
+
+**What 0031 changes.** Before it, the KPI reads' window `decided_at IS NOT NULL AND decided_at
+>= since AND decided_at < until` matched no index, so each read scanned every session. The
+two probe-run reads scanned every probe run. A monitor filter on a rare value walked
+`started_at` past every other session. Migration 0031 adds four indexes (§3). The test
+`test_hot_query_indexes.py` checks that the code's own SQL still reaches them. 0030's partial
+index on `completed_at` also matches the yields read's `status = 'COMPLETED'`, but it doesn't
+bound the window, so through it the read takes every completed run. The window's runs come
+through their sessions and the covering index.
+
+**Not changed, with the reasons:**
+
+- **Session creation.** Its reads are per payment and indexed. The only statement over 50 ms is
+  waiting on `pg_advisory_xact_lock`: the audit chain's lock (§4) and the outbox's (doc 04
+  §5.5). There are two per session, mean 2.3 ms and up to 93 ms with the Guardian's concurrent
+  sessions. That wait is a throughput limit, not a plan, and belongs to #285.
+- **Training and seeding** (`TRAIN_SENSING`, `GENERATE_DATASET`) scan whole tables by design, for
+  up to 1.4 s a statement. They are jobs, not hot queries.
+- **Label delivery** (`LABEL_DELIVERY`) updates `sim_truth.label_schedule` in statements that
+  took 20–100 ms (median 35 ms) during the seed. That is a simulator job, not a hot query.
+- **Parallel plans on Windows.** With parallel workers allowed, PostgreSQL on Windows plans the
+  month-scale probe-run reads in parallel: 150–220 ms against 6–13 ms without workers. Nearly
+  all of it is starting the workers, because Windows starts a new process for each one. The
+  numbers above are without parallel workers. On Linux (CI, the k3s deployment) workers are
+  forked; that was not measured here.
 
 ## 6. Retention
 
