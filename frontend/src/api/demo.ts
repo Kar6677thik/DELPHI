@@ -3,7 +3,14 @@ import { useEffect } from 'react';
 
 import { ADMIN_QUERY_KEY } from './admin';
 import { apiFetch, getJson } from './client';
-import { type PaymentDraft, type Situation, situationOf, usePersonas } from './phone';
+import { useStatus } from './overview';
+import {
+  PHONE_QUERY_KEY,
+  type PaymentDraft,
+  type Situation,
+  situationOf,
+  usePersonas,
+} from './phone';
 import type { components } from './schema';
 import type { JobView } from './types';
 
@@ -70,7 +77,8 @@ export function useRunStory() {
 
 /** What a finished job (a story staged, a reset) can change: the job lists and the S-3 state. */
 const JOB_LISTS_KEY = [...ADMIN_QUERY_KEY, 'jobs'] as const;
-const STORY_STATE_KEY = [...ADMIN_QUERY_KEY, 'story-state'] as const;
+/** S-3's complaint state: a finished job and a `chase.updated` event both refresh it. */
+export const STORY_STATE_KEY = [...ADMIN_QUERY_KEY, 'story-state'] as const;
 
 /**
  * `GET /jobs/{id}`, read again every second until the job finishes; then what it may have
@@ -113,7 +121,17 @@ export type ChaseStoryState =
  * chased, with that operation.
  */
 export function useChaseStoryState(): ChaseStoryState {
+  const client = useQueryClient();
   const personas = usePersonas();
+  const datasetReady = useStatus().data?.dataset_ready ?? false;
+  const noPersonas = personas.data?.length === 0;
+  // Read before seeding, the personas are []: read them again once the dataset exists, so the
+  // seed-then-stage flow works without a reload (#405 review).
+  useEffect(() => {
+    if (datasetReady && noPersonas) {
+      void client.invalidateQueries({ queryKey: [...PHONE_QUERY_KEY, 'personas'] });
+    }
+  }, [client, datasetReady, noPersonas]);
   const victim = personas.data?.find((p) => p.persona_key === CHASE_STORY.victim)?.customer_id;
   const complaints = useQuery({
     queryKey: [...STORY_STATE_KEY, CHASE_STORY.name, victim],

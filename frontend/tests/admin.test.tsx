@@ -5,6 +5,7 @@ import { beforeEach, describe, expect, it } from 'vitest';
 import type { FiledComplaint } from '../src/api/demo';
 import type { Persona } from '../src/api/phone';
 import type { JobView, StatusView, UserView } from '../src/api/types';
+import { invalidateFor } from '../src/lib/liveQueries';
 import { MOCK_STATUS, problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
@@ -381,6 +382,48 @@ describe('/admin demo stories', () => {
     fail = false;
     await user.click(within(ravi).getByRole('button', { name: 'Try again' }));
     expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+  });
+
+  it('finds Ravi once the dataset is seeded, with no reload', async () => {
+    setMockSession('admin');
+    let seeded = false;
+    server.use(
+      http.get('/api/v1/status', () =>
+        HttpResponse.json(seeded ? READY : { ...READY, dataset_ready: false, models_ready: false }),
+      ),
+      http.get('/api/v1/phone/personas', () => HttpResponse.json(seeded ? [RAVI] : [])),
+      http.get('/api/v1/chase/complaints', () => HttpResponse.json([complaint()])),
+    );
+    const { queryClient } = renderApp('/admin');
+    const ravi = await raviRow();
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+    });
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+    // The dataset job ends: its job.updated event refreshes the status, and the personas follow.
+    seeded = true;
+    invalidateFor(queryClient, 'job.updated');
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+  });
+
+  it('opens the chase once one is started elsewhere (chase.updated)', async () => {
+    setMockSession('admin');
+    let chased = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(chased ? { operation_id: OPERATION_ID } : {})]),
+      ),
+    );
+    const { queryClient } = renderApp('/admin');
+    const ravi = await raviRow();
+    expect(await within(ravi).findByRole('button', { name: 'Start chase' })).toBeEnabled();
+    chased = true;
+    invalidateFor(queryClient, 'chase.updated');
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPERATION_ID}`,
+    );
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
   });
 
   it('waits for the dataset and the models', async () => {
