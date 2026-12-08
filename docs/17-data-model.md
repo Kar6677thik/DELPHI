@@ -129,6 +129,8 @@ probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, se
            outcome null, posterior_before jsonb, posterior_after jsonb, info_yield_bits null,
            started_at, completed_at null, unique(session_id, seq), unique(session_id, probe_key))
    partial unique (session_id) where status = 'AWAITING_CUSTOMER'   -- migration 0010
+   partial index (completed_at) where status = 'COMPLETED'           -- migration 0030 (#356),
+   -- built CONCURRENTLY: probe_runs is a Guardian write table
 
 cases(id, type, protocol, status, subject_payment_id null, subject_account_id null,
       guardian_session_id null, kb_version_id, prior_components jsonb, posterior jsonb,
@@ -222,6 +224,8 @@ learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (
                primary key(subject_type, subject_id, active_kb_version_id))
                -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
+       -- migration 0030 (#356); day is a UTC date; n > 0; PROBE_YIELD_DAILY rebuilds the
+       -- 70 days the endpoint reads; no alert is stored (doc 12 §5)
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
                   llm_call_id null, job_id null, reviewed_by null, reviewed_at null,

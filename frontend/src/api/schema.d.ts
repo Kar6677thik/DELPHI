@@ -1399,6 +1399,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/probe-yield": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Probe Yield
+         * @description docs/12 §5's daily yields and ``PROBE_YIELD_DEGRADED`` alerts, over the window the drift
+         *     detector reads for today: ``recent_days + baseline_days`` UTC days, oldest first. The rows
+         *     are as the last ``PROBE_YIELD_DAILY`` job wrote them; the alerts are computed from them on
+         *     each request, one per source and day it was degraded.
+         */
+        get: operations["read_probe_yield_api_v1_learning_probe_yield_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -2034,6 +2057,23 @@ export interface components {
             /** Password */
             password: string;
             role: components["schemas"]["Role"];
+        };
+        /** DailyYieldView */
+        DailyYieldView: {
+            /** Source Key */
+            source_key: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * N
+             * @description Guardian's COMPLETED probe runs of this source that UTC day
+             */
+            n: number;
+            /** Mean Info Yield Bits */
+            mean_info_yield_bits: number;
         };
         /** DatasetRequest */
         DatasetRequest: {
@@ -3268,6 +3308,29 @@ export interface components {
             /** Completed At */
             completed_at: string | null;
         };
+        /** ProbeYieldView */
+        ProbeYieldView: {
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /**
+             * First Day
+             * Format: date
+             */
+            first_day: string;
+            /**
+             * Today
+             * Format: date
+             * @description the UTC day of the platform clock (the sim clock in DEMO)
+             */
+            today: string;
+            /** Days */
+            days: components["schemas"]["DailyYieldView"][];
+            /** Alerts */
+            alerts: components["schemas"]["YieldAlertView"][];
+        };
         /**
          * Problem
          * @description The body of every error response: RFC 9457 plus the stable ``code`` (docs/16 §1).
@@ -3712,6 +3775,30 @@ export interface components {
             created_at: string;
             /** @description the ACTIVE KB's English variant 1 of the probe; null if it has none */
             original: components["schemas"]["OriginalView"] | null;
+        };
+        /** YieldAlertView */
+        YieldAlertView: {
+            /** Alert */
+            alert: string;
+            /** Source Key */
+            source_key: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * Recent Mean
+             * @description observation-weighted mean over the recent days (7) ending on day
+             */
+            recent_mean: number;
+            /**
+             * Baseline Mean
+             * @description observation-weighted mean over the baseline days (28) before those
+             */
+            baseline_mean: number;
+            /** Recent Count */
+            recent_count: number;
         };
     };
     responses: never;
@@ -6087,6 +6174,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceAnalyticsView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_probe_yield_api_v1_learning_probe_yield_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeYieldView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
