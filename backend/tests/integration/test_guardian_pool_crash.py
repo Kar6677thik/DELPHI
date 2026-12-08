@@ -26,6 +26,8 @@ from delphi.guardian.store import (
     TerminalReason,
 )
 from delphi.guardian.tables import guardian_sessions
+from delphi.probes.api import PassiveResult
+from delphi.sim import api as bank
 
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
 from .test_guardian_runner import ScriptedCustomer, SilentCustomer, install_kamala
@@ -107,6 +109,9 @@ class BreakingSteps(ThreadSteps):
         self, payment_id: UUID, *, mode: SessionMode, runner: Runner
     ) -> GuardianSessionRecord:
         if not self._breaks("start"):
+            if "start_late" in self.after and self.calls["start"] == 2:
+                # the first, dying worker's start commits only now, after the lookup
+                await super().start(payment_id, mode=mode, runner=runner)
             return await super().start(payment_id, mode=mode, runner=runner)
         if "start" in self.after:  # the CREATED session committed; the prior never did
             created = await super().start(payment_id, mode=mode, runner=runner)
@@ -119,6 +124,13 @@ class BreakingSteps(ThreadSteps):
         if self._breaks("complete_start"):
             raise BrokenProcessPool("a step worker died")
         return await super().complete_start(session_id)
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        if self._breaks("apply_passive"):
+            raise BrokenProcessPool("a step worker died")
+        return await super().apply_passive(session_id, probing_version, results)
 
     async def plan(self, session_id: UUID) -> PlanOutcome:
         if self._breaks("plan"):
@@ -285,4 +297,55 @@ def test_a_fast_path_decision_whose_worker_died_is_still_returned_and_finished(
     assert (
         env.count("SELECT count(*) FROM delphi.guardian_sessions WHERE payment_id = :p", p=payment)
         == 1
+    )
+
+
+def test_a_passive_apply_that_keeps_dying_takes_the_fail_safe(env: Env) -> None:
+    """Each re-drive re-claims the passive phase, which bumps the session's version; that is
+    no progress, so the second break still takes the fail-safe (CodeRabbit on #415)."""
+    steps: list[BreakingSteps] = []
+
+    def make(service: GuardianService) -> BreakingSteps:
+        steps.append(BreakingSteps(service, env, apply_passive=5))
+        return steps[0]
+
+    _, decided = _run(env, make)
+    assert decided.terminal_reason is TerminalReason.ENGINE_ERROR
+    assert decided.decision == "HOLD_FOR_REVIEW"
+    assert steps[0].calls["apply_passive"] == 2  # a re-drive, then the fail-safe: no third
+
+
+def test_a_start_committed_late_by_a_dying_worker_is_finished_not_raised(env: Env) -> None:
+    """The lookup after the break finds nothing; the dying worker's start commits; the retry
+    then meets the payment's session (``SessionExistsError``) and finishes that one."""
+    steps: list[BreakingSteps] = []
+
+    def make(service: GuardianService) -> BreakingSteps:
+        broken = BreakingSteps(service, env, start=1)
+        broken.after.add("start_late")
+        steps.append(broken)
+        return broken
+
+    created, decided = _run(env, make)
+    assert steps[0].calls["start"] == 2
+    assert _prior(env, created.id) is not None
+    assert decided.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_late_prior_never_overwrites_a_session_that_moved_on(env: Env) -> None:
+    """A ``complete_start`` that read the session as CREATED with no prior, then waited, finds
+    under the row lock that it moved on, and leaves it alone (CodeRabbit on #415)."""
+    service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+    payment = env.payment(480_000)
+    started = service.start(payment, mode=SessionMode.LIVE, runner=Runner.API)
+    moved = asyncio.run(service.passive(started.id))
+    assert moved.status is SessionStatus.PLANNING
+    with env.sessions() as s:
+        view = bank.get_payment(s, payment)
+    assert view is not None
+    late = service._with_prior(started.id, view)  # the late half of a complete_start
+    assert (late.status, late.version, late.posterior) == (
+        moved.status,
+        moved.version,
+        moved.posterior,
     )

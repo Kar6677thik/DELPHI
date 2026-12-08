@@ -311,6 +311,13 @@ class GuardianService:
         return self._guarded(session_id, lambda s, ctx: self._build_prior(s, ctx, inputs))
 
     def _build_prior(self, s: Session, ctx: _Context, inputs: PriorInputs) -> GuardianSessionRecord:
+        if (
+            ctx.record.status is not SessionStatus.CREATED
+            or ctx.prior_components["prior"] is not None
+        ):
+            # Read under the row lock: a late ``complete_start`` (an old api finishing a start
+            # during a rolling update) must not overwrite a session that moved on (#285).
+            return ctx.record
         profile = ctx.profile
         built = session_prior(profile, inputs)
         prior = built.prior
