@@ -257,5 +257,6 @@ test('E2E-S1: Kamala is protected, and her case ends in a complete DD pack', asy
     )
     .toBe(true);
   await page.goto(`/cases/${caseId}/dd-pack`);
-  await expect(page.getByRole('status').filter({ hasText: 'Complete' })).toBeVisible();
+  // Exact: "Incomplete" contains "complete", and hasText matches any case-insensitive part.
+  await expect(page.getByRole('status').getByText('Complete', { exact: true })).toBeVisible();
 });
