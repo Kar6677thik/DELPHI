@@ -660,8 +660,8 @@ while the worker was down) is cleared over several runs.
 
 - `POST /admin/demo/scenarios/{story}/run {mode: "interactive"|"autoplay"}` for stories S-1 to
   S-4. It queues a `DEMO_STORY` job (doc 16), because the story's ids are in the persona
-  manifest (`sim_truth`), which only the worker reads. S-1 and S-2 run now (#101); S-3 and S-4
-  answer 422 until their runners land.
+  manifest (`sim_truth`), which only the worker reads. S-1 and S-2 run now (#101), and S-3
+  (#116); S-4 answers 422 until its runner lands.
 
 **The S-1/S-2 runner** (`delphi.sim.stories`, #101) stages the story's scripted payment from
 `personas.yaml` with the manifest's ids: the persona's home account, the story payee, the
@@ -701,6 +701,41 @@ Details where the scripts are silent:
 - **Restarts.** The scripts live in the worker's memory. A story session resumed after a worker
   restart (FR-GDN-14) answers its remaining probes from the response models with the story's
   truth, so it may end differently from the script.
+**The S-3 runner** (`delphi.sim.stories.release`, #116): the money already left. It does the same
+in both modes, since no phone pays and nothing is asked of the customer. As `delphi_sim`, in one
+transaction, with T the job's now:
+
+- **Ravi's payments.** ₹3,00,000 by IMPS from Ravi's home account, made on his known phone at
+  T − `minutes_before_t0` (10 min), released and executed at once with both ledger entries
+  (origin `DEMO`, no Guardian session). Gap: the amount is split evenly over Ring-7's 4 layer-1
+  accounts, 4 payments of ₹75,000 (`layer_1_payments` in `personas.yaml`). One payment would
+  reach a single chain of 3 accounts, too few to rank 3 candidates (ENG-S3).
+- **Their truth.** One scenario instance for the 4 payments, with a `payment_truth` row each.
+  Gap: the scenario is `APP_INVESTMENT`, not coached (`scenario` in `personas.yaml`), so the
+  complaint's category is `INVESTMENT_SCAM`.
+- **Ring-7's onward flows.** Planned at once with the §4 forwarding model
+  (`delphi.sim.forwarding.plan_flows`): the log-normal dwell, 1–3 payments to one account of the
+  next layer, and the cash-out at the final layer. Each payment is assumed made in full. Gap: the
+  draws come from `keyed_rng(dataset seed, "story", "S3", "flow", n)`. They are written as
+  `bank.sim_schedule` TRANSFER rows, each with its `schedule_truth` (`MULE_FORWARDING`), and
+  `SIM_TICK` step 1 executes them when due. A lien placed meanwhile holds money back as usual
+  (§8), and the later rows move only what is left. Dwell times are not time-scaled, like the
+  history's in-flight rows: time runs REAL until `DELPHI_TIME_MODE` is a setting.
+- **The complaint** at T in `bank.complaints`: channel `NCRP_1930` (gap), naming the 4 payments
+  and their payees.
+- **What was due before T has moved.** The runner then runs the tick's step 1
+  (`advance_transfers`) until it has caught up, so the transfers due before T (and any older
+  backlog) are executed, honouring placed liens. A tick already running at that moment moves them
+  instead, at most 10 s later.
+- **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
+- **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
+  everything is written in one transaction. So a retry finds the first payment and writes nothing.
+- **The result** names the story, the mode, the customer, `payment_ids`, `complaint_id` and
+  `transfers_scheduled`.
+- **The demo reset** removes it all: the payments (their ledger entries go with them, and Ravi's
+  and the ring's balances come back), their truth, the schedule rows and the complaint are all
+  created after the marker.
+
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and
   resets the persona state. Must finish in ≤ 60 s.

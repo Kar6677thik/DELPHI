@@ -124,3 +124,5 @@ stories:
     channel: IMPS               # gap
     minutes_before_t0: 10       # "released earlier, at T−10 min"
     complaint_channel: NCRP_1930   # "complaint at T0" (gap: channel)
+    layer_1_payments: 4         # gap: split evenly over Ring-7's 4 layer-1 accounts (₹75,000 each)
+    scenario: APP_INVESTMENT    # gap: the released scam the payments enact (docs/14 §10)

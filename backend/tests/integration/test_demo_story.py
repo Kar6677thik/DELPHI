@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.api.app import create_app
 from delphi.api.routers import demo as demo_router
 from delphi.api.security import current_principal
+from delphi.chase.api import placed_lien_totals
 from delphi.guardian import service as service_module
 from delphi.guardian.api import WorkerGuardian, live_guardian, worker_guardian
 from delphi.guardian.service import GuardianService
@@ -193,6 +194,7 @@ def _run_story(seeded: Bank, guardian: WorkerGuardian, customer: Any, **params: 
         clock=seeded.clock,
         customer=customer,
         submit=guardian.submit,
+        held=placed_lien_totals,
     )
     with seeded.sessions.begin() as s:
         queued = enqueue(
@@ -365,7 +367,11 @@ def test_the_story_job_is_idempotent(seeded: Bank, kb: KnowledgeBase) -> None:
     """A retry after a lost lease finds the payment and the session of the first attempt."""
     guardian, customer = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
     handler = DemoStoryJob(
-        sim_engine=seeded.sim, clock=seeded.clock, customer=customer, submit=guardian.submit
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=customer,
+        submit=guardian.submit,
+        held=placed_lien_totals,
     )
     with seeded.sessions.begin() as s:
         queued = enqueue(
@@ -462,10 +468,9 @@ def test_the_endpoint_needs_demo_drive_and_a_runnable_story(seeded: Bank) -> Non
         refused = viewer.post(f"{API}/S2/run", json={"mode": "autoplay"}, headers=_key())
         assert refused.status_code == 403
     with _client(seeded, Role.INVESTIGATOR, simulation_enabled=True) as client:
-        for story in ("S3", "S4"):
-            later = client.post(f"{API}/{story}/run", json={"mode": "autoplay"}, headers=_key())
-            assert later.status_code == 422 and later.json()["code"] == "VALIDATION_FAILED"
-            assert "cannot be run yet" in later.json()["detail"]
+        later = client.post(f"{API}/S4/run", json={"mode": "autoplay"}, headers=_key())
+        assert later.status_code == 422 and later.json()["code"] == "VALIDATION_FAILED"
+        assert "cannot be run yet" in later.json()["detail"]
         assert (
             client.post(f"{API}/S9/run", json={"mode": "autoplay"}, headers=_key()).status_code
             == 422
@@ -486,6 +491,9 @@ def test_the_endpoint_needs_the_simulation_and_for_interactive_a_runner(
     with _client(seeded, Role.INVESTIGATOR, simulation_enabled=True) as client:
         no_runner = client.post(f"{API}/S2/run", json={"mode": "interactive"}, headers=_key())
         assert no_runner.status_code == 503 and no_runner.json()["code"] == "NOT_INITIALISED"
+        # S-3 has no phone payment: the worker plays it in either mode (#116)
+        s3 = client.post(f"{API}/S3/run", json={"mode": "interactive"}, headers=_key())
+        assert s3.status_code == 202, s3.text
 
 
 def test_the_endpoint_queues_one_story_job_per_key(seeded: Bank, initialised: None) -> None:

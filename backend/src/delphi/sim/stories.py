@@ -1,4 +1,4 @@
-"""The demo story runner, `DEMO_STORY` (docs/14 §6, §10, #101): stories S-1 and S-2.
+"""The demo story runner, `DEMO_STORY` (docs/14 §6, §10, #101, #116): stories S-1 to S-3.
 
 The job stages a story's scripted payment from `sim/config/personas.yaml` for its persona, with
 the ids from the dataset's persona manifest (`sim_truth`, so this runs only in the worker, as
@@ -24,13 +24,21 @@ payment), instead of making a second one. Each run is one short transaction.
 The story's T is the clock's now. S-1's scripted `local_time` (23:40 IST) goes on the payment
 (`story_local_time`, #291), and the prior's hour features read it instead of the real time,
 which is when the presenter runs it; everything else about the payment stays real.
+
+S-3 (#116) is the same in both modes: the money already left. The job writes the persona's
+payments, released and executed ``minutes_before_t0`` before T, to the ring's layer-1 accounts
+(split evenly over ``layer_1_payments`` of them), with their truth; schedules the ring's onward
+payments from those credits (`delphi.sim.forwarding`, drawn from ``keyed_rng(dataset seed,
+"story", name, "flow", n)``) as the TRANSFER rows `SIM_TICK` executes; files the complaint at T;
+and runs the tick's transfer step once, so what fell due before T has moved. It starts no chase
+(docs/10 §1): an investigator does, from the complaint.
 """
 
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
@@ -40,16 +48,22 @@ from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobType
 from delphi.sim.api import (
     RUNNABLE_STORIES,
+    DatasetInfo,
     StoryMode,
     current_dataset,
 )
-from delphi.sim.bank import devices, payments
+from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
+from delphi.sim.forwarding import Forwarder, plan_flows
+from delphi.sim.generator_config import GeneratorConfig, load_generator_config
+from delphi.sim.history import MULE_FORWARDING_REASON
+from delphi.sim.payments import PaymentStatus, apply_guardian_decision
 from delphi.sim.persona_config import PersonaConfig, Story, StoryAnswer, load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.scenarios import SCENARIO_HYPOTHESIS
-from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances
+from delphi.sim.tick import BATCH, TRANSFER, HeldPaise, advance_transfers
+from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances, schedule_truth
 
 # The namespace of the ids a story keys (its payment, its truth, S-2's new phone).
 STORY_ID_NAMESPACE = UUID("4f0c2a52-1d8e-4b7a-9a43-6d2b5e8c1f70")
@@ -106,7 +120,7 @@ class StagedStory:
     request: PaymentRequest
 
 
-def _manifest(conn: Connection, config: PersonaConfig) -> tuple[UUID, PersonaManifest]:
+def _manifest(conn: Connection, config: PersonaConfig) -> tuple[DatasetInfo, PersonaManifest]:
     dataset = current_dataset(conn)
     if dataset is None:
         raise LookupError("the bank holds no dataset")
@@ -115,7 +129,7 @@ def _manifest(conn: Connection, config: PersonaConfig) -> tuple[UUID, PersonaMan
     ).scalar_one_or_none()
     if stored is None:
         raise LookupError(f"dataset {dataset.id} has no personas: seed one with personas")
-    return dataset.id, load_manifest(stored, config)
+    return dataset, load_manifest(stored, config)
 
 
 def _new_phone(
@@ -141,10 +155,10 @@ def _new_phone(
 def stage(conn: Connection, config: PersonaConfig, name: str, at: datetime) -> StagedStory:
     """The story's payment request for its persona (and S-2's new phone, staged)."""
     story = config.stories[name]
-    dataset_id, manifest = _manifest(conn, config)
+    dataset, manifest = _manifest(conn, config)
     customer = manifest.customers[story.customer]
     if story.new_device_os is not None:
-        device = _new_phone(conn, dataset_id, name, story, customer=customer, at=at)
+        device = _new_phone(conn, dataset.id, name, story, customer=customer, at=at)
     else:
         device = manifest.devices[story.customer][0]  # the persona's known phone
     telemetry = PhoneTelemetry(**story.telemetry.model_dump()) if story.telemetry else None
@@ -161,9 +175,18 @@ def stage(conn: Connection, config: PersonaConfig, name: str, at: datetime) -> S
     return StagedStory(customer, request)
 
 
-def _write_truth(conn: Connection, story: Story, name: str, payment_id: UUID, at: datetime) -> None:
+def _write_truth(
+    conn: Connection,
+    story: Story,
+    name: str,
+    payment_id: UUID,
+    at: datetime,
+    *,
+    more: Sequence[UUID] = (),
+    started_at: datetime | None = None,
+) -> None:
     """The story payment's ground truth: what it enacts, for the simulated customer and the
-    evaluation (docs/14 §10)."""
+    evaluation (docs/14 §10). ``more``: the story's other payments, of the same instance."""
     if story.scenario is None:
         raise ValueError(f"story {name} names no scenario for its payment's truth")
     instance = uuid5(STORY_ID_NAMESPACE, f"{payment_id}:scenario")
@@ -174,19 +197,23 @@ def _write_truth(conn: Connection, story: Story, name: str, payment_id: UUID, at
             scenario_type=story.scenario.value,
             hypothesis_key=hypothesis,
             params={"story": name},
-            started_at=at,
+            started_at=started_at or at,
             created_at=at,
         )
     )
     conn.execute(
-        payment_truth.insert().values(
-            payment_id=payment_id,
-            scenario_instance_id=instance,
-            is_fraud=hypothesis != _GENUINE,
-            hypothesis_key=hypothesis,
-            coached=story.coached,
-            created_at=at,
-        )
+        payment_truth.insert(),
+        [
+            {
+                "payment_id": paid,
+                "scenario_instance_id": instance,
+                "is_fraud": hypothesis != _GENUINE,
+                "hypothesis_key": hypothesis,
+                "coached": story.coached,
+                "created_at": at,
+            }
+            for paid in (payment_id, *more)
+        ],
     )
 
 
@@ -209,17 +236,151 @@ def _payment_body(request: PaymentRequest, job_id: UUID) -> dict[str, Any]:
     return body
 
 
+def even_split(amount_paise: int, parts: int) -> list[int]:
+    """``parts`` amounts that add up to ``amount_paise`` and differ by at most a paisa."""
+    share, rest = divmod(amount_paise, parts)
+    return [share + 1 if n < rest else share for n in range(parts)]
+
+
+@dataclass(frozen=True, slots=True)
+class Release:
+    """S-3: the story's payments, executed before T, and the complaint filed at T."""
+
+    customer_id: UUID
+    payment_ids: tuple[UUID, ...]
+    complaint_id: UUID
+    transfers: int  # the ring's onward payments scheduled
+
+
+def release(
+    conn: Connection,
+    config: PersonaConfig,
+    generator: GeneratorConfig,
+    *,
+    name: str,
+    job_id: UUID,
+    clock: Clock,
+    held: HeldPaise,
+) -> Release:
+    """Run S-3 (docs/14 §6, §10) as job ``job_id``, at the clock's now. Every id is keyed by
+    the job, so a retry finds what its first attempt wrote and writes nothing again."""
+    story = config.stories[name]
+    if story.minutes_before_t0 is None or story.complaint_channel is None:
+        raise ValueError(f"story {name} is not a payment released before a complaint")
+    if story.scenario is None:
+        raise ValueError(f"story {name} names no scenario for its payments' truth")
+    at = clock.now()
+    paid_at = at - timedelta(minutes=story.minutes_before_t0)
+    dataset, manifest = _manifest(conn, config)
+    layers = manifest.rings[story.payee]
+    payees = layers[0][: story.layer_1_payments]
+    amounts = even_split(story.amount_inr * _PAISE_PER_INR, len(payees))
+    payment_ids = tuple(
+        uuid5(STORY_ID_NAMESPACE, f"{job_id}:payment:{n}") for n in range(len(payees))
+    )
+    complaint_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:complaint")
+    ring = [a for layer in layers for a in layer]
+    banks = dict(
+        conn.execute(
+            select(accounts.c.id, accounts.c.bank_code).where(accounts.c.id.in_(ring))
+        ).all()
+    )
+    forwarder = Forwarder(
+        generator, [layers], banks, seed=dataset.seed, start=at, stream=("story", name, "flow")
+    )
+    hops = plan_flows(forwarder, zip(payees, amounts, [paid_at] * len(payees), strict=True))
+    customer = manifest.customers[story.customer]
+    result = Release(customer, payment_ids, complaint_id, len(hops))
+    if conn.execute(select(exists().where(payments.c.id == payment_ids[0]))).scalar_one():
+        return result  # a retry: its first attempt wrote everything, in one transaction
+    for payment_id, payee, amount in zip(payment_ids, payees, amounts, strict=True):
+        request = PaymentRequest(
+            payer_account_id=manifest.accounts[story.customer],
+            amount_paise=amount,
+            channel=story.channel,
+            device_id=manifest.devices[story.customer][0],
+            payee_account_id=payee,
+        )
+        initiate_payment(conn, request, paid_at, payment_id=payment_id)
+        if (
+            apply_guardian_decision(conn, payment_id, "RELEASE", paid_at)
+            is not PaymentStatus.EXECUTED
+        ):
+            raise ValueError(f"story {name}: the persona cannot fund its payment")
+    _write_truth(conn, story, name, payment_ids[0], at, more=payment_ids[1:], started_at=paid_at)
+    for n, hop in enumerate(hops):
+        row_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}")
+        payload = {
+            "payer_account_id": str(hop.payer),
+            "payee_account_id": str(hop.payee),
+            "amount_paise": hop.amount_paise,
+            "channel": hop.channel,
+        }
+        conn.execute(
+            sim_schedule.insert().values(
+                id=row_id, due_at=hop.at, kind=TRANSFER, payload=payload, created_at=at
+            )
+        )
+        conn.execute(
+            schedule_truth.insert().values(
+                schedule_id=row_id,
+                reason=MULE_FORWARDING_REASON,
+                flow=hop.flow,
+                session=hop.session,
+                created_at=at,
+            )
+        )
+    conn.execute(
+        complaints.insert().values(
+            id=complaint_id,
+            reported_at=at,
+            victim_customer_id=customer,
+            channel=story.complaint_channel,
+            category=generator.fraud.complaint_category[story.scenario.value],
+            payment_ids=list(payment_ids),
+            counterparty_account_ids=list(payees),
+            created_at=at,
+        )
+    )
+    # The tick's step 1 now, so the transfers due before T have moved (docs/14 §8); a backlog
+    # older than them moves first, as the tick would move it.
+    while len(advance_transfers(conn, clock, held=held)) == BATCH:
+        pass
+    return result
+
+
 @dataclass(frozen=True, slots=True)
 class DemoStoryJob:
     sim_engine: Engine  # as delphi_sim: it reads the persona manifest and writes ground truth
     clock: Clock
     customer: ScriptRegistry
     submit: StorySubmit
+    held: HeldPaise  # the placed liens per account (Chase's), honoured by S-3's transfers
     config: PersonaConfig = field(default_factory=load_persona_config)
+    generator: GeneratorConfig = field(default_factory=load_generator_config)
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         params = StoryParams.of(ctx.job.params)
         story = self.config.stories[params.story]
+        if story.complaint_channel is not None:  # S-3: the same in both modes
+            with self.sim_engine.begin() as conn:
+                released = release(
+                    conn,
+                    self.config,
+                    self.generator,
+                    name=params.story,
+                    job_id=ctx.job.id,
+                    clock=self.clock,
+                    held=self.held,
+                )
+            return {
+                "story": params.story,
+                "mode": params.mode,
+                "customer_id": str(released.customer_id),
+                "payment_ids": [str(p) for p in released.payment_ids],
+                "complaint_id": str(released.complaint_id),
+                "transfers_scheduled": released.transfers,
+            }
         at = self.clock.now()
         payment_id = uuid5(STORY_ID_NAMESPACE, f"{ctx.job.id}:payment")
         with self.sim_engine.begin() as conn:
@@ -248,10 +409,14 @@ def register_story_job(
     clock: Clock,
     customer: ScriptRegistry,
     submit: StorySubmit,
+    held: HeldPaise,
 ) -> None:
     """Add the `DEMO_STORY` handler. The worker's composition root wires ``submit`` to its
-    Guardian runner and ``customer`` to the simulated customer that runner's channel asks."""
+    Guardian runner, ``customer`` to the simulated customer that runner's channel asks, and
+    ``held`` to Chase's placed liens (as `SIM_TICK`'s)."""
     registry.register(
         JobType.DEMO_STORY,
-        DemoStoryJob(sim_engine=sim_engine, clock=clock, customer=customer, submit=submit),
+        DemoStoryJob(
+            sim_engine=sim_engine, clock=clock, customer=customer, submit=submit, held=held
+        ),
     )

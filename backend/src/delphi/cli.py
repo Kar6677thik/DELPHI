@@ -424,6 +424,7 @@ def worker_registry(
         clock=platform.clock,
         customer=customer,
         submit=guardian.submit,
+        held=placed_lien_totals,
     )
     register_reset_job(
         registry,
