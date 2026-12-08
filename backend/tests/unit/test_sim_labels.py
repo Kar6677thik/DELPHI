@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from pydantic import ValidationError
 
+import delphi.sim.labels as labels_module
 from delphi.sim.labels import (
     FRAUD_OTHER,
     GENUINE,
@@ -23,6 +24,7 @@ from delphi.sim.labels import (
     schedule_payment_labels,
     schedule_registry_label,
 )
+from delphi.sim.rng import keyed_rng
 from delphi.sim.scenarios import ScenarioType
 
 T0 = datetime(2026, 7, 1, 10, 0, tzinfo=UTC)
@@ -263,6 +265,51 @@ def test_the_seed_and_the_payment_id_key_the_stream(config: LabelConfig) -> None
 
     assert complaint_times(SEED) == complaint_times(SEED)
     assert complaint_times(SEED) != complaint_times(SEED + 1)
+
+
+def test_a_released_fraud_payment_reads_the_report_then_the_delay_draw(
+    config: LabelConfig,
+) -> None:
+    """The labels come from the payment's stream in its fixed order: report draw, then delay
+    draw. Pinned against the stream itself, so building it lazily (#302) changes nothing."""
+    scenario = ScenarioType.ATO
+    for i in range(200):
+        payment_id = f"pay-{i}"
+        rng = keyed_rng(SEED, "label", payment_id)
+        report_u, delay_z = rng.random(), rng.standard_normal()
+        labels = _schedule(_payment(scenario, payment_id=payment_id), config)
+        sources = [x.label_source for x in labels]
+        if report_u >= config.report_probability[scenario]:
+            assert sources == [LabelSource.NO_COMPLAINT_60D]
+            continue
+        due = T0 + config.delay(config.complaint_median_hours(scenario), delay_z)
+        complaint = next(x for x in labels if x.label_source is LabelSource.CUSTOMER_COMPLAINT)
+        assert complaint.due_at == due
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        _payment(ScenarioType.GENUINE_ROUTINE),
+        _payment(ScenarioType.ATO, PaymentDecision.HELD),
+        _payment(
+            ScenarioType.ATO,
+            PaymentDecision.HELD,
+            Resolution(LabelSource.INVESTIGATOR_DISPOSITION, "ATO", T0),
+        ),
+    ],
+)
+def test_only_a_released_fraud_payment_builds_a_stream(
+    outcome: PaymentOutcome, config: LabelConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No other case reads the draws, and a keyed stream shifts no other stream, so the
+    generator skips building it (#302)."""
+
+    def no_stream(*_: object) -> None:
+        raise AssertionError("built a label stream it does not read")
+
+    monkeypatch.setattr(labels_module, "keyed_rng", no_stream)
+    _schedule(outcome, config)
 
 
 # --------------------------------------------------------------------- registry and KB keys
