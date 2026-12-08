@@ -96,7 +96,11 @@ a task when its probe is answered, and the per-session rate limiter.
      PENDING_GUARDIAN, and `_initiate`'s rule is that no payment is left without its
      session; a 503 here would leave one, and a same-key retry would create a second
      payment, because the idempotency layer stores no response for a request that raised.
-     So a broken pool can slow a start down, but never fail it.
+     The same holds for `complete_start` inside `submit`: if it loses its worker, it runs
+     again on a thread in the api process before `submit` returns. In general, a step that
+     `submit` must finish before the POST returns is tried in the pool, and after a second
+     `BrokenProcessPool` it runs on a thread. So a broken pool can slow a start down, but
+     never fail it, and never return a session whose prior is missing.
    - `resume_all` at start-up still spawns a task for every unfinished session; the task now
      runs `complete_start` first for a CREATED session with no prior.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
