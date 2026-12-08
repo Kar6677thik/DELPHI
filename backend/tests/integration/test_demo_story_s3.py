@@ -91,16 +91,27 @@ def _entries(bank: Bank, account: UUID) -> list[tuple[Any, ...]]:
         ]
 
 
-def _assert_only_moved_by(
+def _assert_story_took_its_amount(
     bank: Bank, account: UUID, seen: list[tuple[Any, ...]], paid: list[UUID], before: int
 ) -> None:
-    """Only the story's payments moved the account during the job, each through the ledger:
-    its balance fell by exactly the story's amount, as its new entries say."""
+    """The story's payments took exactly its amount from the account, through the ledger.
+    Anything else that moved it is a scheduled transfer that fell due, which the job's catch-up
+    executes as a tick would (docs/14 §10); and the balance moved by just what the new entries
+    say."""
     old = {e[0] for e in seen}
     new = [e for e in _entries(bank, account) if e[0] not in old]
-    assert [e for e in new if e[1] not in paid] == []
-    after = _balance(bank, account)
-    assert (after - before, sum(e[2] for e in new)) == (-AMOUNT, -AMOUNT)
+    assert sum(e[2] for e in new if e[1] in paid) == -AMOUNT
+    others = {e[1] for e in new if e[1] not in paid}
+    with bank.owner.connect() as conn:
+        due = set(
+            conn.execute(
+                select(sim_schedule.c.id).where(
+                    sim_schedule.c.id.in_(others), sim_schedule.c.done_at.is_not(None)
+                )
+            ).scalars()
+        )
+    assert others == due
+    assert _balance(bank, account) - before == sum(e[2] for e in new)
 
 
 def _transfers(job_id: UUID, count: int) -> list[UUID]:
@@ -152,7 +163,7 @@ def test_s3_releases_ravis_money_to_ring_7_and_files_the_complaint(
         assert r["executed_at"] == t0 - timedelta(minutes=10)
     assert len(entries) == 2 * SPLIT and sum(e.delta_paise for e in entries) == 0
     # Only the story's payments moved Ravi's balance during the job.
-    _assert_only_moved_by(seeded, ravi, seen, paid, before)
+    _assert_story_took_its_amount(seeded, ravi, seen, paid, before)
     assert set(truth) == {("APP_INVESTMENT", True)}
 
     # Ring-7's onward transfers: the due ones have moved, the rest wait for SIM_TICK.
