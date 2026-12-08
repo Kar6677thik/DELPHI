@@ -233,7 +233,8 @@ Thresholds live in `kb/engine.yaml` under `classifiers:` (defaults below).
 - The hypothesis bar over time: one row per step, stacked to 100%, labels plus percentages
   (never colour alone).
 - The candidates table at each planning step: source, eligible / ineligible reason, cost,
-  VoI_1, net value, settle %, and selected (GREEDY/EXPLORE, propensity).
+  VoI_1, net value, settle %, and selected (GREEDY/EXPLORE, propensity, and the exploration set
+  E it was drawn from, doc 06 §10).
 - The decision with `risk_by_decision` ("Release would cost an expected ₹1,761; hold ₹6,323").
 - Baseline shadow verdicts for comparison: what B1 and B2 (doc 22 §2) would have done with this
   payment, computed when the prior is built (B2 from the same prior) and stored with the session

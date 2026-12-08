@@ -245,12 +245,14 @@ def plan_next(
         stop_reason: StopReason | None,
         selected_by: SelectedBy | None,
         propensity: float | None,
+        pool: tuple[str, ...] | None = None,
     ) -> PlanResult:
         return PlanResult(
             action=action,
             stop_reason=stop_reason,
             selected_by=selected_by,
             propensity=propensity,
+            exploration_set=pool,
             bayes_risk_paise=r,
             recommended_decision=recommended,
             risk_by_decision=risk_table,
@@ -273,12 +275,14 @@ def plan_next(
     if best_value <= profile.stop_epsilon_paise:
         return result(STOP, StopReason.NO_POSITIVE_VALUE, None, None)
 
-    ties = [k for k, v in net.items() if v >= best_value - TIE_TOLERANCE_PAISE]
+    # docs/06 §6: a negative net never wins the tie-break (#333 review), so a* is in E (§10).
+    ties = [k for k, v in net.items() if v >= max(best_value - TIE_TOLERANCE_PAISE, 0.0)]
     greedy = min(ties, key=order_key)
 
     chosen, selected_by, propensity = greedy, SelectedBy.GREEDY, None
     if phase is Phase.GUARDIAN_ACTIVE and rng is not None and profile.exploration_epsilon > 0:
         chosen, selected_by, propensity = explore(profile, net, greedy, rng)
+        return result(chosen, None, selected_by, propensity, exploration_set(profile, net, greedy))
     return result(chosen, None, selected_by, propensity)
 
 
@@ -293,10 +297,7 @@ def explore(
     Returns (chosen, selected_by, propensity). Consumes one draw, plus one more when exploring.
     """
     eps = profile.exploration_epsilon
-    greedy_tier = profile.sources[greedy].tier_rank
-    pool = sorted(
-        k for k, v in net.items() if v >= 0 and profile.sources[k].tier_rank <= greedy_tier
-    )
+    pool = exploration_set(profile, net, greedy)
     explore = bool(rng.random() < eps)
     if explore:
         chosen = pool[int(rng.integers(len(pool)))]
@@ -306,6 +307,17 @@ def explore(
         selected_by = SelectedBy.GREEDY
     propensity = (1.0 - eps) * (1.0 if chosen == greedy else 0.0) + eps / len(pool)
     return chosen, selected_by, propensity
+
+
+def exploration_set(
+    profile: CompiledProfile, net: dict[str, float], greedy: str
+) -> tuple[str, ...]:
+    """docs/06 §10: E = {net ≥ 0, tier ≤ tier(a*)}, sorted, from the float nets. The stored
+    candidates round their nets to paise, so E can't be rebuilt from them exactly (#319)."""
+    greedy_tier = profile.sources[greedy].tier_rank
+    return tuple(
+        sorted(k for k, v in net.items() if v >= 0 and profile.sources[k].tier_rank <= greedy_tier)
+    )
 
 
 def _candidates(

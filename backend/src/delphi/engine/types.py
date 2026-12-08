@@ -149,6 +149,8 @@ class PlanResult:
     stop_reason: StopReason | None
     selected_by: SelectedBy | None
     propensity: float | None
+    # docs/06 §10: E, the probes exploration chose among (sorted), set with ``propensity``
+    exploration_set: tuple[str, ...] | None
     bayes_risk_paise: float
     recommended_decision: str
     risk_by_decision: dict[str, float]

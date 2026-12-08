@@ -480,6 +480,13 @@ class GuardianService:
                     "net_value_paise": _paise(chosen.net_value_paise),
                     "cost_paise": round(src.cost_paise),
                     "posterior_before": ctx.as_dict(ctx.belief),
+                    # docs/06 §10: the planner's E, in the insert with the run's own probe, so
+                    # the 0029 CHECK sees both. Left out (SQL NULL) when nothing was randomised.
+                    **(
+                        {"exploration_set": list(plan.exploration_set)}
+                        if plan.exploration_set is not None
+                        else {}
+                    ),
                 },
             )
             # Adding a run leaves the session row as it was.

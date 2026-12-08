@@ -220,6 +220,21 @@ def test_a_tie_made_by_rounding_is_a_rebuild_mismatch() -> None:
     assert rounds.probes == () and rounds.rebuild_mismatch == 1
 
 
+def test_an_empty_rebuilt_e_is_a_rebuild_mismatch_not_a_division_by_zero() -> None:
+    # #333 review: with a stop threshold of 0 the planner picks between A and B (tier 2, nets
+    # 0.25 and 0.125) and leaves out C (tier 1, −0.625). Stored as 0, 0 and −1, the rebuild's
+    # tie-break makes C a*, and E = {net ≥ 0, tier ≤ 1} is empty. An EXPLORE row skips the
+    # GREEDY check, so it reached ε / |E| and divided by zero.
+    row = _row(
+        {"A": 0.25, "B": 0.125, "C": -0.625}, {"A": 2, "B": 2, "C": 1}, "B", "EXPLORE", EPS / 2
+    )
+    assert [c["net_value_paise"] for c in row.run["candidates"]] == [0, 0, -1]
+    with pytest.raises(RebuildMismatchError, match="rebuilt E is empty"):
+        logged_probe(row.session_id, row.run, row.label, row.tier_rank, row.epsilon)
+    rounds = collect_rounds([row])  # the row is left out and counted, not fatal
+    assert rounds.probes == () and rounds.rebuild_mismatch == 1
+
+
 def test_the_rebuild_reproduces_the_engines_explore(guardian: CompiledProfile) -> None:
     """The engine's own `explore()`, on nets the rounding leaves exact: `logged_probe`
     rebuilds its pool, a* and propensity, for greedy and explored rounds alike."""
