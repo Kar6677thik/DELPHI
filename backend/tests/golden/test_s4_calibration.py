@@ -12,7 +12,8 @@ Each S-4 victim's payment is inserted into the bank, read back with the live
 payments score an anomaly percentile q below doc 06 §11's 0.90 ramp, so the prior opens almost
 no UNEXPLAINED mass (and with q at 0.99 the share is still 0.47). The owner chose to keep the
 failure visible (#36, 7 Dec decision): the check is ``xfail(strict=True)``, so CI says the day it
-starts passing, and the q question is #359. Never lower ``REQUIRED_SHARE`` to make it pass.
+starts passing, and the q question is #359. Only the shortfall (``S4Shortfall``) is expected; any
+other error fails. Never lower ``REQUIRED_SHARE`` to make it pass.
 
 Training on `demo` takes minutes, so the check is `slow` (nightly). PR CI runs the same
 pipeline on the `test` prior as a smoke check that asserts only that it runs.
@@ -73,6 +74,19 @@ KNOWN_FAILURE = (
     "TD-6: on the demo prior 3 of 15 collect-refund sessions reach the threshold; most score q "
     "below the 0.90 ramp (doc 06 §11). Owner decision on #36 (7 Dec); the q question is #359"
 )
+
+
+class S4Shortfall(Exception):
+    """The known failure itself: fewer than ``REQUIRED_SHARE`` of the sessions reach the
+    threshold. Only this is expected (``xfail(raises=...)``): a setup, database, training or
+    scoring error stays a failure."""
+
+
+def check_share(results: list[float], threshold: float) -> None:
+    share = sum(p >= threshold for p in results) / len(results)
+    if share < REQUIRED_SHARE:
+        raise S4Shortfall(f"share {share:.2f} < {REQUIRED_SHARE}: {results}")
+
 
 # (p_model, anomaly percentile q) for one session.
 PriorInputs = tuple[Mapping[str, float], float]
@@ -278,18 +292,31 @@ def sensing_prior(sensing: Sensing) -> PriorFn:
 
 
 @pytest.mark.slow
-@pytest.mark.xfail(strict=True, reason=KNOWN_FAILURE)
+@pytest.mark.xfail(strict=True, raises=S4Shortfall, reason=KNOWN_FAILURE)
 def test_s4_collect_refund_sessions_reach_unexplained(
     kb: KnowledgeBase, guardian: CompiledProfile, demo_sensing: Sensing
 ) -> None:
     """ENG-S4 (docs/21 §3): on the `demo` prior, as docs/14 §5.4 specifies."""
-    threshold = kb.config.engine.unexplained_routing_threshold
     results = run_collect_refund_sessions(
         guardian, load_response_models(), sensing_prior(demo_sensing)
     )
     print("S-4 P(UNEXPLAINED) on the demo prior:", [round(p, 3) for p in results])
-    share = sum(p >= threshold for p in results) / len(results)
-    assert share >= REQUIRED_SHARE, results
+    check_share(results, kb.config.engine.unexplained_routing_threshold)
+
+
+def test_only_the_shortfall_is_the_expected_failure() -> None:
+    """#386 review: the known failure covers the share falling short, and nothing else. An
+    xfail without ``raises`` would also pass off a missing database or a training error."""
+    marks = [
+        m
+        for m in getattr(test_s4_collect_refund_sessions_reach_unexplained, "pytestmark", [])
+        if m.name == "xfail"
+    ]
+    assert len(marks) == 1 and marks[0].kwargs.get("raises") is S4Shortfall, marks
+    assert marks[0].kwargs.get("strict") is True
+    with pytest.raises(S4Shortfall):
+        check_share([0.5] * 3 + [0.1] * 12, 0.35)  # 0.20, the measured share
+    check_share([0.5] * 11 + [0.1] * 4, 0.35)  # 0.73 passes
 
 
 def test_s4_pipeline_runs_on_the_test_prior(

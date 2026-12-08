@@ -311,11 +311,15 @@ merchant; amounts ₹2,000–₹50,000. KB v1 has no typology for it, so these s
 high P(UNEXPLAINED), because `BELIEVES_RECEIVING_MONEY` has likelihood 0.01 under every known
 hypothesis and 0.25 under ∅.
 
-**Known failure ([TD-6](tech-debt.md)).** Measured on `demo`, 3 of 15 of these sessions reach
-P(UNEXPLAINED) ≥ 0.35 (ENG-S4 wants 70%): most payments score an anomaly percentile q below doc
-06 §11's ramp, so the prior opens almost no UNEXPLAINED mass. Until that is fixed (#359), the
-demo must not promise that the collect-refund sessions reach the Scout queue, nor a cluster of
-≥ 10 in step 1.
+**Known failure ([TD-6](tech-debt.md)).** In the ENG-S4 calibration harness
+(`backend/tests/golden/test_s4_calibration.py`), 3 of 15 sessions reach P(UNEXPLAINED) ≥ 0.35
+(ENG-S4 wants 70%). That is a harness measurement, not one of the live demo. It uses 15
+synthetic collect-refund payments, scored with the sensing models trained on `demo`. The answers
+are drawn from the response model. It does not run the passive BENEFICIARY_INTEL and
+COUNTERPARTY_PHONE_RISK probes that the Guardian can run. Most payments score an anomaly
+percentile q below doc 06 §11's ramp, so the prior opens almost no UNEXPLAINED mass. Until
+that is fixed (#359), the demo must not promise that the collect-refund sessions reach the
+Scout queue, nor a cluster of ≥ 10 in step 1.
 
 Script:
 
