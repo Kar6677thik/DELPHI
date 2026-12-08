@@ -1,5 +1,6 @@
-"""A crashed Guardian step worker costs a retry, not the sessions (ADR-0016 point 4, #285), on
-a real database. ``BreakingSteps`` makes a chosen step raise ``BrokenProcessPool`` the way a
+"""The Guardian step pool (ADR-0016, #285) on a real database: a session runs to the same
+decision with its steps in worker processes, and a crashed step worker costs a retry, not the
+sessions (point 4). ``BreakingSteps`` makes a chosen step raise ``BrokenProcessPool`` the way a
 dead pool worker does, before or after the step committed."""
 
 from __future__ import annotations
@@ -7,6 +8,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Callable, Iterator
 from concurrent.futures.process import BrokenProcessPool
+from functools import partial
 from typing import Any
 from uuid import UUID
 
@@ -15,7 +17,7 @@ from sqlalchemy import select, update
 
 from delphi.guardian.runner import AnswerBoard, SessionRunner
 from delphi.guardian.service import GuardianService, PlanOutcome
-from delphi.guardian.steps import ThreadSteps
+from delphi.guardian.steps import PoolSteps, ThreadSteps, install_service
 from delphi.guardian.store import (
     GuardianSessionRecord,
     Runner,
@@ -24,15 +26,77 @@ from delphi.guardian.store import (
     TerminalReason,
 )
 from delphi.guardian.tables import guardian_sessions
+from delphi.platform.clock import FixedClock
+from delphi.platform.db import make_session_factory
+from delphi.probes.api import passive_executor
 
+from ._db import engine_as
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
 from .test_guardian_runner import ScriptedCustomer
-from .test_guardian_service import Env, make_env
+from .test_guardian_service import OTP_KEY, T0, Env, fetchers, make_env
 
 
 @pytest.fixture
 def env(create_database: Callable[[], str]) -> Iterator[Env]:
     yield from make_env(create_database)
+
+
+@pytest.fixture
+def pooled(create_database: Callable[[], str]) -> Iterator[tuple[Env, str]]:
+    """The env, and its database's URL for the pool workers to connect to."""
+    urls: list[str] = []
+
+    def remembered() -> str:
+        urls.append(create_database())
+        return urls[0]
+
+    for env in make_env(remembered):
+        yield env, urls[0]
+
+
+def _install_kamala(url: str) -> None:
+    """A pool worker's service, built as ``Env.service`` builds the api's: the same database
+    (as the api's role), the story prior, the scripted passive adapters."""
+    app = engine_as(url, "delphi_app")
+    service = GuardianService(
+        make_session_factory(app),
+        FixedClock(T0),
+        story_prior(KAMALA_PRIOR),
+        {k: v for k, v in fetchers(KAMALA_PASSIVE).items() if k != "_release"},
+        passive_executor(threads=2),
+        otp_key=OTP_KEY,
+        explore=False,
+    )
+    install_service(lambda: service)
+
+
+def test_a_session_runs_to_the_same_decision_with_its_steps_in_a_pool(
+    pooled: tuple[Env, str],
+) -> None:
+    """ADR-0016 point 6: start, the passive claim and apply, and plan run in worker processes
+    that each built their own service; the api keeps the task, the probes and the answers."""
+    env, url = pooled
+    steps = PoolSteps(2, partial(_install_kamala, url))
+
+    async def scenario() -> tuple[list[str], Any]:
+        service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+        board = AnswerBoard()
+        customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+        runner = SessionRunner(
+            service, customer, board, env.sessions, env.clock, runner=Runner.API, steps=steps
+        )
+        created = await runner.submit(env.payment(480_000), mode=SessionMode.LIVE)
+        task = runner.task(created.id)
+        assert task is not None
+        return customer.asked, await asyncio.wait_for(task, 120)
+
+    try:
+        asked, decided = asyncio.run(scenario())
+    finally:
+        steps.shutdown()
+    assert steps.rebuilds == 0
+    assert asked[:2] == ["PURPOSE_QUESTION", "SPELL_BREAKER_DIGITAL_ARREST"]  # as on threads
+    assert decided.decision == "PROTECTIVE_HOLD"
 
 
 class BreakingSteps(ThreadSteps):
