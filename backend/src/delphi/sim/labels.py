@@ -145,13 +145,14 @@ def schedule_payment_labels(
     """The labels a payment will receive, by docs/14 §7, in due order.
 
     The draws come from the payment's own stream, keyed by ``seed`` (the profile seed, docs/14
-    §2) and its id, and both are made for every payment. So a payment gets the same report and
-    delay draws whatever was decided for any other payment: policies being compared share
-    their randomness (docs/22 §1). ``maturity_days`` is the profile's
+    §2) and its id, always the report draw first, then the delay draw. So a payment gets the
+    same report and delay draws whatever was decided for any other payment: policies being
+    compared share their randomness (docs/22 §1). The stream is built only for a released
+    fraud payment, the one case that reads the draws: no other stream depends on it, so
+    skipping it elsewhere changes no label (#302: building a stream per payment was a sixth
+    of the generator's time). ``maturity_days`` is the profile's
     ``no_complaint_maturity_days``.
     """
-    rng = keyed_rng(seed, "label", outcome.payment_id)
-    report_u, delay_z = rng.random(), rng.standard_normal()
 
     def label(key: str, source: LabelSource, due: datetime) -> ScheduledLabel:
         return ScheduledLabel(SubjectType.PAYMENT, outcome.payment_id, key, source, due)
@@ -175,6 +176,8 @@ def schedule_payment_labels(
     truth = ground_truth_key(outcome.scenario)
     if truth == GENUINE:
         return [matured]
+    rng = keyed_rng(seed, "label", outcome.payment_id)
+    report_u, delay_z = rng.random(), rng.standard_normal()
     if report_u >= config.report_probability[outcome.scenario]:
         return [matured]  # never reported: a wrong GENUINE label, by design
     complaint = label(
