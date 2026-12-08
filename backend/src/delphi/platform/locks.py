@@ -33,6 +33,8 @@ KB_LIFECYCLE_LOCK_KEY = 59  # entering shadow, promotion, rollback: one at a tim
 LEARNING_REQUEST_LOCK_KEY = 60  # queuing RUN_LEARNING: one learning run at a time (docs/12 §2)
 LEARNING_RUN_LOCK_KEY = 61  # running RUN_LEARNING: one run reads and records at a time
 SIM_TICK_LOCK_KEY = 62  # SIM_TICK's transfers: one tick at a time, so they run in due order
+STORY_S3_LOCK_KEY = 63  # DEMO_STORY S3: one run at a time, so it runs once per seed (docs/14 §10)
+PROBE_YIELD_LOCK_KEY = 64  # PROBE_YIELD_DAILY: one refresh of probe_yield_daily at a time
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -55,4 +57,6 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "learning_request": LEARNING_REQUEST_LOCK_KEY,
     "learning_run": LEARNING_RUN_LOCK_KEY,
     "sim_tick": SIM_TICK_LOCK_KEY,
+    "story_s3": STORY_S3_LOCK_KEY,
+    "probe_yield": PROBE_YIELD_LOCK_KEY,
 }

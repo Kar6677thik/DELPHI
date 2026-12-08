@@ -1,7 +1,7 @@
 """Indexes for the Overview's Guardian KPIs and the session monitor's filters (docs/17 §5, #129).
 
 Revision ID: 0031
-Revises: 0029
+Revises: 0030
 Create Date: 2026-12-08
 
 #129 measured the hot queries with EXPLAIN (ANALYZE, BUFFERS) on the `demo` bank. They all run in
@@ -26,7 +26,6 @@ docs/17 §5 records the measurements. Expand/contract (docs/17 §1): this migrat
 indexes, each built `CONCURRENTLY` so the Guardian's writes are not blocked. As in 0027, an
 INVALID index left by a failed concurrent build is dropped first, then built afresh.
 
-0031, not 0030: open PR #388 takes 0030. Whichever lands second repoints its `down_revision`.
 """
 
 from __future__ import annotations
@@ -34,7 +33,7 @@ from __future__ import annotations
 from alembic import op
 
 revision = "0031"
-down_revision = "0029"
+down_revision = "0030"
 branch_labels = None
 depends_on = None
 

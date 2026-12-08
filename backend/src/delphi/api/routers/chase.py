@@ -14,7 +14,7 @@ from http import HTTPStatus
 from typing import Annotated, Any
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request, Response
+from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
@@ -34,6 +34,7 @@ from delphi.chase.api import (
     close_operation,
     create_operation,
     liens,
+    list_complaints,
     operation_graph,
     release_lien,
 )
@@ -247,6 +248,47 @@ def start_chase(
     if reply.status_code == HTTPStatus.CREATED:
         reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
     return reply
+
+
+class ComplaintView(BaseModel):
+    """docs/16: a complaint and the newest chase started from it (null until one is)."""
+
+    id: UUID
+    victim_customer_id: UUID
+    channel: str
+    category: str
+    reported_at: datetime
+    payment_ids: list[UUID]
+    operation_id: UUID | None
+
+
+#: docs/16: the most complaints one read returns.
+MAX_COMPLAINTS = 200
+
+
+@router.get("/chase/complaints")
+def read_complaints(
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+    victim_customer_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_COMPLAINTS)] = 50,
+) -> list[ComplaintView]:
+    """docs/10 §8: the complaints an investigator can start a chase from, newest first, each
+    with the chase already started from it; ``victim_customer_id`` narrows to one customer."""
+    with _platform(request).sessions() as session:
+        found = list_complaints(session, victim_customer_id=victim_customer_id, limit=limit)
+    return [
+        ComplaintView(
+            id=f.id,
+            victim_customer_id=f.victim_customer_id,
+            channel=f.channel,
+            category=f.category,
+            reported_at=f.reported_at,
+            payment_ids=list(f.payment_ids),
+            operation_id=f.operation_id,
+        )
+        for f in found
+    ]
 
 
 @router.get("/chase/operations/{operation_id}")

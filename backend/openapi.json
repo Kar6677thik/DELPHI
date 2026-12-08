@@ -2249,6 +2249,73 @@
         }
       }
     },
+    "/api/v1/chase/complaints": {
+      "get": {
+        "tags": [
+          "chase"
+        ],
+        "summary": "Read Complaints",
+        "description": "docs/10 §8: the complaints an investigator can start a chase from, newest first, each\nwith the chase already started from it; ``victim_customer_id`` narrows to one customer.",
+        "operationId": "read_complaints_api_v1_chase_complaints_get",
+        "parameters": [
+          {
+            "name": "victim_customer_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Victim Customer Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ComplaintView"
+                  },
+                  "title": "Response Read Complaints Api V1 Chase Complaints Get"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/chase/operations/{operation_id}": {
       "get": {
         "tags": [
@@ -4039,6 +4106,38 @@
         }
       }
     },
+    "/api/v1/learning/probe-yield": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Probe Yield",
+        "description": "docs/12 §5's daily yields and ``PROBE_YIELD_DEGRADED`` alerts, over the window the drift\ndetector reads for today: ``recent_days + baseline_days`` UTC days, oldest first. The rows\nare as the last ``PROBE_YIELD_DAILY`` job wrote them; the alerts are computed from them on\neach request, one per source and day it was degraded.",
+        "operationId": "read_probe_yield_api_v1_learning_probe_yield_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProbeYieldView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -5580,6 +5679,65 @@
         ],
         "title": "ClusterView"
       },
+      "ComplaintView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "victim_customer_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Victim Customer Id"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "category": {
+            "type": "string",
+            "title": "Category"
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reported At"
+          },
+          "payment_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "title": "Payment Ids"
+          },
+          "operation_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Operation Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "victim_customer_id",
+          "channel",
+          "category",
+          "reported_at",
+          "payment_ids",
+          "operation_id"
+        ],
+        "title": "ComplaintView",
+        "description": "docs/16: a complaint and the newest chase started from it (null until one is)."
+      },
       "CoolingOffAnswer": {
         "properties": {
           "cooling_off": {
@@ -5659,6 +5817,36 @@
           "role"
         ],
         "title": "CreateUser"
+      },
+      "DailyYieldView": {
+        "properties": {
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N",
+            "description": "Guardian's COMPLETED probe runs of this source that UTC day"
+          },
+          "mean_info_yield_bits": {
+            "type": "number",
+            "title": "Mean Info Yield Bits"
+          }
+        },
+        "type": "object",
+        "required": [
+          "source_key",
+          "day",
+          "n",
+          "mean_info_yield_bits"
+        ],
+        "title": "DailyYieldView"
       },
       "DatasetRequest": {
         "properties": {
@@ -8313,7 +8501,7 @@
           },
           "amount_paise": {
             "type": "integer",
-            "maximum": 1000000000.0,
+            "maximum": 10000000000.0,
             "exclusiveMinimum": 0.0,
             "title": "Amount Paise"
           },
@@ -9209,6 +9397,49 @@
           "completed_at"
         ],
         "title": "ProbeRunView"
+      },
+      "ProbeYieldView": {
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "title": "As Of"
+          },
+          "first_day": {
+            "type": "string",
+            "format": "date",
+            "title": "First Day"
+          },
+          "today": {
+            "type": "string",
+            "format": "date",
+            "title": "Today",
+            "description": "the UTC day of the platform clock (the sim clock in DEMO)"
+          },
+          "days": {
+            "items": {
+              "$ref": "#/components/schemas/DailyYieldView"
+            },
+            "type": "array",
+            "title": "Days"
+          },
+          "alerts": {
+            "items": {
+              "$ref": "#/components/schemas/YieldAlertView"
+            },
+            "type": "array",
+            "title": "Alerts"
+          }
+        },
+        "type": "object",
+        "required": [
+          "as_of",
+          "first_day",
+          "today",
+          "days",
+          "alerts"
+        ],
+        "title": "ProbeYieldView"
       },
       "Problem": {
         "properties": {
@@ -10447,6 +10678,47 @@
           "original"
         ],
         "title": "VariantView"
+      },
+      "YieldAlertView": {
+        "properties": {
+          "alert": {
+            "type": "string",
+            "title": "Alert"
+          },
+          "source_key": {
+            "type": "string",
+            "title": "Source Key"
+          },
+          "day": {
+            "type": "string",
+            "format": "date",
+            "title": "Day"
+          },
+          "recent_mean": {
+            "type": "number",
+            "title": "Recent Mean",
+            "description": "observation-weighted mean over the recent days (7) ending on day"
+          },
+          "baseline_mean": {
+            "type": "number",
+            "title": "Baseline Mean",
+            "description": "observation-weighted mean over the baseline days (28) before those"
+          },
+          "recent_count": {
+            "type": "integer",
+            "title": "Recent Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "alert",
+          "source_key",
+          "day",
+          "recent_mean",
+          "baseline_mean",
+          "recent_count"
+        ],
+        "title": "YieldAlertView"
       }
     }
   }

@@ -150,7 +150,13 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
 8. A complaint never starts a chase automatically in the live app (an investigator decides).
    The evaluation harness starts one for every executed fraud with a complaint (doc 22 §4).
    Story S-3's runner files the complaint and starts no chase: the investigator starts it from
-   the complaint (owner decision 2026-12-08, #116).
+   the complaint (owner decision 2026-12-08, #116). On `/admin`, the S-3 row's "Stage the
+   story" runs the job. The row reads Ravi's newest complaint from `GET /chase/complaints`
+   (owner decision 2026-12-08, #403): with none, it offers "Stage the story"; with one and no
+   chase yet, "Start chase", which sends `POST /chase/operations` `{complaint_id}` (with an
+   idempotency key per complaint) and opens `/chase/:id`; with a chase, "Open the chase". It
+   reads the bank, not the job history, so it holds after leaving the page, after a reset from
+   anywhere, and after a retried job.
 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores
