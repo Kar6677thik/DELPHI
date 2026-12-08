@@ -1,7 +1,7 @@
 """The daily probe yields (docs/12 §5, docs/17, #356).
 
-Revision ID: 0029
-Revises: 0028
+Revision ID: 0030
+Revises: 0029
 Create Date: 2026-12-08
 
 `PROBE_YIELD_DAILY` stores one row per source and UTC day: the number of Guardian's completed
@@ -17,8 +17,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0029"
-down_revision = "0028"
+revision = "0030"
+down_revision = "0029"
 branch_labels = None
 depends_on = None
 
