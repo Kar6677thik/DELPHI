@@ -173,7 +173,12 @@ class Forwarder:
 def plan_flows(forwarder: Forwarder, credits: Iterable[tuple[UUID, int, datetime]]) -> list[Hop]:
     """Every payment that moves ``credits`` (account, amount, when) down their rings, each
     payment taken as made in full, in due order. A demo story schedules them all at once
-    (docs/14 §10): what a lien holds back at run time is the live tick's (docs/14 §8)."""
+    (docs/14 §10): what a lien holds back at run time is the live tick's (docs/14 §8).
+
+    ``forwarder`` must be fresh: flow ``n`` draws from the ``n``-th stream, so a forwarder
+    that has already planned (or failed part-way) would give a retry another schedule."""
+    if forwarder.flows:
+        raise ValueError("plan_flows needs a fresh Forwarder: this one has already planned")
     queue: list[tuple[datetime, int, Hop]] = []
     order = 0
 
