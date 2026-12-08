@@ -16,10 +16,10 @@ import {
   isFinished,
   resetOutcome,
   STORIES,
-  stagedComplaint,
   useJob,
   useResetDemo,
   useRunStory,
+  useStagedComplaint,
 } from '../api/demo';
 import { useStatus } from '../api/overview';
 import type { DatasetRequest, JobStatus, JobType, JobView, StatusView } from '../api/types';
@@ -380,10 +380,13 @@ function DemoStories({ ready }: { ready: boolean }) {
 function ChaseStory({ ready }: { ready: boolean }) {
   const run = useRunStory();
   const job = useJob(run.data?.id ?? null);
-  const complaintId = stagedComplaint(job.data);
+  // From the server, not this page's state: it outlives the page and ends with a reset.
+  const staged = useStagedComplaint();
+  const complaintId = staged.complaintId;
   const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
   // A finished job that staged nothing: it failed (or was cancelled).
-  const failed = job.data && isFinished(job.data) && complaintId === null ? job.data : null;
+  const failed =
+    job.data && isFinished(job.data) && job.data.status !== 'SUCCEEDED' ? job.data : null;
   return (
     <li className="py-4 first:pt-0 last:pb-0">
       <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
@@ -395,7 +398,8 @@ function ChaseStory({ ready }: { ready: boolean }) {
           <button
             type="button"
             className={complaintId ? SECONDARY : PRIMARY}
-            disabled={staging || !ready}
+            // Once per seed (docs/14 §10): staged already, it waits for a demo reset.
+            disabled={staging || !ready || staged.loading || complaintId !== null}
             onClick={() => {
               run.mutate({ story: CHASE_STORY.name, mode: 'autoplay' });
             }}

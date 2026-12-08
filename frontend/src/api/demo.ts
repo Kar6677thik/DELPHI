@@ -1,10 +1,11 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useEffect } from 'react';
 
 import { ADMIN_QUERY_KEY } from './admin';
 import { apiFetch, getJson } from './client';
 import { type PaymentDraft, type Situation, situationOf } from './phone';
 import type { components } from './schema';
-import type { JobView } from './types';
+import type { JobPage, JobView } from './types';
 
 type Schemas = components['schemas'];
 
@@ -65,17 +66,60 @@ export function useRunStory() {
   });
 }
 
-/** `GET /jobs/{id}`, read again every second until the job finishes. */
+/** The job lists under the Admin key: a finished job (a story staged, a reset) changes them. */
+const JOB_LISTS_KEY = [...ADMIN_QUERY_KEY, 'jobs'] as const;
+
+/**
+ * `GET /jobs/{id}`, read again every second until the job finishes; then the job lists are
+ * read again, so what they derive (such as the staged S-3 complaint) follows.
+ */
 export function useJob(id: string | null) {
-  return useQuery({
+  const client = useQueryClient();
+  const job = useQuery({
     queryKey: [...ADMIN_QUERY_KEY, 'job', id],
     queryFn: () => getJson<JobView>(`/jobs/${encodeURIComponent(id ?? '')}`),
     enabled: id !== null,
     refetchInterval: (query) => {
-      const job = query.state.data;
-      return job && isFinished(job) ? false : JOB_POLL_MS;
+      const data = query.state.data;
+      return data && isFinished(data) ? false : JOB_POLL_MS;
     },
   });
+  const finished = job.data !== undefined && isFinished(job.data);
+  useEffect(() => {
+    if (finished) void client.invalidateQueries({ queryKey: JOB_LISTS_KEY });
+  }, [client, finished, id]);
+  return job;
+}
+
+/** How many succeeded `DEMO_STORY` jobs are searched for the newest S-3. */
+const STAGED_SEARCH_LIMIT = 50;
+
+/**
+ * The complaint S-3 staged since the last demo reset, read from the server's jobs (#400
+ * review), so it survives leaving Admin and is gone once a reset deletes it: the newest
+ * succeeded S-3 job, unless a reset succeeded after it. `loading` until both lists are read.
+ */
+export function useStagedComplaint(): { complaintId: string | null; loading: boolean } {
+  const stories = useQuery({
+    queryKey: [...JOB_LISTS_KEY, 'staged', 'DEMO_STORY'],
+    queryFn: () =>
+      getJson<JobPage>(
+        `/jobs?type=DEMO_STORY&status=SUCCEEDED&limit=${String(STAGED_SEARCH_LIMIT)}`,
+      ),
+  });
+  const resets = useQuery({
+    queryKey: [...JOB_LISTS_KEY, 'staged', 'DEMO_RESET'],
+    queryFn: () => getJson<JobPage>('/jobs?type=DEMO_RESET&status=SUCCEEDED&limit=1'),
+  });
+  if (!stories.data || !resets.data) {
+    return { complaintId: null, loading: true };
+  }
+  const story = stories.data.items.find((j) => stagedComplaint(j) !== null);
+  const reset = resets.data.items[0];
+  if (!story || (reset && Date.parse(reset.created_at) > Date.parse(story.created_at))) {
+    return { complaintId: null, loading: false };
+  }
+  return { complaintId: stagedComplaint(story), loading: false };
 }
 
 /** An interactive story, staged on the phone: who pays, what, and around them. */

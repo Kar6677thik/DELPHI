@@ -42,10 +42,11 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, exists, select
+from sqlalchemy import Connection, Engine, exists, func, select
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobType
+from delphi.platform.locks import STORY_S3_LOCK_KEY
 from delphi.sim.api import (
     RUNNABLE_STORIES,
     DatasetInfo,
@@ -291,6 +292,9 @@ def release(
     hops = plan_flows(forwarder, zip(payees, amounts, [paid_at] * len(payees), strict=True))
     customer = manifest.customers[story.customer]
     result = Release(customer, payment_ids, complaint_id, len(hops))
+    # Before both checks: a second run waits for the first to commit, then sees its payments
+    # and is refused; a retry still finds its own (#400 review).
+    conn.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
     if conn.execute(select(exists().where(payments.c.id == payment_ids[0]))).scalar_one():
         return result  # a retry: its first attempt wrote everything, in one transaction
     p = payments.c
@@ -299,6 +303,8 @@ def release(
             p.payer_account_id == manifest.accounts[story.customer],
             p.payee_account_id.in_(payees),
             p.origin == DEMO_ORIGIN,
+            # Only money that moved: a cancelled phone payment to the ring is no run.
+            p.status == PaymentStatus.EXECUTED.value,
         )
     )
     if conn.execute(ran).scalar_one():
