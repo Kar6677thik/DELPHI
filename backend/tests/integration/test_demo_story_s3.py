@@ -69,6 +69,40 @@ def _balance(bank: Bank, account: UUID) -> int:
         )
 
 
+def _entries(bank: Bank, account: UUID) -> list[tuple[Any, ...]]:
+    """The account's ledger entries, each with its payment's channel, origin, ends and time."""
+    with bank.owner.connect() as conn:
+        return [
+            tuple(r)
+            for r in conn.execute(
+                select(
+                    ledger_entries.c.id,
+                    ledger_entries.c.payment_id,
+                    ledger_entries.c.delta_paise,
+                    ledger_entries.c.at,
+                    payments.c.channel,
+                    payments.c.origin,
+                    payments.c.payer_account_id,
+                    payments.c.payee_account_id,
+                )
+                .join(payments, payments.c.id == ledger_entries.c.payment_id, isouter=True)
+                .where(ledger_entries.c.account_id == account)
+            )
+        ]
+
+
+def _assert_only_moved_by(
+    bank: Bank, account: UUID, seen: list[tuple[Any, ...]], paid: list[UUID], before: int
+) -> None:
+    """Only the story's payments moved the account during the job, each through the ledger:
+    its balance fell by exactly the story's amount, as its new entries say."""
+    old = {e[0] for e in seen}
+    new = [e for e in _entries(bank, account) if e[0] not in old]
+    assert [e for e in new if e[1] not in paid] == []
+    after = _balance(bank, account)
+    assert (after - before, sum(e[2] for e in new)) == (-AMOUNT, -AMOUNT)
+
+
 def _transfers(job_id: UUID, count: int) -> list[UUID]:
     return [uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}") for n in range(count)]
 
@@ -91,6 +125,7 @@ def test_s3_releases_ravis_money_to_ring_7_and_files_the_complaint(
     ring = manifest.rings["RING_7"]
     t0 = seeded.clock.now()
     before = _balance(seeded, ravi)
+    seen = _entries(seeded, ravi)
     job = run_s3(seeded, mode)
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
     result = job["result"]
@@ -116,7 +151,8 @@ def test_s3_releases_ravis_money_to_ring_7_and_files_the_complaint(
         assert r["payer_account_id"] == ravi and r["amount_paise"] == AMOUNT // SPLIT
         assert r["executed_at"] == t0 - timedelta(minutes=10)
     assert len(entries) == 2 * SPLIT and sum(e.delta_paise for e in entries) == 0
-    assert _balance(seeded, ravi) == before - AMOUNT
+    # Only the story's payments moved Ravi's balance during the job.
+    _assert_only_moved_by(seeded, ravi, seen, paid, before)
     assert set(truth) == {("APP_INVESTMENT", True)}
 
     # Ring-7's onward transfers: the due ones have moved, the rest wait for SIM_TICK.
