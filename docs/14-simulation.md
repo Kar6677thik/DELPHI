@@ -728,6 +728,9 @@ transaction, with T the job's now:
   backlog) are executed, honouring placed liens. A tick already running at that moment moves them
   instead, at most 10 s later.
 - **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
+- **Once per seed:** S-3 refuses to run again before a demo reset. A second run would date
+  its credits before the first run's onward debits, whose stored balances leave them out, and
+  the trace would split the taint wrongly.
 - **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
   everything is written in one transaction. So a retry finds the first payment and writes nothing.
 - **The result** names the story, the mode, the customer, `payment_ids`, `complaint_id` and

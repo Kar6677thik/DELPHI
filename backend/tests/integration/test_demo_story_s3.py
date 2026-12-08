@@ -239,3 +239,31 @@ def test_a_retried_s3_job_writes_nothing_new(seeded: Bank) -> None:  # noqa: F81
             ).scalar_one()
             == SPLIT
         )
+
+
+def test_s3_runs_once_per_seed(seeded: Bank) -> None:  # noqa: F811
+    """A second run before a reset is refused and writes nothing: its credits would be dated
+    before the first run's onward debits and skew the trace (#395 review)."""
+    assert run_s3(seeded)["status"] == JobStatus.SUCCEEDED
+    sizes = _sizes(seeded)
+    handler = DemoStoryJob(
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    with seeded.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            seeded.clock,
+            JobType.DEMO_STORY,
+            idempotency_key="s3-again",
+            params={"story": "S3", "mode": "autoplay"},
+        )
+    with seeded.sessions() as s:
+        row = s.execute(select(jobs).where(jobs.c.id == queued.job_id)).one()
+    ctx = JobContext(job=Job.from_row(row), queue=seeded.queue, worker_id=WORKER)
+    with pytest.raises(ValueError, match="reset the demo first"):
+        handler(ctx)
+    assert _sizes(seeded) == sizes
