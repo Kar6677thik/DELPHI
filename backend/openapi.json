@@ -8375,7 +8375,7 @@
           },
           "amount_paise": {
             "type": "integer",
-            "maximum": 1000000000.0,
+            "maximum": 10000000000.0,
             "exclusiveMinimum": 0.0,
             "title": "Amount Paise"
           },
