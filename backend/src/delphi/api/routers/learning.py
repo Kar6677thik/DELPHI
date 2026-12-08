@@ -17,7 +17,8 @@ refresh is cut off after ``trace_analytics_statement_timeout_ms``. So the analyt
 the threads or the database that sign-in and cases need. A refresh reads one snapshot (a
 read-only REPEATABLE READ transaction), so its figures always agree with each other.
 
-The OPE table and the probe-yield chart arrive with their own endpoints.
+``GET /learning/probe-yield`` (#356): docs/12 §5's daily yields and drift alerts. The OPE table
+arrives with its own endpoint.
 """
 
 from __future__ import annotations
@@ -28,13 +29,13 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Annotated, Any
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
@@ -42,7 +43,13 @@ from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempot
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.jobs import JobView
 from delphi.api.security import Permission, Principal, require
-from delphi.learning.api import get_learning_run, request_learning_run
+from delphi.learning.api import (
+    DriftConfig,
+    get_learning_run,
+    probe_yield,
+    request_learning_run,
+    utc_day,
+)
 from delphi.navigator.api import TraceAnalytics, trace_analytics
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.jobs import get_job
@@ -359,3 +366,71 @@ async def read_trace_analytics(
         return cached
     await _wait_to_refresh(state.refreshing, platform.settings.trace_analytics_wait_s)
     return await _run_refresh(platform, state, days)
+
+
+# ------------------------------------------------------------------------- probe yield
+
+
+class DailyYieldView(BaseModel):
+    source_key: str
+    day: date
+    n: int = Field(description="Guardian's COMPLETED probe runs of this source that UTC day")
+    mean_info_yield_bits: float
+
+
+class YieldAlertView(BaseModel):
+    alert: str
+    source_key: str
+    day: date
+    recent_mean: float = Field(
+        description="observation-weighted mean over the recent days (7) ending on day"
+    )
+    baseline_mean: float = Field(
+        description="observation-weighted mean over the baseline days (28) before those"
+    )
+    recent_count: int
+
+
+class ProbeYieldView(BaseModel):
+    as_of: datetime
+    first_day: date
+    today: date = Field(description="the UTC day of the platform clock (the sim clock in DEMO)")
+    days: list[DailyYieldView]
+    alerts: list[YieldAlertView]
+
+
+@router.get("/learning/probe-yield")
+def read_probe_yield(request: Request, _viewer: Viewer) -> ProbeYieldView:
+    """docs/12 §5's daily yields and ``PROBE_YIELD_DEGRADED`` alerts, over the window the drift
+    detector reads for today: ``recent_days + baseline_days`` UTC days, oldest first. The rows
+    are as the last ``PROBE_YIELD_DAILY`` job wrote them; the alerts are computed from them on
+    each request, one per source and day it was degraded."""
+    platform = _platform(request)
+    now = platform.clock.now()
+    with platform.sessions() as session:
+        found = probe_yield(session, utc_day(now), DriftConfig.of(platform.settings))
+    return ProbeYieldView(
+        as_of=now,
+        first_day=found.first_day,
+        today=found.today,
+        days=[
+            DailyYieldView(
+                source_key=r.source_key,
+                day=r.day,
+                n=r.n,
+                mean_info_yield_bits=r.mean_info_yield_bits,
+            )
+            for r in found.days
+        ],
+        alerts=[
+            YieldAlertView(
+                alert=a.alert,
+                source_key=a.source_key,
+                day=a.day,
+                recent_mean=a.recent_mean,
+                baseline_mean=a.baseline_mean,
+                recent_count=a.recent_count,
+            )
+            for a in found.alerts
+        ],
+    )

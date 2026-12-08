@@ -22,7 +22,11 @@ from delphi.platform.audit import audit_log
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory
 from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
-from delphi.platform.locks import CAMPAIGN_RECOMPUTE_LOCK_KEY, DEMO_RESET_LOCK_KEY
+from delphi.platform.locks import (
+    CAMPAIGN_RECOMPUTE_LOCK_KEY,
+    DEMO_RESET_LOCK_KEY,
+    PROBE_YIELD_LOCK_KEY,
+)
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
 from delphi.sim.bank import accounts, ledger_entries, sim_schedule
@@ -444,6 +448,36 @@ def test_a_campaign_recompute_in_flight_finishes_before_the_reset(seeded: Bank) 
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
 
 
+def test_a_probe_yield_refresh_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#388 review: the reset waits on lock 64 before its table locks, so a refresh that read
+    the runs before the reset can't write their aggregates after it."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        reset.join(timeout=2)
+        assert reset.is_alive()  # waiting on the refresh's lock
+        with seeded.owner.connect() as conn:
+            # It holds no table lock yet, so the refresh can still write its rows.
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock'"
+                    " AND relation = 'delphi.probe_yield_daily'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
 def test_children_are_deleted_before_their_parents(seeded: Bank) -> None:
     """Each foreign key between reset tables points from a table deleted earlier to one
     deleted later, unless it is deferrable or cascades (docs/17)."""
@@ -587,3 +621,35 @@ def test_payments_and_stories_are_refused_while_a_reset_is_pending(
         assert refused.status_code == 409, refused.text
         assert refused.json()["code"] == "INVALID_STATE_TRANSITION"
         assert "demo reset is in progress" in refused.json()["detail"]
+
+
+def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None:
+    """#356: `probe_yield_daily` is keyed by a UTC day, and the marker's day may hold yields of
+    runs after the marker, so it goes too; the next PROBE_YIELD_DAILY rebuilds it."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    day = marker.astimezone(UTC).date()
+    with seeded.owner.begin() as conn:
+        for d in (day - timedelta(days=1), day, day + timedelta(days=1)):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.probe_yield_daily (source_key, day, n,"
+                    " mean_info_yield_bits) VALUES ('CALL_STATUS', :d, 3, 0.5)"
+                ),
+                {"d": d},
+            )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kept = conn.execute(text("SELECT day FROM delphi.probe_yield_daily")).scalars().all()
+        # #388 review: the reset queues a refresh, so the gauge doesn't stay stale for a day.
+        refresh = conn.execute(
+            text(
+                "SELECT id, status FROM delphi.jobs"
+                " WHERE type = 'PROBE_YIELD_DAILY' AND idempotency_key = :k"
+            ),
+            {"k": f"PROBE_YIELD_DAILY:after-reset:{job['id']}"},
+        ).one()
+    assert kept == [day - timedelta(days=1)]
+    assert refresh.status == JobStatus.QUEUED
+    assert job["result"]["probe_yield_refresh_job"] == str(refresh.id)
