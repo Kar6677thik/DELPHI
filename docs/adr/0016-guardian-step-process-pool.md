@@ -86,8 +86,15 @@ a task when its probe is answered, and the per-session rate limiter.
      (`session_for_payment`; a payment has at most one). If there is one and its prior is
      missing, `submit` runs `complete_start` in the pool and awaits it before it returns, so
      the POST still returns the session after the prior and the fast path, as its contract
-     requires (a fast-path decision must not reach the phone before the POST does). Then
-     it spawns the session's task, as `resume_all` would, and returns the record. If there
+     requires. Then the recovered record goes down `submit`'s own two branches, exactly as a
+     record from an unbroken `start` does today: a session already DONE (decided on the fast
+     path or failed safe, by the crashed worker or by `complete_start`) is passed to
+     `_finished`, awaited before `submit` returns; any other gets its task. A recovered
+     terminal start is never handed to a task. So the order in which the POST response and
+     the phone's `session.decided` event go out is the same as on today's thread path; this
+     ADR does not change it. (Today `_finished` publishes before the POST is serialised; if
+     the phone must see the POST first, that is a separate fix to the fast path for both
+     runners.) If there
      is none, the start did not commit: it starts again once. If the retry breaks too,
      `submit` looks the session up again and, if the retry committed one, handles it the same
      way: `complete_start` first when its prior is missing, then its task. If there is still
