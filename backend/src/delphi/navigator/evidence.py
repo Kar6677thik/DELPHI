@@ -53,6 +53,7 @@ from delphi.kb.store import get_version
 from delphi.navigator.console import belief_vector, case_profile, console, recommend
 from delphi.navigator.disposition import vulnerable_payer
 from delphi.navigator.evidence_adapters import ADAPTERS, EvidenceSubject
+from delphi.navigator.shadow import record_case_shadow
 from delphi.navigator.store import CaseRecord, CaseStatus, CaseWithPrior, get_case
 from delphi.navigator.tables import cases, evidence_records
 from delphi.navigator.traces import TraceType, record_trace
@@ -436,11 +437,12 @@ def request_evidence(
         params={"evidence_record_id": str(record_id)},
     )
     order = [h for h in names if h != UNEXPLAINED] + [UNEXPLAINED]
+    vulnerable = vulnerable_payer(session, case)
     advice = recommend(  # #208: the queue's recommendation follows the posterior
         profile,
         posterior_after,
         amount_paise=case.amount_at_stake_paise,
-        vulnerable=vulnerable_payer(session, case),
+        vulnerable=vulnerable,
     )
     session.execute(
         update(cases)
@@ -473,6 +475,10 @@ def request_evidence(
                 ),
                 now=now,
             )
+    # docs/11 §5: every case update evaluates a version in shadow on the same evidence.
+    record_case_shadow(
+        session, case, vulnerable=vulnerable, active_decision=advice.decision, at=now
+    )
     record(
         session,
         clock,
