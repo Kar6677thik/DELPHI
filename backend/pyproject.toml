@@ -5,22 +5,22 @@ description = "DELPHI — Dynamic Evidence-Led Probing of fraud Hypotheses & Int
 requires-python = ">=3.12,<3.13"
 dependencies = [
   "alembic>=1.14",
-  "anthropic>=2.14.0",
+  "anthropic>=2.17.0",
   "argon2-cffi>=23.1",
-  "fastapi>=0.165.0",
+  "fastapi>=0.165.1",
   "jinja2>=3.1",
   "lightgbm>=4.5",
   "numpy>=2.5.5",
-  "pandas>=2.2",
+  "pandas>=3.1.2",
   "prometheus-client>=0.21",
   "psycopg[binary]>=3.3.9",
   "pydantic>=2.14.4",
-  "pydantic-settings>=2.16.3",
+  "pydantic-settings>=2.16.4",
   "pyyaml>=6.0.4",
   "scikit-learn>=1.5",
-  "sqlalchemy>=2.1.9",
+  "sqlalchemy>=2.1.10",
   "structlog>=24.4",
-  "uvicorn>=0.32",
+  "uvicorn>=0.55.0",
 ]
 
 [project.scripts]
@@ -29,15 +29,15 @@ delphi = "delphi.cli:main"
 [dependency-groups]
 dev = [
   "pytest>=8.3",
-  "hypothesis>=6.170.22",
-  "coverage[toml]>=7.17.5",
+  "hypothesis>=6.170.28",
+  "coverage[toml]>=7.18.0",
   "ruff>=0.17.6",
   "mypy>=1.13",
   "import-linter>=2.17",
   "types-PyYAML>=6.0",
   "httpx>=0.29.0",
-  "pandas-stubs>=2.2",
-  "locust>=2.32",
+  "pandas-stubs>=3.1.2.261202",
+  "locust>=2.48.0",
 ]
 
 [build-system]
