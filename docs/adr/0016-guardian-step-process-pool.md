@@ -36,7 +36,10 @@ a task when its probe is answered, and the per-session rate limiter.
    session id (or probe-run id) goes in, and a record comes out. The pool is called where
    `asyncio.to_thread` is called today: the runner's `_off_loop`, and the passive phase's
    claim and apply inside `GuardianService.passive`. The passive probes themselves stay
-   async on the event loop. Steps that only read or write a
+   async on the event loop. The apply is the one step whose input is not just an id: the
+   probe results exist only in the api until apply writes them. So the pool's apply takes a
+   serialisable request carrying the session id, the claim's `probing.version` and the probe
+   results, and it keeps today's check that refuses a stale claim. Steps that only read or write a
    row (`_session`, `_awaited`, `issue`, `timeout`) stay on threads.
 2. **Each pool worker builds its own service.** At start-up a worker loads its own settings,
    database engine (its own small pool), ACTIVE KB and sensing models, and builds its own
@@ -47,19 +50,36 @@ a task when its probe is answered, and the per-session rate limiter.
    run on threads exactly as now, which is the default for tests and for the worker
    process's AUTOPLAY runner. The api's deployment sets it to the number of extra cores it
    is given.
-4. **A crashed pool worker fails one step, not the api.** If a worker dies, the step raises
-   `BrokenProcessPool`. The session task treats that like any other step error (the
-   fail-safe, `fail_safe`), and the runner rebuilds the pool. `resume_all` at start-up is
-   unchanged.
+4. **A crashed pool worker costs a retry, not the sessions.** When a worker dies, CPython
+   fails every pending future with `BrokenProcessPool` and stops the other workers, so
+   several sessions' steps fail at once, through no fault of their own. Every step commits
+   before it returns, so each one can be re-driven from the database, as `resume_all` does at
+   start-up. The rules:
+   - **Rebuild first.** The runner replaces the broken executor once, under a lock; steps
+     submitted meanwhile wait for the new one.
+   - **Re-drive, don't fail.** A session task whose step failed with `BrokenProcessPool`
+     re-reads its session and continues from its stored state (CREATED or PASSIVE_PROBING:
+     the passive phase again; PLANNING: plan, which reuses a PENDING run; AWAITING_CUSTOMER:
+     wait). Only a second `BrokenProcessPool` for the same step falls back to `fail_safe`.
+   - **A crash during `start`.** `submit` runs `start` in the pool, and `start` commits the
+     CREATED session before it returns, so a crash can leave a committed session with no
+     task. On `BrokenProcessPool`, `submit` looks the payment's session up
+     (`session_for_payment`; a payment has at most one). If there is one, it spawns that
+     session's task, as `resume_all` would, and returns it. If there is none, the start did
+     not commit: it starts again once, then returns 503.
+   - `resume_all` at start-up is unchanged.
 5. **Resources.** The api's CPU limit rises to cover the pool: 1 core for the api process
    plus one per pool worker. Memory rises by each worker's footprint, measured in the build
    PR. The api is about 314 MiB resident now; a worker loads the KB and the sensing models
    too. NFR-06's namespace budget (4 CPU / 8 GB at steady state) is checked again with the
    load test. `deploy/` is the owner's: the build PR states the numbers, and the owner
    changes `api.yaml`.
-6. **Done when** the NFR-02 load test (locust, docs/21) shows p95 ≤ 400 ms at 20 sessions/s
-   on the server's limits, and every existing Guardian test passes with the pool both off
-   and on.
+6. **Done when** NFR-02 holds as docs/21's smoke load measures it, on the server's limits:
+   at 20 sessions/s, p95 ≤ 400 ms from the request to the first response. That is the
+   response itself for a fast-path decision, otherwise the session's first prompt on
+   `/phone/stream`. The `POST` response alone is not the measure. Every existing Guardian
+   test also passes with the pool both off and on, plus new tests for the crash rules in
+   point 4.
 
 ## Alternatives considered
 
