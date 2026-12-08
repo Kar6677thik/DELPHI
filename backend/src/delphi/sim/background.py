@@ -24,14 +24,15 @@ scenario instance: the live demo shows a steady stream of sessions, not victims'
 
 Everything is drawn from the caller's ``rng`` and every id is keyed by ``payment_id``, so a
 retried tick redoes the same payments exactly. Runs as ``delphi_sim`` in the caller's
-transaction. A draw that cannot become a payment (no customer, payee, device or balance) makes
-none and writes nothing.
+transaction. A draw that cannot become a payment (no customer, payee or device, an amount the
+payer cannot fund, or no room for its login after the seed's marker) makes none and writes
+nothing.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
@@ -40,7 +41,9 @@ import numpy as np
 from sqlalchemy import Connection, and_, exists, func, select
 
 from delphi.kb.model import ClassifierThresholds
-from delphi.sim.bank import accounts, customers, devices, login_events, payees
+from delphi.platform.clock import Clock
+from delphi.sim.api import current_dataset
+from delphi.sim.bank import accounts, customers, devices, login_events, payees, payments
 from delphi.sim.catalog import datasets
 from delphi.sim.draws import choice
 from delphi.sim.generator_config import GeneratorConfig, LogNormal
@@ -48,6 +51,7 @@ from delphi.sim.logins import LoginEvent, login_before
 from delphi.sim.phone import PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.population import ACTIVE, HOME_BANK, family_label
 from delphi.sim.response_models import TelemetryTargets, draw_signals
+from delphi.sim.rng import keyed_rng
 from delphi.sim.scenarios import ScenarioType, ground_truth_key
 from delphi.sim.telemetry import render_telemetry
 from delphi.sim.truth import account_truth, payment_truth, scenario_instances
@@ -100,6 +104,61 @@ class _Plan:
     city: str
 
 
+Submit = Callable[[UUID], UUID]
+"""Start a payment's AUTOPLAY session on the worker's Guardian runner; returns the session."""
+
+
+@dataclass(frozen=True, slots=True)
+class BackgroundTraffic:
+    """``SIM_TICK`` step 2: each tick makes Poisson(tick / ``mean_interval_s``) background
+    payments, from ``keyed_rng(dataset seed, "background", tick job id)``, and submits them.
+
+    The payments' ids are keyed by the tick's job id, so a tick redone after it committed finds
+    its payments and submits them again (the runner keeps one session per payment), and a tick
+    redone before it committed draws the same ones."""
+
+    config: GeneratorConfig
+    targets: Mapping[ScenarioType, TelemetryTargets]
+    thresholds: ClassifierThresholds
+    coached_share: float
+    submit: Submit
+    tick: timedelta
+
+    def make(self, conn: Connection, tick_id: UUID, clock: Clock) -> list[UUID]:
+        """This tick's background payments, written in ``conn``'s transaction."""
+        dataset = current_dataset(conn)
+        if dataset is None:
+            return []  # nothing seeded yet: no customers to pay
+        # Stamped after the dataset read, as the transfers are: a seed that commits during the
+        # tick has written its marker already, so every row here is after it (#375 review).
+        at = clock.now()
+        rng = keyed_rng(dataset.seed, "background", str(tick_id))
+        mean = self.tick.total_seconds() / self.config.demo_background.mean_interval_s
+        ids = [
+            uuid5(BACKGROUND_ID_NAMESPACE, f"{tick_id}:{n}") for n in range(int(rng.poisson(mean)))
+        ]
+        if not ids:
+            return []
+        made = set(conn.execute(select(payments.c.id).where(payments.c.id.in_(ids))).scalars())
+        if made:  # the tick is redone after its first attempt committed
+            return [i for i in ids if i in made]
+        out: list[UUID] = []
+        for payment_id in ids:
+            payment = make_background_payment(
+                conn,
+                rng,
+                payment_id=payment_id,
+                at=at,
+                config=self.config,
+                targets=self.targets,
+                thresholds=self.thresholds,
+                coached_share=self.coached_share,
+            )
+            if payment is not None:
+                out.append(payment.payment_id)
+        return out
+
+
 def draw_scenario(rng: np.random.Generator, config: GeneratorConfig) -> ScenarioType:
     """Genuine routine or a victim scenario, at the generator's rates per 10,000 sessions."""
     weights = {ScenarioType.GENUINE_ROUTINE.value: config.fraud.genuine_rate_per_10k}
@@ -124,8 +183,9 @@ def make_background_payment(
     if payer is None:
         return None
     plan = _plan(conn, rng, scenario, payer, payment_id=payment_id, at=at, config=config)
-    # Every check comes before the first write, so a skipped draw writes nothing (#379).
-    if plan is None or plan.amount_paise <= 0:
+    # Every check comes before the first write, so a skipped draw writes nothing (#379). A
+    # payment the payer cannot fund is not made, as in the history (docs/14 §4, #55).
+    if plan is None or not 0 < plan.amount_paise <= payer.balance_paise:
         return None
     device = plan.device
     login = login_before(
@@ -140,6 +200,10 @@ def make_background_payment(
         lead_s=config.login_lead_s,
         not_before=_login_floor(conn, device.first_seen_at),
     )
+    # Just after the seed's marker the floor can push the login past what it leads (an ATO's
+    # login would follow its own mule's saving): such a draw is not made.
+    if login.at >= plan.session_at:
+        return None
     if plan.new_phone:
         _write_phone(conn, rng, device, payer.customer_id, login.at, created_at=at, config=config)
     _write_login(conn, login)

@@ -1,0 +1,241 @@
+"""Story S-3, the money already left (docs/14 §6, §10, docs/10 §1, #116), on a real database
+seeded with the `test` profile and its personas: Ravi's released payments to Ring-7, the ring's
+onward transfers, and the complaint at T. No chase starts: an investigator starts it."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+from typing import Any
+from uuid import UUID, uuid4, uuid5
+
+import pytest
+from sqlalchemy import func, select
+
+from delphi.chase.api import chase_operations, placed_lien_totals
+from delphi.platform.jobs import Job, JobContext, JobRegistry, JobStatus, JobType, enqueue
+from delphi.platform.tables import jobs
+from delphi.platform.worker import run_job
+from delphi.sim.bank import accounts, complaints, ledger_entries, payments, sim_schedule
+from delphi.sim.persona_config import load_persona_config
+from delphi.sim.personas import PersonaManifest, load_manifest
+from delphi.sim.stories import STORY_ID_NAMESPACE, DemoStoryJob, register_story_job
+from delphi.sim.truth import payment_truth, persona_manifests, schedule_truth
+
+from .test_demo_story import WORKER, Bank, seeded  # noqa: F401 - pytest fixture
+
+UNUSED: Any = None  # S-3 asks no Guardian runner and scripts no customer
+AMOUNT = 300_000 * 100
+SPLIT = 4
+
+
+def run_s3(bank: Bank, mode: str = "autoplay") -> Any:
+    """Queue DEMO_STORY S3 and run it as the worker does; the job row after it."""
+    registry = JobRegistry()
+    register_story_job(
+        registry,
+        sim_engine=bank.sim,
+        clock=bank.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    with bank.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            bank.clock,
+            JobType.DEMO_STORY,
+            idempotency_key=str(uuid4()),
+            params={"story": "S3", "mode": mode},
+        )
+    job = bank.queue.claim(WORKER, frozenset({JobType.DEMO_STORY}))
+    assert job is not None and job.id == queued.job_id
+    run_job(bank.queue, registry, job, WORKER)
+    with bank.sessions() as s:
+        return s.execute(select(jobs).where(jobs.c.id == job.id)).mappings().one()
+
+
+def _manifest(bank: Bank) -> PersonaManifest:
+    with bank.owner.connect() as conn:
+        stored = conn.execute(select(persona_manifests.c.manifest)).scalar_one()
+    return load_manifest(stored, load_persona_config())
+
+
+def _balance(bank: Bank, account: UUID) -> int:
+    with bank.owner.connect() as conn:
+        return int(
+            conn.execute(
+                select(accounts.c.balance_paise).where(accounts.c.id == account)
+            ).scalar_one()
+        )
+
+
+def _entries(bank: Bank, account: UUID) -> list[tuple[Any, ...]]:
+    """The account's ledger entries, each with its payment's channel, origin, ends and time."""
+    with bank.owner.connect() as conn:
+        return [
+            tuple(r)
+            for r in conn.execute(
+                select(
+                    ledger_entries.c.id,
+                    ledger_entries.c.payment_id,
+                    ledger_entries.c.delta_paise,
+                    ledger_entries.c.at,
+                    payments.c.channel,
+                    payments.c.origin,
+                    payments.c.payer_account_id,
+                    payments.c.payee_account_id,
+                )
+                .join(payments, payments.c.id == ledger_entries.c.payment_id, isouter=True)
+                .where(ledger_entries.c.account_id == account)
+            )
+        ]
+
+
+def _assert_story_took_its_amount(
+    bank: Bank, account: UUID, seen: list[tuple[Any, ...]], paid: list[UUID], before: int
+) -> None:
+    """The story's payments took exactly its amount from the account, through the ledger.
+    Anything else that moved it is a scheduled transfer that fell due, which the job's catch-up
+    executes as a tick would (docs/14 §10); and the balance moved by just what the new entries
+    say."""
+    old = {e[0] for e in seen}
+    new = [e for e in _entries(bank, account) if e[0] not in old]
+    assert sum(e[2] for e in new if e[1] in paid) == -AMOUNT
+    others = {e[1] for e in new if e[1] not in paid}
+    with bank.owner.connect() as conn:
+        due = set(
+            conn.execute(
+                select(sim_schedule.c.id).where(
+                    sim_schedule.c.id.in_(others), sim_schedule.c.done_at.is_not(None)
+                )
+            ).scalars()
+        )
+    assert others == due
+    assert _balance(bank, account) - before == sum(e[2] for e in new)
+
+
+def _transfers(job_id: UUID, count: int) -> list[UUID]:
+    return [uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}") for n in range(count)]
+
+
+def _sizes(bank: Bank) -> dict[str, int]:
+    with bank.owner.connect() as conn:
+        return {
+            t.name: conn.execute(select(func.count()).select_from(t)).scalar_one()
+            for t in (payments, ledger_entries, sim_schedule, complaints, payment_truth)
+        }
+
+
+@pytest.mark.parametrize("mode", ["autoplay", "interactive"])
+def test_s3_releases_ravis_money_to_ring_7_and_files_the_complaint(
+    seeded: Bank,  # noqa: F811
+    mode: str,
+) -> None:
+    manifest = _manifest(seeded)
+    ravi = manifest.accounts["RAVI"]
+    ring = manifest.rings["RING_7"]
+    t0 = seeded.clock.now()
+    before = _balance(seeded, ravi)
+    seen = _entries(seeded, ravi)
+    job = run_s3(seeded, mode)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    result = job["result"]
+    assert (result["story"], result["mode"]) == ("S3", mode)
+    assert result["customer_id"] == str(manifest.customers["RAVI"])
+    paid = [UUID(p) for p in result["payment_ids"]]
+    assert len(paid) == SPLIT
+
+    # Ravi's payments: released and executed at T − 10 min, ₹75,000 to each layer-1 account.
+    with seeded.owner.connect() as conn:
+        rows = conn.execute(select(payments).where(payments.c.id.in_(paid))).mappings().all()
+        entries = conn.execute(
+            select(ledger_entries).where(ledger_entries.c.payment_id.in_(paid))
+        ).all()
+        truth = conn.execute(
+            select(payment_truth.c.hypothesis_key, payment_truth.c.is_fraud).where(
+                payment_truth.c.payment_id.in_(paid)
+            )
+        ).all()
+    assert {r["payee_account_id"] for r in rows} == set(ring[0][:SPLIT])
+    for r in rows:
+        assert (r["status"], r["origin"], r["channel"]) == ("EXECUTED", "DEMO", "IMPS")
+        assert r["payer_account_id"] == ravi and r["amount_paise"] == AMOUNT // SPLIT
+        assert r["executed_at"] == t0 - timedelta(minutes=10)
+    assert len(entries) == 2 * SPLIT and sum(e.delta_paise for e in entries) == 0
+    # Only the story's payments moved Ravi's balance during the job.
+    _assert_story_took_its_amount(seeded, ravi, seen, paid, before)
+    assert set(truth) == {("APP_INVESTMENT", True)}
+
+    # Ring-7's onward transfers: the due ones have moved, the rest wait for SIM_TICK.
+    rows_ids = _transfers(job["id"], result["transfers_scheduled"])
+    with seeded.owner.connect() as conn:
+        scheduled = conn.execute(select(sim_schedule).where(sim_schedule.c.id.in_(rows_ids))).all()
+        moved = dict(
+            conn.execute(
+                select(payments.c.id, payments.c.amount_paise).where(payments.c.id.in_(rows_ids))
+            ).all()
+        )
+        why = conn.execute(
+            select(func.count())
+            .select_from(schedule_truth)
+            .where(
+                schedule_truth.c.schedule_id.in_(rows_ids),
+                schedule_truth.c.reason == "MULE_FORWARDING",
+            )
+        ).scalar_one()
+    assert len(scheduled) == len(rows_ids) == why > 0
+    due = [r for r in scheduled if r.due_at <= t0]
+    later = [r for r in scheduled if r.due_at > t0]
+    assert due and later  # some moved before the complaint; the ring is still moving
+    assert all(r.kind == "TRANSFER" for r in scheduled)
+    assert all(r.done_at is not None for r in due) and all(r.done_at is None for r in later)
+    assert {r.id: r.payload["amount_paise"] for r in due} == moved
+    ring_accounts = {a for layer in ring for a in layer}
+    assert all(UUID(r.payload["payer_account_id"]) in ring_accounts for r in scheduled)
+
+    # The complaint at T, naming the payments; no chase until an investigator starts one.
+    with seeded.owner.connect() as conn:
+        complaint = conn.execute(
+            select(complaints).where(complaints.c.id == UUID(result["complaint_id"]))
+        ).one()
+        chases = conn.execute(select(func.count()).select_from(chase_operations)).scalar_one()
+    assert (complaint.channel, complaint.category) == ("NCRP_1930", "INVESTMENT_SCAM")
+    assert complaint.reported_at == t0
+    assert complaint.victim_customer_id == manifest.customers["RAVI"]
+    assert list(complaint.payment_ids) == paid
+    assert set(complaint.counterparty_account_ids) == set(ring[0][:SPLIT])
+    assert chases == 0
+
+
+def test_a_retried_s3_job_writes_nothing_new(seeded: Bank) -> None:  # noqa: F811
+    """A retry after a lost lease finds what the first attempt wrote (docs/14 §10)."""
+    handler = DemoStoryJob(
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    with seeded.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            seeded.clock,
+            JobType.DEMO_STORY,
+            idempotency_key="s3",
+            params={"story": "S3", "mode": "autoplay"},
+        )
+    with seeded.sessions() as s:
+        row = s.execute(select(jobs).where(jobs.c.id == queued.job_id)).one()
+    ctx = JobContext(job=Job.from_row(row), queue=seeded.queue, worker_id=WORKER)
+    first = handler(ctx)
+    sizes = _sizes(seeded)
+    again = handler(ctx)
+    assert again == first
+    assert _sizes(seeded) == sizes
+    with seeded.owner.connect() as conn:
+        assert (
+            conn.execute(
+                select(func.count()).select_from(payments).where(payments.c.origin == "DEMO")
+            ).scalar_one()
+            == SPLIT
+        )
