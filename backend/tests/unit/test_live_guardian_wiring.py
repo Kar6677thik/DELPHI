@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
@@ -62,7 +63,9 @@ def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
         free_pool()
 
 
-def test_start_and_plan_stay_on_threads_by_default() -> None:
+def test_start_and_plan_stay_on_threads_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The default, not whatever this machine's environment sets.
+    monkeypatch.delenv("DELPHI_GUARDIAN_POOL_WORKERS", raising=False)
     live, free_pool = live_guardian_for(_platform(), kb_source=_repo_kb)
     try:
         assert isinstance(live.runner._steps, ThreadSteps)

@@ -28,8 +28,14 @@ from delphi.guardian.store import (
 from delphi.guardian.tables import guardian_sessions
 
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
-from .test_guardian_runner import ScriptedCustomer, install_kamala
-from .test_guardian_service import Env, make_env
+from .test_guardian_runner import ScriptedCustomer, SilentCustomer, install_kamala
+from .test_guardian_service import (
+    CLEAN,
+    GENUINE_SURE,
+    Env,
+    FixedPrior,
+    make_env,
+)
 
 
 @pytest.fixture
@@ -105,6 +111,8 @@ class BreakingSteps(ThreadSteps):
         if "start" in self.after:  # the CREATED session committed; the prior never did
             created = await super().start(payment_id, mode=mode, runner=runner)
             _drop_prior(self.env, created.id)
+        if "start_done" in self.after:  # all of start committed; its record never came back
+            await super().start(payment_id, mode=mode, runner=runner)
         raise BrokenProcessPool("a step worker died")
 
     async def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
@@ -237,3 +245,44 @@ def test_resume_finishes_a_start_cut_off_before_its_prior(env: Env) -> None:
     decided = asyncio.run(resume())
     assert _prior(env, started.id) is not None
     assert decided.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_fast_path_decision_whose_worker_died_is_still_returned_and_finished(
+    env: Env,
+) -> None:
+    """The worker commits the fast-path decision (the payment executed) and dies before it
+    returns the record. The POST still returns the decided session, ``_finished`` still tells
+    the phone, and no second session or payment is made (CodeRabbit on #413)."""
+    finished: list[GuardianSessionRecord] = []
+
+    async def on_finished(record: GuardianSessionRecord) -> None:
+        finished.append(record)
+
+    async def scenario() -> tuple[GuardianSessionRecord, BreakingSteps, UUID]:
+        service = env.service(FixedPrior(GENUINE_SURE, p_mule=None), CLEAN)
+        steps = BreakingSteps(service, env, start=1)
+        steps.after.add("start_done")
+        runner = SessionRunner(
+            service,
+            SilentCustomer(),
+            AnswerBoard(),
+            env.sessions,
+            env.clock,
+            runner=Runner.API,
+            on_finished=on_finished,
+            steps=steps,
+        )
+        payment = env.payment(2_000)
+        decided = await runner.submit(payment, mode=SessionMode.LIVE)
+        assert runner.task(decided.id) is None  # a terminal start is never handed to a task
+        return decided, steps, payment
+
+    decided, steps, payment = asyncio.run(scenario())
+    assert (decided.decision, decided.terminal_reason) == ("RELEASE", TerminalReason.FAST_PATH)
+    assert steps.calls["start"] == 1  # found committed: not started again
+    assert [r.id for r in finished] == [decided.id]
+    assert env.payment_row(payment).status == "EXECUTED"
+    assert (
+        env.count("SELECT count(*) FROM delphi.guardian_sessions WHERE payment_id = :p", p=payment)
+        == 1
+    )
