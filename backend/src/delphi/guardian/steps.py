@@ -1,0 +1,123 @@
+"""Where the Guardian's CPU-bound steps run (ADR-0016, #285).
+
+One api process tops out at a few sessions a second, because every session's steps share its
+one core. ADR-0016 moves the CPU-bound synchronous steps into a pool of worker processes. The
+api keeps its event loop, the session tasks, the SSE streams, the ``AnswerBoard`` and the rate
+limiter. Every step commits, so the database stays the hand-off between processes.
+
+Two implementations of ``GuardianSteps``:
+- ``ThreadSteps`` runs each step on a thread of the calling process, as before. It is the
+  default (``DELPHI_GUARDIAN_POOL_WORKERS=0``), for tests and for the worker's AUTOPLAY runner.
+- ``PoolSteps`` runs each step in a ``ProcessPoolExecutor``. Each pool worker builds its own
+  ``GuardianService`` once, through the initializer the composition root gives it
+  (``cli._init_guardian_step_worker``): its own settings, database engine, ACTIVE KB and sensing
+  models. Nothing is shared in memory.
+
+Only plain, picklable data crosses the process boundary. ``start`` takes the payment id, the
+mode and the runner, and returns the ``GuardianSessionRecord``. ``plan`` takes the session id
+and returns ``Decided`` or ``NextProbe``.
+
+The pool starts its workers with ``spawn``: the api process runs threads (the event loop's
+executor, the passive probes' pool), and ``fork`` could copy a lock one of them holds.
+
+This module covers start and plan. The passive phase's claim and apply, and the crash rules of
+ADR-0016 point 4, follow in later PRs (#285). Until then a broken pool fails the step like any
+other error: the session task falls back to ``fail_safe``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import multiprocessing
+from collections.abc import Callable
+from concurrent.futures import ProcessPoolExecutor
+from functools import partial
+from typing import Protocol
+from uuid import UUID
+
+from delphi.guardian.service import GuardianService, PlanOutcome
+from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode
+
+
+class GuardianSteps(Protocol):
+    """The steps a ``SessionRunner`` sends off its event loop."""
+
+    async def start(
+        self, payment_id: UUID, *, mode: SessionMode, runner: Runner
+    ) -> GuardianSessionRecord: ...
+
+    async def plan(self, session_id: UUID) -> PlanOutcome: ...
+
+    def shutdown(self) -> None: ...
+
+
+class ThreadSteps:
+    """Each step on a thread of this process (pool size 0)."""
+
+    def __init__(self, service: GuardianService) -> None:
+        self._service = service
+
+    async def start(
+        self, payment_id: UUID, *, mode: SessionMode, runner: Runner
+    ) -> GuardianSessionRecord:
+        return await asyncio.to_thread(
+            partial(self._service.start, payment_id, mode=mode, runner=runner)
+        )
+
+    async def plan(self, session_id: UUID) -> PlanOutcome:
+        return await asyncio.to_thread(self._service.plan, session_id)
+
+    def shutdown(self) -> None:
+        pass  # the threads belong to the event loop's default executor
+
+
+# The service of this pool worker, set once by ``install_service`` (the pool's initializer).
+_service: GuardianService | None = None
+
+
+def install_service(build: Callable[[], GuardianService]) -> None:
+    """The pool's initializer: build this worker's own ``GuardianService``."""
+    global _service  # noqa: PLW0603 - one service per worker process, by design
+    _service = build()
+
+
+def _worker_service() -> GuardianService:
+    if _service is None:
+        raise RuntimeError("this process has no Guardian service: install_service never ran")
+    return _service
+
+
+def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> GuardianSessionRecord:
+    return _worker_service().start(payment_id, mode=mode, runner=runner)
+
+
+def _plan_in_worker(session_id: UUID) -> PlanOutcome:
+    return _worker_service().plan(session_id)
+
+
+class PoolSteps:
+    """Each step in a pool of ``workers`` processes (ADR-0016). ``initializer`` runs once in
+    each worker and must call ``install_service``; it is pickled to the worker (``spawn``), so
+    it is a module-level function or a ``functools.partial`` of one."""
+
+    def __init__(self, workers: int, initializer: Callable[[], None]) -> None:
+        if workers < 1:
+            raise ValueError("a step pool needs at least one worker; 0 means ThreadSteps")
+        self._pool = ProcessPoolExecutor(
+            max_workers=workers,
+            mp_context=multiprocessing.get_context("spawn"),
+            initializer=initializer,
+        )
+
+    async def start(
+        self, payment_id: UUID, *, mode: SessionMode, runner: Runner
+    ) -> GuardianSessionRecord:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, _start_in_worker, payment_id, mode, runner)
+
+    async def plan(self, session_id: UUID) -> PlanOutcome:
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._pool, _plan_in_worker, session_id)
+
+    def shutdown(self) -> None:
+        self._pool.shutdown(wait=True, cancel_futures=True)
