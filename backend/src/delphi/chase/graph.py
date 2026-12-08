@@ -135,12 +135,14 @@ def operation_graph(
     # chain) is drawn once, as reported, and is not an onward transfer in the feed.
     reported_ids = {r.id for r in reported}
     flows = [r for r in flows if r.payment_id not in reported_ids]
-    # The victim's account is a reported payment's payer that no reported payment paid: in a
-    # chain of reported payments (V→A, A→B), A keeps its traced hop, 1, not the victim's.
-    paid = {r.payee_account_id for r in reported}
+    # The victim's account is a reported payment's payer that no earlier reported payment paid
+    # (``reported`` is oldest first): in a chain V→A, A→B, A keeps its traced hop, 1, and in a
+    # cycle V→A, A→V, V is still the victim (#377 review).
+    paid: set[UUID] = set()
     for r in reported:
         if r.payer_account_id not in paid:
             reach(r.payer_account_id, _VICTIM_HOP)
+        paid.add(r.payee_account_id)
         reach(payee[r.id], _FIRST_HOP)
     # A paid payer whose payment in was a reported cash-out has no hop from it: it is still a
     # reported payer, so it is drawn, at hop 1, and its edges with it (#378 review).
