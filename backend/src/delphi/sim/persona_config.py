@@ -89,7 +89,7 @@ class Story(_Frozen):
     """A demo story's scripted payment (docs/14 §6), for the story runners."""
 
     customer: str
-    payee: str  # a persona merchant, or a persona ring (its first layer-1 account)
+    payee: str  # a persona merchant, or a persona ring (its first layer-1 accounts)
     amount_inr: int = Field(gt=0)
     channel: str
     local_time: str | None = None  # IST "HH:MM"; else at the story's T
@@ -98,6 +98,8 @@ class Story(_Frozen):
     telemetry: StoryTelemetry | None = None
     answers: tuple[StoryAnswer, ...] = ()
     complaint_channel: str | None = None  # a complaint at T (S-3)
+    # A ring payee: the amount split evenly over this many of its layer-1 accounts (S-3).
+    layer_1_payments: int = Field(default=1, ge=1)
     # The story payment's ground truth, written by its DEMO_STORY runner (docs/14 §10): the
     # simulated customer answers the probes the script leaves out from this scenario's model.
     scenario: ScenarioType | None = None

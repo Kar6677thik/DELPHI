@@ -43,6 +43,7 @@ from .test_demo_story import (
     _run_story,
     _worker,
 )
+from .test_demo_story_s3 import run_s3
 from .test_guardian_active import ARJUN_PRIOR, story_prior
 
 
@@ -320,6 +321,29 @@ def test_live_transfers_due_before_the_seed_are_reset_too(seeded: Bank) -> None:
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
     assert _state(seeded) == before
     assert job["result"]["schedule_rows_due_again"] == len(moved)
+
+
+def test_the_reset_removes_s3_and_s3_runs_again(seeded: Bank) -> None:
+    """#116: S-3's payments (executed before the marker when run within 10 minutes of the seed),
+    their truth, Ring-7's transfers (moved or not) and the complaint all go; balances come back."""
+    before = _state(seeded)
+    seeded.clock.advance(timedelta(minutes=5))
+    story = run_s3(seeded)
+    assert story["status"] == JobStatus.SUCCEEDED, story["error"]
+    assert _state(seeded) != before
+
+    seeded.clock.advance(timedelta(minutes=1))
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    assert _state(seeded) == before
+    deleted = job["result"]["deleted"]
+    assert deleted["bank.complaints"] == 1
+    assert deleted["bank.sim_schedule"] == story["result"]["transfers_scheduled"]
+    assert deleted["bank.payments"] >= len(story["result"]["payment_ids"])
+
+    seeded.clock.advance(timedelta(minutes=1))
+    again = run_s3(seeded)
+    assert again["status"] == JobStatus.SUCCEEDED, again["error"]
 
 
 def test_the_reset_drops_the_worker_sessions_it_deletes(seeded: Bank, kb: KnowledgeBase) -> None:

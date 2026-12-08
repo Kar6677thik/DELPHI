@@ -43,6 +43,9 @@ from delphi.sim.truth import account_truth, payment_truth
 from ._db import engine_as, upgrade
 
 T0 = datetime(2026, 11, 8, 6, 0, tzinfo=UTC)  # after the `test` history ends
+# Seeded an hour before the payments: room for an ATO's payee lead and its login lead after
+# the seed's marker, which the demo reset deletes back to.
+SEEDED = T0 - timedelta(hours=1)
 WORKER = "worker-1"
 DRAWS = 40
 
@@ -53,7 +56,7 @@ def sim(create_database: Callable[[], str], kb: KnowledgeBase) -> Iterator[Engin
     url = create_database()
     upgrade(url)
     sim_engine, app = engine_as(url, "delphi_sim"), engine_as(url, "delphi_app")
-    clock = FixedClock(T0)
+    clock = FixedClock(SEEDED)
     sessions = make_session_factory(app)
     queue = JobQueue(sessions, clock, QueueConfig())
     registry = JobRegistry()
@@ -227,6 +230,30 @@ def test_a_skipped_draw_writes_nothing(
             coached_share=models.coached_victims.share,
         )
         assert made is None
+        assert [_count(conn, t) for t in (payees, devices, login_events, payments)] == before
+
+
+def test_a_takeover_with_no_room_after_the_seed_is_not_made(
+    sim: Engine, kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#373 review: a minute after the seed's marker, an ATO's login cannot both follow the
+    marker and lead its mule's saving, so the draw makes nothing and writes nothing."""
+    monkeypatch.setattr(background, "draw_scenario", lambda rng, config: ScenarioType.ATO)
+    config, models = load_generator_config(), load_config()
+    with sim.begin() as conn:
+        before = [_count(conn, t) for t in (payees, devices, login_events, payments)]
+        for n in range(DRAWS):
+            made = make_background_payment(
+                conn,
+                keyed_rng(1, "background-test", "early", str(n)),
+                payment_id=uuid5(BACKGROUND_ID_NAMESPACE, f"early:{n}"),
+                at=SEEDED + timedelta(minutes=1),
+                config=config,
+                targets=models.telemetry_targets,
+                thresholds=kb.config.classifiers,
+                coached_share=models.coached_victims.share,
+            )
+            assert made is None
         assert [_count(conn, t) for t in (payees, devices, login_events, payments)] == before
 
 
