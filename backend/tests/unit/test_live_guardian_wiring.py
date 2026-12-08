@@ -13,6 +13,7 @@ from sqlalchemy import create_engine
 from delphi.api.app import create_app
 from delphi.cli import live_guardian_for
 from delphi.guardian.api import LiveGuardian
+from delphi.guardian.steps import PoolSteps, ThreadSteps
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
@@ -31,10 +32,10 @@ def _repo_kb(_platform: Platform) -> KnowledgeBase:
     return load_and_validate(KB_DIR, CLASSIFIER_NAMES)
 
 
-def _platform() -> Platform:
+def _platform(**settings: Any) -> Platform:
     engine = create_engine("postgresql+psycopg://")
     return Platform(
-        settings=Settings(database_url=URL),
+        settings=Settings(database_url=URL, **settings),
         engine=engine,
         sessions=make_session_factory(engine),
         clock=SystemClock(),
@@ -57,6 +58,24 @@ def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
             "SESSION_BEHAVIOUR",
             "CALL_STATUS",
         }
+    finally:
+        free_pool()
+
+
+def test_start_and_plan_stay_on_threads_by_default() -> None:
+    live, free_pool = live_guardian_for(_platform(), kb_source=_repo_kb)
+    try:
+        assert isinstance(live.runner._steps, ThreadSteps)
+    finally:
+        free_pool()
+
+
+def test_a_pool_size_moves_start_and_plan_into_worker_processes() -> None:
+    """ADR-0016: `DELPHI_GUARDIAN_POOL_WORKERS` > 0. The pool starts its workers on first use,
+    so building the slot connects to nothing."""
+    live, free_pool = live_guardian_for(_platform(guardian_pool_workers=2), kb_source=_repo_kb)
+    try:
+        assert isinstance(live.runner._steps, PoolSteps)
     finally:
         free_pool()
 

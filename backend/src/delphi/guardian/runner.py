@@ -15,7 +15,9 @@ so validation errors reach the caller, and then signals the ``AnswerBoard``; the
 wakes and plans the next step. A deadline that passes first makes the task call ``timeout``.
 
 The service's steps are synchronous (SQLAlchemy Core); the task runs them in threads, so the
-event loop never blocks on the database. The passive phase is already async.
+event loop never blocks on the database. The passive phase is already async. Start and plan, the
+CPU-bound steps, go through ``GuardianSteps`` (ADR-0016): threads by default, or a pool of
+processes when ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0.
 """
 
 from __future__ import annotations
@@ -37,6 +39,7 @@ from delphi.guardian.service import (
     IssuedProbe,
     NextProbe,
 )
+from delphi.guardian.steps import GuardianSteps, ThreadSteps
 from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeRunStatus,
@@ -108,8 +111,11 @@ class SessionRunner:
         *,
         runner: Runner,
         on_finished: Finished | None = None,
+        steps: GuardianSteps | None = None,
     ) -> None:
         self._service = service
+        # Start and plan (ADR-0016): on threads here, or in a pool of processes.
+        self._steps = steps or ThreadSteps(service)
         self._channel = channel
         self._board = board
         self._sessions = sessions
@@ -123,9 +129,7 @@ class SessionRunner:
     async def submit(self, payment_id: UUID, *, mode: SessionMode) -> GuardianSessionRecord:
         """Start a session for a payment and drive it in its own task. Returns the session as
         created (or already decided, on the fast path); the task carries on in the background."""
-        record = await _off_loop(
-            lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
-        )
+        record = await self._steps.start(payment_id, mode=mode, runner=self._runner)
         if record.status not in DONE:
             self._spawn(record.id)
         else:
@@ -210,7 +214,7 @@ class SessionRunner:
                 await self._await_answer(session_id)
 
     async def _plan_and_ask(self, session_id: UUID) -> None:
-        step = await _off_loop(lambda: self._service.plan(session_id))
+        step = await self._steps.plan(session_id)
         if isinstance(step, Decided):
             return
         assert isinstance(step, NextProbe)

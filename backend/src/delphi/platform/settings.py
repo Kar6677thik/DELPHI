@@ -98,6 +98,9 @@ class Settings(BaseSettings):
     # query ends soon instead of holding a pool connection.
     passive_probe_threads: int = Field(default=8, ge=1, le=32)
     passive_statement_margin_ms: int = Field(default=200, ge=0, le=5_000)
+    # ADR-0016 (#285): the api's Guardian steps (start, plan) run in this many worker
+    # processes; 0 keeps them on threads in the api process.
+    guardian_pool_workers: int = Field(default=0, ge=0, le=16)
     # Sessions and sign-in (docs/19 §2, docs/16 §1).
     session_idle_h: int = Field(default=12, ge=1, le=24 * 7)
     session_absolute_days: int = Field(default=7, ge=1, le=90)
