@@ -275,7 +275,21 @@ and the graph matches the stored candidates:
   taint through is drawn once, as reported. The onward transfers, newest first, are the demo's
   live feed.
 
-Each candidate also carries its `bank_code`. The screen does not draw the graph or the feed yet.
+Each candidate also carries its `bank_code`.
+
+**The graph on screen (#115, part 2).** `ChasePage` draws `ChaseView.graph` above the candidates
+table (inline SVG, no graph library): one column per hop, each column by taint now (most first),
+and one last "Out" node for the flows whose payee is null (cashed out or in flight). A node's
+area grows with its taint now; its fill runs from the surface colour (`p_mule` 0) to the alarm
+colour (1), grey when not scored; its border is solid at this bank, dashed at another. Flows
+between the same two ends are one edge, labelled with their total in ₹; the reported payments
+are drawn in the warning colour. The candidates table gains a Bank column. Below the liens, the
+onward transfers, newest first (the 20 newest shown), are the live feed: each re-read on
+`chase.updated` (a re-trace) refreshes it. There is no separate demo-mode switch: every chase
+traces simulated payments (A-06), so the feed is always shown once a trace is stored. With no
+stored trace yet, neither the graph nor the feed is drawn. Transfers both ways between two
+accounts are drawn on two lines, each with its own label. Under the drawing, a visually hidden
+list names every flow (reported or onward, masked ends, ₹) as its text alternative (docs/18 §5).
 
 ## 8. Inbound side (receiving bank)
 

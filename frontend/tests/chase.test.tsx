@@ -1,8 +1,22 @@
-import { screen, within } from '@testing-library/react';
+import { render, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { ChaseCandidate, ChaseLien, ChaseView } from '../src/api/chase';
+import type {
+  ChaseCandidate,
+  ChaseGraph,
+  ChaseGraphEdge,
+  ChaseLien,
+  ChaseView,
+} from '../src/api/chase';
+import {
+  ChaseGraph as ChaseGraphView,
+  OUT,
+  flowText,
+  layoutGraph,
+  muleFill,
+  onwardTransfers,
+} from '../src/components/ChaseGraph';
 import {
   candidateStatus,
   defaultSelection,
@@ -74,6 +88,77 @@ function lien(overrides: Partial<ChaseLien> = {}): ChaseLien {
     ...overrides,
   };
 }
+
+const VICTIM = '01930000-0000-7000-8000-00000000f000';
+const CASH = '01930000-0000-7000-8000-00000000c333';
+
+/** The victim paid the mule (reported); the mule sent some on to the shop and cashed some out. */
+const GRAPH: ChaseGraph = {
+  nodes: [
+    {
+      account_id: VICTIM,
+      bank_code: 'DLPH',
+      internal: true,
+      hop: 0,
+      taint_now_paise: 0,
+      p_mule: null,
+    },
+    {
+      account_id: MULE,
+      bank_code: 'DLPH',
+      internal: true,
+      hop: 1,
+      taint_now_paise: 8_000_000,
+      p_mule: 0.9,
+    },
+    {
+      account_id: SHOP,
+      bank_code: 'XBK1',
+      internal: false,
+      hop: 2,
+      taint_now_paise: 100_000,
+      p_mule: 0.02,
+    },
+  ],
+  edges: [
+    {
+      payment_id: '01930000-0000-7000-8000-0000000000aa',
+      from_account_id: VICTIM,
+      to_account_id: MULE,
+      at: '2026-11-14T09:58:00Z',
+      taint_paise: 20_000_000,
+      in_flight: false,
+      reported: true,
+    },
+    {
+      payment_id: '01930000-0000-7000-8000-0000000000ab',
+      from_account_id: MULE,
+      to_account_id: SHOP,
+      at: '2026-11-14T10:01:00Z',
+      taint_paise: 100_000,
+      in_flight: false,
+      reported: false,
+    },
+    {
+      payment_id: '01930000-0000-7000-8000-0000000000ac',
+      from_account_id: MULE,
+      to_account_id: null,
+      at: '2026-11-14T10:02:00Z',
+      taint_paise: 4_000_000,
+      in_flight: false,
+      reported: false,
+    },
+    {
+      payment_id: '01930000-0000-7000-8000-0000000000ad',
+      from_account_id: MULE,
+      to_account_id: null,
+      at: '2026-11-14T10:03:00Z',
+      taint_paise: 2_000_000,
+      in_flight: true,
+      reported: false,
+    },
+  ],
+};
 
 function chase(overrides: Partial<ChaseView> = {}): ChaseView {
   return {
@@ -416,6 +501,47 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     expect(screen.queryByRole('checkbox')).not.toBeInTheDocument();
   });
 
+  it('draws the traced graph, the candidates’ banks and the onward transfers', async () => {
+    setMockSession('viewer');
+    const external = { ...NOT_RECOMMENDED, bank_code: 'XBK1' };
+    server.use(
+      http.get(URL, () =>
+        HttpResponse.json(chase({ graph: GRAPH, candidates: [RECOMMENDED, external] })),
+      ),
+    );
+    renderApp(`/chase/${OP}`);
+    const graph = await screen.findByRole('img', { name: /Where the money went/ });
+    expect(graph).toHaveAccessibleName(/3 accounts and 3 flows/);
+    expect(within(graph).getByText('₹2,00,000.00')).toBeInTheDocument();
+    expect(within(graph).getByText('••••b222 · XBK1')).toBeInTheDocument();
+    // Its text alternative names every flow, the reported payment too (docs/18 §5).
+    const flows = within(screen.getByRole('list', { name: 'Flows of traced money' }));
+    expect(flows.getAllByRole('listitem').map((li) => li.textContent)).toEqual([
+      'Reported payment: ••••f000 to ••••a111, ₹2,00,000.00',
+      'Onward transfer: ••••a111 to ••••b222, ₹1,000.00',
+      'Onward transfer: ••••a111 to cashed out or in flight, ₹60,000.00',
+    ]);
+    const table = within(screen.getByRole('table', { name: /Freeze candidates/ }));
+    const [, , second] = table.getAllByRole('row');
+    expect(second).toHaveTextContent('XBK1');
+    const feed = within(screen.getByRole('list', { name: 'Onward transfers' }));
+    const items = feed.getAllByRole('listitem');
+    expect(items).toHaveLength(3);
+    expect(items[0]).toHaveTextContent('••••a111 → in flight');
+    expect(items[0]).toHaveTextContent('₹20,000.00');
+    expect(items[1]).toHaveTextContent('cashed out');
+    expect(items[2]).toHaveTextContent('••••a111 → ••••b222');
+  });
+
+  it('draws no graph and no feed before the first trace is stored', async () => {
+    setMockSession('viewer');
+    server.use(http.get(URL, () => HttpResponse.json(chase())));
+    renderApp(`/chase/${OP}`);
+    await screen.findByRole('table', { name: /Freeze candidates/ });
+    expect(screen.queryByRole('img', { name: /Where the money went/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'Onward transfers' })).not.toBeInTheDocument();
+  });
+
   it('says so when the operation cannot be read', async () => {
     setMockSession('viewer');
     server.use(
@@ -475,5 +601,74 @@ describe('the Chase screen’s figures', () => {
     expect(sameCandidates(['a', 'b'], ['b', 'a'])).toBe(true);
     expect(sameCandidates(['a', 'b'], ['a'])).toBe(false);
     expect(sameCandidates(['a', 'a'], ['a', 'b'])).toBe(false);
+  });
+});
+
+describe('the Chase graph (docs/10 §7)', () => {
+  it('lays the hops out left to right, with the flows that left the trace last', () => {
+    const layout = layoutGraph(GRAPH);
+    const x = new Map(layout.nodes.map((n) => [n.key, n.x]));
+    expect(x.get(VICTIM)).toBeLessThan(x.get(MULE) ?? 0);
+    expect(x.get(MULE)).toBeLessThan(x.get(SHOP) ?? 0);
+    expect(x.get(SHOP)).toBeLessThan(x.get(OUT) ?? 0);
+  });
+
+  it('sizes a node by its taint now', () => {
+    const r = new Map(layoutGraph(GRAPH).nodes.map((n) => [n.key, n.r]));
+    expect(r.get(MULE)).toBeGreaterThan(r.get(SHOP) ?? Infinity);
+    expect(r.get(SHOP)).toBeGreaterThan(r.get(VICTIM) ?? Infinity);
+  });
+
+  it('joins the flows between the same two ends into one edge with their total', () => {
+    const out = layoutGraph(GRAPH).edges.filter((e) => e.to === OUT);
+    expect(out).toEqual([{ from: MULE, to: OUT, taintPaise: 6_000_000, reported: false }]);
+  });
+
+  it('leaves out a flow whose account is not in the graph', () => {
+    const [reported, onward] = GRAPH.edges as [ChaseGraphEdge, ChaseGraphEdge];
+    const stray = { ...onward, from_account_id: CASH };
+    const layout = layoutGraph({ ...GRAPH, edges: [reported, stray] });
+    expect(layout.edges).toHaveLength(1);
+    expect(layout.nodes.some((n) => n.key === OUT)).toBe(false);
+  });
+
+  it('fills a node by its mule score, and an unscored one grey', () => {
+    expect(muleFill(null)).toBe('var(--color-control)');
+    expect(muleFill(0.9)).toContain('90%');
+    expect(muleFill(1.4)).toContain('100%');
+  });
+
+  it('lists the onward transfers newest first, without the reported payments', () => {
+    expect(onwardTransfers(GRAPH).map((e) => e.payment_id.slice(-2))).toEqual(['ad', 'ac', 'ab']);
+  });
+
+  it('words a flow for the text alternative', () => {
+    expect(flowText({ from: MULE, to: OUT, taintPaise: 100, reported: false })).toBe(
+      'Onward transfer: ••••a111 to cashed out or in flight, ₹1.00',
+    );
+  });
+
+  it('draws transfers both ways between two accounts apart, each label legible', () => {
+    const [victim, mule] = GRAPH.nodes as [ChaseGraph['nodes'][0], ChaseGraph['nodes'][0]];
+    const back = {
+      ...GRAPH.edges[0],
+      payment_id: 'back',
+      from_account_id: MULE,
+      to_account_id: VICTIM,
+      taint_paise: 50_000,
+      reported: false,
+    } as ChaseGraphEdge;
+    render(
+      <ChaseGraphView
+        graph={{ nodes: [victim, mule], edges: [GRAPH.edges[0] as ChaseGraphEdge, back] }}
+      />,
+    );
+    const there = screen.getByText('₹2,00,000.00');
+    const backAgain = screen.getByText('₹500.00');
+    const gap = Math.hypot(
+      Number(there.getAttribute('x')) - Number(backAgain.getAttribute('x')),
+      Number(there.getAttribute('y')) - Number(backAgain.getAttribute('y')),
+    );
+    expect(gap).toBeGreaterThan(12);
   });
 });
