@@ -16,8 +16,10 @@ from delphi.platform.jobs import Job, JobContext, JobRegistry, JobStatus, JobTyp
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
 from delphi.sim.bank import accounts, complaints, ledger_entries, payments, sim_schedule
+from delphi.sim.payments import cancel_payment
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
+from delphi.sim.phone import PaymentRequest, initiate_payment
 from delphi.sim.stories import STORY_ID_NAMESPACE, DemoStoryJob, register_story_job
 from delphi.sim.truth import payment_truth, persona_manifests, schedule_truth
 
@@ -239,3 +241,52 @@ def test_a_retried_s3_job_writes_nothing_new(seeded: Bank) -> None:  # noqa: F81
             ).scalar_one()
             == SPLIT
         )
+
+
+def test_s3_runs_once_per_seed(seeded: Bank) -> None:  # noqa: F811
+    """A second run before a reset is refused and writes nothing: its credits would be dated
+    before the first run's onward debits and skew the trace (#395 review)."""
+    assert run_s3(seeded)["status"] == JobStatus.SUCCEEDED
+    sizes = _sizes(seeded)
+    handler = DemoStoryJob(
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    with seeded.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            seeded.clock,
+            JobType.DEMO_STORY,
+            idempotency_key="s3-again",
+            params={"story": "S3", "mode": "autoplay"},
+        )
+    with seeded.sessions() as s:
+        row = s.execute(select(jobs).where(jobs.c.id == queued.job_id)).one()
+    ctx = JobContext(job=Job.from_row(row), queue=seeded.queue, worker_id=WORKER)
+    with pytest.raises(ValueError, match="reset the demo first"):
+        handler(ctx)
+    assert _sizes(seeded) == sizes
+
+
+def test_a_cancelled_payment_to_the_ring_is_no_earlier_run(seeded: Bank) -> None:  # noqa: F811
+    """Only money that moved counts as a run: a payment Ravi cancelled on the phone to a
+    Ring-7 account does not stop S-3 (#400 review)."""
+    manifest = _manifest(seeded)
+    with seeded.owner.begin() as conn:
+        cancelled = initiate_payment(
+            conn,
+            PaymentRequest(
+                payer_account_id=manifest.accounts["RAVI"],
+                amount_paise=AMOUNT // SPLIT,
+                channel="IMPS",
+                device_id=manifest.devices["RAVI"][0],
+                payee_account_id=manifest.rings["RING_7"][0][0],
+            ),
+            seeded.clock.now() - timedelta(hours=1),
+        )
+        cancel_payment(conn, cancelled, seeded.clock.now() - timedelta(minutes=59))
+    job = run_s3(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]

@@ -42,10 +42,11 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, exists, select
+from sqlalchemy import Connection, Engine, exists, func, select
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobType
+from delphi.platform.locks import STORY_S3_LOCK_KEY
 from delphi.sim.api import (
     RUNNABLE_STORIES,
     DatasetInfo,
@@ -60,7 +61,7 @@ from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
 from delphi.sim.persona_config import PersonaConfig, Story, StoryAnswer, load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
-from delphi.sim.phone import PaymentRequest, PhoneTelemetry, initiate_payment
+from delphi.sim.phone import DEMO_ORIGIN, PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.scenarios import SCENARIO_HYPOTHESIS
 from delphi.sim.tick import BATCH, TRANSFER, HeldPaise, advance_transfers
 from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances, schedule_truth
@@ -291,8 +292,25 @@ def release(
     hops = plan_flows(forwarder, zip(payees, amounts, [paid_at] * len(payees), strict=True))
     customer = manifest.customers[story.customer]
     result = Release(customer, payment_ids, complaint_id, len(hops))
+    # Before both checks: a second run waits for the first to commit, then sees its payments
+    # and is refused; a retry still finds its own (#400 review).
+    conn.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
     if conn.execute(select(exists().where(payments.c.id == payment_ids[0]))).scalar_one():
         return result  # a retry: its first attempt wrote everything, in one transaction
+    p = payments.c
+    ran = select(
+        exists().where(
+            p.payer_account_id == manifest.accounts[story.customer],
+            p.payee_account_id.in_(payees),
+            p.origin == DEMO_ORIGIN,
+            # Only money that moved: a cancelled phone payment to the ring is no run.
+            p.status == PaymentStatus.EXECUTED.value,
+        )
+    )
+    if conn.execute(ran).scalar_one():
+        # Once per seed: a second run would date its credits before the first run's onward
+        # debits, whose stored balances leave them out, and so skew the trace (#395 review).
+        raise ValueError(f"story {name} has already run since the seed: reset the demo first")
     for payment_id, payee, amount in zip(payment_ids, payees, amounts, strict=True):
         request = PaymentRequest(
             payer_account_id=manifest.accounts[story.customer],
