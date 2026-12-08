@@ -4,6 +4,7 @@ import { ADMIN_QUERY_KEY } from '../api/admin';
 import { CAMPAIGNS_ROOT_KEY } from '../api/campaigns';
 import { CASES_ROOT_KEY } from '../api/cases';
 import { CHASE_ROOT_KEY } from '../api/chase';
+import { STORY_STATE_KEY } from '../api/demo';
 import { EVALUATION_QUERY_KEY } from '../api/evaluation';
 import { GUARDIAN_QUERY_KEY } from '../api/guardian';
 import { OVERVIEW_QUERY_KEY } from '../api/overview';
@@ -20,7 +21,8 @@ export const LIVE_QUERIES: Readonly<Record<string, readonly QueryKey[]>> = {
   // A recompute (#107) changes a campaign and the campaign column of its cases.
   'campaign.updated': [CAMPAIGNS_ROOT_KEY, CASES_ROOT_KEY],
   'evidence.narrative_ready': [CASES_ROOT_KEY],
-  'chase.updated': [CHASE_ROOT_KEY],
+  // A chase started anywhere also changes Admin's S-3 row ("Open the chase", #405 review).
+  'chase.updated': [CHASE_ROOT_KEY, STORY_STATE_KEY],
   'chase.lien.updated': [CHASE_ROOT_KEY],
   'guardian.session.updated': [GUARDIAN_QUERY_KEY],
   'guardian.session.decided': [GUARDIAN_QUERY_KEY, OVERVIEW_QUERY_KEY],
