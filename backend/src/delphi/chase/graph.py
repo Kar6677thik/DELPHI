@@ -142,6 +142,11 @@ def operation_graph(
         if r.payer_account_id not in paid:
             reach(r.payer_account_id, _VICTIM_HOP)
         reach(payee[r.id], _FIRST_HOP)
+    # A paid payer whose payment in was a reported cash-out has no hop from it: it is still a
+    # reported payer, so it is drawn, at hop 1, and its edges with it (#378 review).
+    for r in reported:
+        if r.payer_account_id not in hops:
+            reach(r.payer_account_id, _FIRST_HOP)
     for r in flows:
         reach(r.from_account_id, r.from_hop)
         reach(r.to_account_id, r.to_hop)
