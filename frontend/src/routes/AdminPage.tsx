@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { Link, useNavigate } from 'react-router';
 
 import {
   JOB_PAGE_SIZE,
@@ -10,7 +10,17 @@ import {
   useTrainSensing,
   useVerifyAudit,
 } from '../api/admin';
-import { isFinished, resetOutcome, STORIES, useJob, useResetDemo, useRunStory } from '../api/demo';
+import { useStartChase } from '../api/chase';
+import {
+  CHASE_STORY,
+  isFinished,
+  resetOutcome,
+  STORIES,
+  stagedComplaint,
+  useJob,
+  useResetDemo,
+  useRunStory,
+} from '../api/demo';
 import { useStatus } from '../api/overview';
 import type { DatasetRequest, JobStatus, JobType, JobView, StatusView } from '../api/types';
 import { ProblemAlert } from '../components/ProblemAlert';
@@ -338,6 +348,7 @@ function DemoStories({ ready }: { ready: boolean }) {
             </div>
           </li>
         ))}
+        <ChaseStory ready={ready} />
       </ul>
       {!ready && (
         <p className="mt-4 text-[12px] text-muted">
@@ -359,6 +370,88 @@ function DemoStories({ ready }: { ready: boolean }) {
         </p>
       )}
     </Card>
+  );
+}
+
+/**
+ * S-3 (docs/10 §8, #116): staging only sets the scene (Ravi's released payment, Ring-7's
+ * onward moves, his complaint). Nothing chases on its own: the investigator starts the chase.
+ */
+function ChaseStory({ ready }: { ready: boolean }) {
+  const run = useRunStory();
+  const job = useJob(run.data?.id ?? null);
+  const complaintId = stagedComplaint(job.data);
+  const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
+  // A finished job that staged nothing: it failed (or was cancelled).
+  const failed = job.data && isFinished(job.data) && complaintId === null ? job.data : null;
+  return (
+    <li className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h3 className="text-[14px] text-ink">{CHASE_STORY.title}</h3>
+          <p className="mt-1 text-[12px] text-muted">{CHASE_STORY.note}</p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            className={complaintId ? SECONDARY : PRIMARY}
+            disabled={staging || !ready}
+            onClick={() => {
+              run.mutate({ story: CHASE_STORY.name, mode: 'autoplay' });
+            }}
+          >
+            {staging ? 'Staging…' : 'Stage the story'}
+          </button>
+          {complaintId && <StartChase key={complaintId} complaintId={complaintId} />}
+        </div>
+      </div>
+      <p role="status" className="mt-2 text-[12px] text-soft">
+        {complaintId ? 'Staged: Ravi’s complaint is filed. Start the chase when ready.' : ''}
+      </p>
+      {run.isError && (
+        <div className="mt-2">
+          <ProblemAlert error={run.error} title="Could not stage the story" />
+        </div>
+      )}
+      {failed && (
+        <p role="alert" className="mt-2 text-[12px] text-negative">
+          The story did not stage: {failed.error ?? failed.status.toLowerCase()}.
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** One key per staged complaint, so a retried click starts one chase, not two (docs/16 §1). */
+function StartChase({ complaintId }: { complaintId: string }) {
+  const start = useStartChase();
+  const navigate = useNavigate();
+  const [key] = useState(() => crypto.randomUUID());
+  return (
+    <>
+      <button
+        type="button"
+        className={PRIMARY}
+        disabled={start.isPending}
+        onClick={() => {
+          start.mutate(
+            { complaintId, key },
+            {
+              onSuccess: (chase) => {
+                void navigate(`/chase/${encodeURIComponent(chase.id)}`);
+              },
+            },
+          );
+        }}
+      >
+        {start.isPending ? 'Starting…' : 'Start chase'}
+      </button>
+      {start.isError && (
+        <div className="basis-full">
+          <ProblemAlert error={start.error} title="Could not start the chase" />
+        </div>
+      )}
+    </>
   );
 }
 

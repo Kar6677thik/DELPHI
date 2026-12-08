@@ -61,3 +61,21 @@ export function useApproveLiens(id: string) {
     onSettled: () => client.invalidateQueries({ queryKey: chaseQueryKey(id) }),
   });
 }
+
+/**
+ * `POST /chase/operations` (docs/10 §1, FR-CHS-01): trace a complaint's money. Only a person
+ * starts a chase (docs/10 §8). The key is the caller's, so a retry starts one operation.
+ */
+export function useStartChase() {
+  return useMutation({
+    mutationFn: async ({ complaintId, key }: { complaintId: string; key: string }) => {
+      const body: Schemas['StartChase'] = { complaint_id: complaintId };
+      const response = await apiFetch('/chase/operations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      });
+      return (await response.json()) as ChaseView;
+    },
+  });
+}

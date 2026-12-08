@@ -21,7 +21,17 @@ export const STORIES = [
   { name: 'S2', title: 'S-2 Arjun', note: 'A genuine hospital bill, from a new phone.' },
 ] as const;
 
-export type StoryName = (typeof STORIES)[number]['name'];
+/**
+ * S-3 (docs/10 §8, #116) is not played on the phone: the job stages Ravi's released payment,
+ * Ring-7's onward moves and his complaint, and an investigator starts the chase from it.
+ */
+export const CHASE_STORY = {
+  name: 'S3',
+  title: 'S-3 Ravi',
+  note: 'An investment scam: ₹3,00,000 already released, then a 1930 complaint.',
+} as const;
+
+export type StoryName = (typeof STORIES)[number]['name'] | typeof CHASE_STORY.name;
 export type StoryMode = Schemas['StoryRunRequest']['mode'];
 
 /** How often an unfinished job is read again, in milliseconds. */
@@ -96,6 +106,13 @@ export function stagedStory(job: JobView | undefined): StagedStory | null {
     telemetry?: Schemas['TelemetryIn'];
   };
   return { story, customerId, payment: draft, situation: situationOf(telemetry) };
+}
+
+/** The complaint a `DEMO_STORY` job for S-3 filed, from its result; `null` until it succeeds. */
+export function stagedComplaint(job: JobView | undefined): string | null {
+  if (job?.status !== 'SUCCEEDED' || !isRecord(job.result)) return null;
+  const { story, complaint_id: complaintId } = job.result;
+  return story === CHASE_STORY.name && typeof complaintId === 'string' ? complaintId : null;
 }
 
 /**
