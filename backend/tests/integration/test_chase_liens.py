@@ -234,6 +234,26 @@ def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(
     assert edge["to_account_id"] is None
 
 
+def test_every_reported_payer_is_drawn_after_a_reported_cash_out(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#378 review: V→A is a reported cash-out that leaves A no taint, and A→B is reported
+    too. A is a paid payer, so not the victim, and has no payee hop from the cash-out; it is
+    still drawn, at hop 1, so both edges have their ends."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 10_000, customer=True)
+    middle, onward = _account(env, "DLPH", 0), _account(env, "XBK1", 0)
+    cashed = _pay(env, victim, middle, 1_000, minutes=30, channel="CASH_OUT")
+    moved = _pay(env, middle, onward, 1_000, minutes=20)
+    op = _post(client, "/chase/operations", {"payment_ids": [str(cashed), str(moved)]}).json()
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert hops[str(middle)] == 1
+    for edge in op["graph"]["edges"]:
+        assert edge["from_account_id"] in hops
+        assert edge["to_account_id"] is None or edge["to_account_id"] in hops
+
+
 def test_the_amount_is_recomputed_at_approval(
     env: Env,  # noqa: F811
     writer: tuple[TestClient, Principal],  # noqa: F811
