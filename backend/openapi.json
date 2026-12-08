@@ -3218,7 +3218,7 @@
           "scout"
         ],
         "summary": "Read Shadow Report",
-        "description": "docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for\nan unknown draft, 409 for one that never entered shadow.",
+        "description": "docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions and case\nupdates. 404 for\nan unknown draft, 409 for one that never entered shadow.",
         "operationId": "read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get",
         "parameters": [
           {
@@ -9759,6 +9759,13 @@
             "type": "integer",
             "title": "Evaluations"
           },
+          "evaluations_by_subject": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Evaluations By Subject"
+          },
           "agreeing": {
             "type": "integer",
             "title": "Agreeing"
@@ -9805,6 +9812,7 @@
           "kb_version_id",
           "status",
           "evaluations",
+          "evaluations_by_subject",
           "agreeing",
           "agreement_rate",
           "new_hypotheses",
