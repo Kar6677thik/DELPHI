@@ -45,14 +45,14 @@ from delphi.guardian.views import (
     probe_run_rows,
     unexplained_sessions_query,
 )
-from delphi.guardian.yields import CompletedRun, completed_runs
+from delphi.guardian.yields import DailyRunYield, daily_run_yields
 from delphi.sensing.api import PriorInputs
 
 __all__ = [
     "FAIRNESS_WINDOW",
     "PHONE_EVENT_TYPES",
     "ClientSignals",
-    "CompletedRun",
+    "DailyRunYield",
     "DdPack",
     "DecidedSession",
     "GuardianKpis",
@@ -75,7 +75,7 @@ __all__ = [
     "attributed_sessions_query",
     "build_dd_pack",
     "case_trail",
-    "completed_runs",
+    "daily_run_yields",
     "decided_sessions_with_prior",
     "final_decision",
     "get_session_row",

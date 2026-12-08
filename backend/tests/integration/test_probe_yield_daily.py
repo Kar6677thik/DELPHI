@@ -16,7 +16,7 @@ from uuid import UUID, uuid4
 import pytest
 from fastapi.testclient import TestClient
 from prometheus_client import REGISTRY
-from sqlalchemy import inspect, select, text
+from sqlalchemy import func, inspect, select, text
 
 from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
@@ -24,9 +24,17 @@ from delphi.kb.model import KnowledgeBase
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import ALERT, DriftConfig
 from delphi.learning.jobs import register_learning_jobs
-from delphi.learning.probe_yield import probe_yield_daily
+from delphi.learning.probe_yield import (
+    STATEMENT_TIMEOUT,
+    WORK_MEM,
+    probe_yield_daily,
+    range_start,
+    refresh,
+    window_start,
+)
 from delphi.platform.db import migration_head
 from delphi.platform.jobs import JobQueue, JobRegistry, JobType, jobs
+from delphi.platform.locks import PROBE_YIELD_LOCK_KEY
 from delphi.platform.scheduler import Scheduler
 from delphi.platform.settings import Settings
 from delphi.platform.wiring import Platform
@@ -153,6 +161,14 @@ def client(env: Env) -> Iterator[TestClient]:  # noqa: F811
 def test_the_table_matches_its_migration(env: Env) -> None:  # noqa: F811
     reflected = inspect(env.owner).get_columns("probe_yield_daily", schema="delphi")
     assert [c["name"] for c in reflected] == [c.name for c in probe_yield_daily.columns]
+    with env.owner.connect() as conn:  # built CONCURRENTLY, and valid
+        valid = conn.execute(
+            text(
+                "SELECT i.indisvalid FROM pg_index i"
+                " WHERE i.indexrelid = 'delphi.probe_runs_completed_idx'::regclass"
+            )
+        ).scalar_one()
+    assert valid is True
 
 
 def test_completed_runs_give_daily_rows_and_a_rerun_changes_nothing(env: Env) -> None:  # noqa: F811
@@ -260,3 +276,70 @@ def test_the_endpoint_with_no_runs_is_empty(env: Env, client: TestClient) -> Non
     assert body["days"] == [] and body["alerts"] == []
     summary = client.get("/api/v1/metrics/summary").json()
     assert summary["alerts"] == [] and ALERT not in summary["alerts_not_tracked"]
+
+
+def test_a_first_run_rebuilds_the_baselines_the_endpoint_reads(env: Env) -> None:  # noqa: F811
+    """#388 review: the endpoint reads back to ``range_start`` (70 days) so an earlier day's alert
+    has its whole baseline, and the job rebuilds all of it, not only today's 35-day window."""
+    today = T0.date() + timedelta(days=80)
+    first = range_start(today, CONFIG)
+    assert first == window_start(window_start(today, CONFIG) - timedelta(days=1), CONFIG)
+    assert (today - first).days + 1 == 2 * (CONFIG.recent_days + CONFIG.baseline_days)
+    _runs(
+        env,
+        [
+            ("CALL_STATUS", _at(first - timedelta(days=1)), 0.1, "COMPLETED"),  # before the range
+            ("CALL_STATUS", _at(first), 0.2, "COMPLETED"),  # the range's first day
+            ("CALL_STATUS", _at(window_start(today, CONFIG) - timedelta(days=1)), 0.3, "COMPLETED"),
+        ],
+    )
+    _to(env, today)
+    _job(env)
+    assert _rows(env) == [
+        ("CALL_STATUS", first, 1, 0.2),
+        ("CALL_STATUS", window_start(today, CONFIG) - timedelta(days=1), 1, 0.3),
+    ]
+
+
+def test_the_endpoint_reports_an_alert_day_with_no_runs(
+    env: Env,  # noqa: F811
+    client: TestClient,
+) -> None:
+    """#388 review: every calendar day of the window is evaluated. Today has no runs, but its 7
+    days hold yesterday's 30 weak runs and its baseline the 30 strong ones of a week ago."""
+    today = T0.date() + timedelta(days=60)
+    strong, weak = today - timedelta(days=7), today - timedelta(days=1)
+    _runs(
+        env,
+        [("CALL_STATUS", _at(strong), 1.0, "COMPLETED")] * CONFIG.min_baseline_count
+        + [("CALL_STATUS", _at(weak), 0.1, "COMPLETED")] * CONFIG.min_recent_count,
+    )
+    _to(env, today)
+    assert _job(env)["degraded"] == ["CALL_STATUS"]
+    body = client.get("/api/v1/learning/probe-yield").json()
+    assert [(a["source_key"], a["day"]) for a in body["alerts"]] == [
+        ("CALL_STATUS", today.isoformat())
+    ]
+    summary = client.get("/api/v1/metrics/summary").json()
+    assert ALERT in {a["code"] for a in summary["alerts"]}
+
+
+def test_a_refresh_already_running_is_skipped(env: Env) -> None:  # noqa: F811
+    """#388 review: one refresh at a time, tried, not waited for: a second one changes nothing."""
+    _runs(env, [("CALL_STATUS", _at(T0.date() + timedelta(days=1)), 0.5, "COMPLETED")])
+    _to(env, T0.date() + timedelta(days=1))
+    with env.owner.connect() as other, other.begin():
+        other.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+        assert _job(env) == {"skipped": "another probe-yield refresh is running"}
+    assert _rows(env) == []
+    _to(env, T0.date() + timedelta(days=2))
+    assert _job(env)["rows"] == 1  # the lock is free again
+
+
+def test_the_refresh_bounds_its_statements(env: Env) -> None:  # noqa: F811
+    """#388 review: after the lock, the refresh's statements have a timeout and a work_mem."""
+    with env.sessions.begin() as session:
+        assert refresh(session, T0.date(), CONFIG) == []
+        timeout = session.execute(text("SHOW statement_timeout")).scalar_one()
+        work_mem = session.execute(text("SHOW work_mem")).scalar_one()
+    assert (timeout, work_mem) == (STATEMENT_TIMEOUT, WORK_MEM)

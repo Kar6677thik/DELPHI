@@ -608,4 +608,14 @@ def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
     with seeded.owner.connect() as conn:
         kept = conn.execute(text("SELECT day FROM delphi.probe_yield_daily")).scalars().all()
+        # #388 review: the reset queues a refresh, so the gauge doesn't stay stale for a day.
+        refresh = conn.execute(
+            text(
+                "SELECT id, status FROM delphi.jobs"
+                " WHERE type = 'PROBE_YIELD_DAILY' AND idempotency_key = :k"
+            ),
+            {"k": f"PROBE_YIELD_DAILY:after-reset:{job['id']}"},
+        ).one()
     assert kept == [day - timedelta(days=1)]
+    assert refresh.status == JobStatus.QUEUED
+    assert job["result"]["probe_yield_refresh_job"] == str(refresh.id)

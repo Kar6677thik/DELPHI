@@ -1,10 +1,13 @@
 """``probe_yield_daily`` and ``PROBE_YIELD_DEGRADED`` (docs/12 §5, FR-LRN-05, #356).
 
-The ``PROBE_YIELD_DAILY`` job rebuilds the daily rows of its window from Guardian's COMPLETED
-probe runs, with ``drift.daily_yields``. The window is the ``recent_days + baseline_days`` UTC
-days up to today, which is all ``drift_alerts`` reads for today. The job replaces those rows in
-one transaction, so a re-run changes nothing, and runs that were deleted (the demo reset) leave
-no row behind. Older rows stay as the last run left them.
+The ``PROBE_YIELD_DAILY`` job rebuilds the daily rows of its range from Guardian's COMPLETED
+probe runs, aggregated by source and UTC day in SQL. The range is what the endpoint reads: two
+``recent_days + baseline_days`` windows up to today, the window ``drift_alerts`` reads for today
+and one more before it, so an earlier day's alert has its whole baseline. The job replaces those
+rows in one transaction, so a re-run changes nothing, and runs that were deleted (the demo
+reset) leave no row behind. Older rows stay as the last run left them. One refresh runs at a
+time (``PROBE_YIELD_LOCK_KEY``, tried, not waited for); its statements are bounded like the
+other recurring jobs' (#263).
 
 Alerts are not stored: ``drift_alerts`` recomputes them from the rows whenever they are read
 (owner decision on #356). A day is the UTC calendar day of a run's ``completed_at``, which the
@@ -25,23 +28,28 @@ from sqlalchemy import (
     Table,
     Text,
     delete,
+    func,
     insert,
     select,
     text,
 )
 from sqlalchemy.orm import Session
 
-from delphi.guardian.api import completed_runs
+from delphi.guardian.api import daily_run_yields
 from delphi.learning.drift import (
     ALERT,
     DailyYield,
     DriftAlert,
     DriftConfig,
-    Observation,
-    daily_yields,
     drift_alerts,
 )
 from delphi.platform.alerts import Alert
+from delphi.platform.locks import PROBE_YIELD_LOCK_KEY
+
+# The refresh's statements are bounded the way the recurring jobs' are (#263). Its read returns
+# at most one row per source and day of the range, so these are generous.
+STATEMENT_TIMEOUT = "30s"
+WORK_MEM = "16MB"
 
 _meta = MetaData(schema="delphi")
 probe_yield_daily = Table(
@@ -73,19 +81,30 @@ def window_start(today: date, config: DriftConfig) -> date:
     return today - timedelta(days=config.recent_days + config.baseline_days - 1)
 
 
+def range_start(today: date, config: DriftConfig) -> date:
+    """The first day the endpoint reads, and the job rebuilds: the baseline of the window's
+    first day, so every alert day in the window has its whole baseline."""
+    return window_start(window_start(today, config) - timedelta(days=1), config)
+
+
 def _midnight(day: date) -> datetime:
     return datetime.combine(day, time(), tzinfo=UTC)
 
 
-def refresh(session: Session, today: date, config: DriftConfig) -> list[DailyYield]:
-    """Rebuild the window's rows from the completed runs; returns them."""
-    first = window_start(today, config)
-    # One refresh at a time: two would both delete, then both insert the same keys. Reads go on.
-    session.execute(text("LOCK TABLE delphi.probe_yield_daily IN SHARE ROW EXCLUSIVE MODE"))
-    runs = completed_runs(session, since=_midnight(first), until=_midnight(today + timedelta(1)))
-    rows = daily_yields(
-        Observation(r.probe_key, utc_day(r.completed_at), r.info_yield_bits) for r in runs
+def refresh(session: Session, today: date, config: DriftConfig) -> list[DailyYield] | None:
+    """Rebuild the range's rows from the completed runs; returns them. ``None`` when another
+    refresh holds the lock: that one rebuilds the same rows, so this one has nothing to add."""
+    got = session.execute(select(func.pg_try_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+    if not got.scalar_one():
+        return None
+    # After the lock: the timeout bounds the refresh's statements.
+    session.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
+    session.execute(text(f"SET LOCAL work_mem = '{WORK_MEM}'"))
+    first = range_start(today, config)
+    found = daily_run_yields(
+        session, since=_midnight(first), until=_midnight(today + timedelta(days=1))
     )
+    rows = [DailyYield(r.probe_key, r.day, r.n, r.mean_info_yield_bits) for r in found]
     t = probe_yield_daily.c
     session.execute(delete(probe_yield_daily).where(t.day >= first, t.day <= today))
     if rows:
@@ -120,11 +139,17 @@ def degraded(session: Session, today: date, config: DriftConfig) -> list[DriftAl
 
 
 def probe_yield(session: Session, today: date, config: DriftConfig) -> ProbeYield:
-    """The window's rows, and every alert day in it. An earlier day's alert needs that day's
-    own baseline, so the rows read go back one more window."""
+    """The window's rows, and every alert day in it: each calendar day is evaluated, a day with
+    no completed runs too, since its 7 days may still hold enough. An earlier day's alert needs
+    that day's own baseline, so the rows read go back to ``range_start``."""
     first = window_start(today, config)
-    rows = _rows(session, window_start(first - timedelta(1), config), today)
-    alerts = [a for a in drift_alerts(rows, config) if a.day >= first]
+    rows = _rows(session, range_start(today, config), today)
+    alerts = [
+        alert
+        for k in range((today - first).days + 1)
+        for alert in drift_alerts(rows, config, on=first + timedelta(days=k))
+    ]
+    alerts.sort(key=lambda a: (a.source_key, a.day))  # as drift_alerts orders them
     return ProbeYield(first, today, [r for r in rows if r.day >= first], alerts)
 
 

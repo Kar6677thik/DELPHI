@@ -42,7 +42,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.kb.store import KbStatus, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.jobs import JobContext, JobRegistry, JobType
+from delphi.platform.jobs import JobContext, JobRegistry, JobType, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
@@ -322,6 +322,15 @@ class DemoResetJob:
             deleted = _delete_after(session, at)
             deleted["bank.ledger_entries"] = entries
             kb_changed = _reactivate_kb_v1(session, now)
+            # The deleted probe yields leave the worker's PROBE_YIELD_DEGRADED gauge stale until
+            # the next daily run: queue a refresh now. It is visible once the reset commits, so
+            # it never reads the rows the reset is deleting.
+            refresh = enqueue(
+                session,
+                self.clock,
+                JobType.PROBE_YIELD_DAILY,
+                idempotency_key=f"PROBE_YIELD_DAILY:after-reset:{ctx.job.id}",
+            )
             # The processes load the ACTIVE KB at start-up (no hot reload): any version the
             # reset made ACTIVE, deleted or retired may be the one they hold.
             kb_touched = kb_changed or deleted["delphi.kb_versions"] > 0
@@ -334,6 +343,7 @@ class DemoResetJob:
                 "worker_sessions_dropped": dropped,
                 "kb_v1_reactivated": kb_changed,
                 "restart_needed": kb_touched,
+                "probe_yield_refresh_job": str(refresh.job_id),
             }
             record(
                 session,
