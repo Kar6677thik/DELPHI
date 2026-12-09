@@ -189,6 +189,11 @@ def test_every_source_gives_one_of_its_outcomes_and_the_same_one_again(
         for key in keys:
             assert first(payment_id, key) in profile.sources[key].outcomes
     assert all(first(p, k) == again(p, k) for p in ids[::3] for k in keys)
+    # Down to one payment: an oracle over one policy's holds gives what one over every
+    # policy's gave (the pipeline builds one per policy, #302).
+    for payment_id in ids[:: max(len(ids) // 5, 1)]:
+        alone = build_oracle(dataset, kb, models, seed=SEED, payments=[payment_id])
+        assert all(alone(payment_id, k) == first(payment_id, k) for k in keys)
 
 
 def test_the_index_agrees_with_counting_the_records_directly(dataset: Dataset) -> None:

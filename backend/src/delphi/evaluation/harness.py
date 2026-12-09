@@ -15,6 +15,11 @@ freeze each worker copied most of the parent's pages (25 GiB PSS for 4 workers o
 #302). Reference counts still touch the pages a worker reads. Where ``fork`` does not exist
 (Windows), ``spawn`` pickles them to each worker instead: correct, but slower and larger.
 
+``run_and_finish`` also runs a step after each policy's replay, in the same worker (#302): the
+pipeline works the policy's holds through the queue and computes its metrics there, so the
+fast policies' tails run while DELPHI's replay is still going, not one after another at the
+end. The step must give the same result in any process, as the replay does.
+
 The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
 """
 
@@ -22,9 +27,10 @@ from __future__ import annotations
 
 import gc
 import multiprocessing
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass
+from typing import cast
 
 from delphi.evaluation.outcomes import PaymentOutcome
 from delphi.evaluation.replay import Policy, ReplayBase, replay
@@ -36,17 +42,26 @@ WORKERS = 4  # docs/22 §1; a deployment sets DELPHI_EVAL_WORKERS (``Settings.ev
 # Set in each worker by ``_share`` (and in the parent when running in-process).
 _SHARED: dict[str, object] = {}
 
+Outcomes = tuple[PaymentOutcome, ...]
+
 
 @dataclass(frozen=True, slots=True)
 class RunResult:
     outcomes: dict[str, tuple[PaymentOutcome, ...]]  # policy name → its outcomes
 
 
-def _share(base: ReplayBase, policies: list[Policy], models: ResponseModels, seed: int) -> None:
-    _SHARED.update(base=base, policies=policies, models=models, seed=seed)
+def _share(
+    base: ReplayBase,
+    policies: list[Policy],
+    models: ResponseModels,
+    seed: int,
+    finish: Callable[[str, Outcomes], object] | None,
+) -> None:
+    _SHARED.update(base=base, policies=policies, models=models, seed=seed, finish=finish)
 
 
-def _replay_one(index: int) -> tuple[str, tuple[PaymentOutcome, ...]]:
+def _replay_one(index: int) -> tuple[str, object]:
+    """Replay one policy, then run ``finish`` on its outcomes if there is one."""
     base = _SHARED["base"]
     policies = _SHARED["policies"]
     assert isinstance(base, ReplayBase) and isinstance(policies, list)
@@ -54,7 +69,9 @@ def _replay_one(index: int) -> tuple[str, tuple[PaymentOutcome, ...]]:
     models = _SHARED["models"]
     seed = _SHARED["seed"]
     assert isinstance(models, ResponseModels) and isinstance(seed, int)
-    return policy.name, replay(base, policy, seed=seed, models=models)
+    outcomes = replay(base, policy, seed=seed, models=models)
+    finish = cast("Callable[[str, Outcomes], object] | None", _SHARED["finish"])
+    return policy.name, outcomes if finish is None else finish(policy.name, outcomes)
 
 
 def start_method() -> str:
@@ -71,11 +88,39 @@ def run_policies(
     workers: int = WORKERS,
 ) -> RunResult:
     """Replay every policy; ``workers`` > 1 runs them in worker processes."""
+    pairs = _run(dataset, policies, None, seed=seed, models=models, workers=workers)
+    return RunResult({name: cast(Outcomes, outcomes) for name, outcomes in pairs.items()})
+
+
+def run_and_finish[T](
+    dataset: Dataset,
+    policies: Sequence[Policy],
+    finish: Callable[[str, Outcomes], T],
+    *,
+    seed: int,
+    models: ResponseModels,
+    workers: int = WORKERS,
+) -> dict[str, T]:
+    """Replay every policy and run ``finish(name, outcomes)`` on each, in the worker that
+    replayed it; the finished results by policy name. ``finish`` must pickle under ``spawn``."""
+    pairs = _run(dataset, policies, finish, seed=seed, models=models, workers=workers)
+    return {name: cast(T, result) for name, result in pairs.items()}
+
+
+def _run(
+    dataset: Dataset,
+    policies: Sequence[Policy],
+    finish: Callable[[str, Outcomes], object] | None,
+    *,
+    seed: int,
+    models: ResponseModels,
+    workers: int,
+) -> dict[str, object]:
     names = [p.name for p in policies]
     if len(set(names)) != len(names):
         raise ValueError("policy names must be unique")
     # Built here, once, before any worker forks: each worker reads it and copies none of it.
-    shared = (ReplayBase.of(dataset), list(policies), models, seed)
+    shared = (ReplayBase.of(dataset), list(policies), models, seed, finish)
     try:
         if workers <= 1:
             _share(*shared)
@@ -96,4 +141,4 @@ def run_policies(
                 gc.unfreeze()
     finally:
         _SHARED.clear()
-    return RunResult(dict(pairs))
+    return dict(pairs)

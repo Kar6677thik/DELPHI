@@ -96,6 +96,24 @@ def test_the_run_is_reproducible(run: Evaluation, dataset: Dataset, kb: Knowledg
     assert again.outcomes == run.outcomes and again.labels == run.labels
 
 
+def test_workers_finish_each_policy_as_one_process_does(
+    run: Evaluation, dataset: Dataset, kb: KnowledgeBase
+) -> None:
+    """Each policy's queue and metrics run in the worker that replayed it (#302): the same
+    outcomes, labels and metrics as in one process."""
+    two = evaluate_dataset(
+        dataset,
+        kb,
+        load_generator_config(),
+        load_response_models(),
+        load_evaluation_config(),
+        seed=SEED,
+        workers=2,
+    )
+    assert two.outcomes == run.outcomes and two.labels == run.labels
+    assert two.results == run.results
+
+
 def test_the_report_states_every_target(kb: KnowledgeBase) -> None:
     _, report = evaluate(
         "test",
