@@ -258,26 +258,34 @@ def test_a_pool_worker_without_a_service_is_not_ready() -> None:
         steps.shutdown()
 
 
-def _install_slowly(seconds: float) -> None:
-    """An initializer that stalls (a database that does not answer), then installs."""
+def _install_when(flag: str) -> None:
+    """An initializer that stalls until ``flag`` exists (a database that does not answer),
+    then installs; bounded so a broken test cannot hang the suite."""
     import time
 
-    time.sleep(seconds)
+    deadline = time.monotonic() + 120
+    while not os.path.exists(flag) and time.monotonic() < deadline:
+        time.sleep(0.05)
     _install_fake()
 
 
-def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again() -> None:
+def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again(tmp_path: Path) -> None:
     """#431 review: a timed-out warm-up stays queued on the stalled worker; the next attempt
-    waits on that same step instead of queuing another, and the pool becomes ready."""
-    steps = PoolSteps(1, partial(_install_slowly, 3.0))
+    waits on that same step instead of queuing another, and the pool becomes ready once the
+    initializer can finish. The stall is a gate the test opens, not a race with a sleep."""
+    gate = tmp_path / "database-answers"
+    steps = PoolSteps(1, partial(_install_when, str(gate)))
     try:
         steps.start_warming(0.5)
         _settle(steps)
-        assert steps.readiness(0.5).detail == "Guardian step pool not started (TimeoutError)"
         first = steps._warm_future
-        _settle(steps)  # the attempt readiness started: the same step, still not done
-        assert steps._warm_future is first
-        steps.readiness(60)  # long enough for the stalled initializer to finish
+        assert first is not None and not first.done()
+        timed_out = steps.readiness(0.5)  # reports the timeout and tries again
+        assert timed_out.detail == "Guardian step pool not started (TimeoutError)"
+        _settle(steps)
+        assert steps._warm_future is first  # the gate is still closed: the same step
+        gate.touch()
+        steps.readiness(60)
         _settle(steps)
         assert steps._warm_future is first
         assert steps.readiness(60).status is CheckStatus.OK
