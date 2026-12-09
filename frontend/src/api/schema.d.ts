@@ -1020,7 +1020,8 @@ export interface paths {
          *     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
          *     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
          *     returns that job (``created: false``, with its ``status``) while it is queued, running or has
-         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.
+         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued,
+         *     and so it is once ACTIVE has moved since the report was written (#119).
          */
         post: operations["request_backtest_api_v1_typology_drafts__draft_id__backtest_post"];
         delete?: never;
@@ -2225,6 +2226,8 @@ export interface components {
             backtested_revision: number | null;
             /** Shadow Kb Version Id */
             shadow_kb_version_id: number | null;
+            /** Rolled Back */
+            rolled_back: boolean;
             /** Approved By */
             approved_by: string | null;
             /** Rejected Reason */
