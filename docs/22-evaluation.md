@@ -271,8 +271,9 @@ per-operation metrics (docs/10 §3, §4, §6):
 
 - **DELPHI's Chase:** at the report + `approve_after_minutes`, the trace as of
   `now − visibility_lag` (the `eval` lag), reading as the live loader does: only entries strictly
-  before that time, and only a source executed before it (a report that comes sooner than the
-  lag after the payment traces nothing, so no lien); the dwell window ends there too. Then the
+  before that time, and only a source executed before it (a payment executed at or after
+  `reported_at + approve_after_minutes − visibility_lag` is not traced, so no lien); the dwell
+  window ends there too. Then the
   candidates are scored and ranked, and the recommended
   ones approved, best first, up to `max_liens_per_round`: the default selection (docs/10 §5),
   approved once. Re-traces approve nothing more: an investigator approves each round, and
