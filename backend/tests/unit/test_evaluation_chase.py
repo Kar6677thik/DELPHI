@@ -16,11 +16,15 @@ from delphi.evaluation.chase import (
     Ledger,
     Transfer,
     book,
+    complaints_of,
     run_chases,
     trace_complaint,
 )
 from delphi.evaluation.config import load_evaluation_config
+from delphi.evaluation.outcomes import Decision, FinalStatus, PaymentOutcome
 from delphi.kb.model import KnowledgeBase
+from delphi.sim.labels import load_label_config
+from delphi.sim.scenarios import ScenarioType
 
 T0 = datetime(2026, 1, 5, 4, 0, tzinfo=UTC)
 LAKH = 10_000_000  # ₹1,00,000 in paise
@@ -181,3 +185,54 @@ def test_liens_never_exceed_the_headroom_across_complaints(kb: KnowledgeBase) ->
     assert first.manual.recovered_paise == LAKH
     assert second.manual.liens_placed == 0
     assert first.chase.recovered_paise == second.chase.recovered_paise == LAKH // 2
+
+
+def _outcome(payment: UUID, scenario: ScenarioType, final: FinalStatus) -> PaymentOutcome:
+    return PaymentOutcome(
+        payment_id=payment,
+        customer_id=CUSTOMER,
+        vulnerable=False,
+        amount_paise=LAKH,
+        scenario=scenario,
+        otp_would_pass=False,
+        decision=Decision.RELEASE,
+        decided_at=T0,
+        final_status=final,
+    )
+
+
+def test_every_executed_fraud_its_victim_reports_is_chased() -> None:
+    fraud, genuine, unfunded, held = (UUID(int=n) for n in (11, 12, 13, 14))
+    balances = {VICTIM: LAKH}
+    moves, executed = book(
+        balances,
+        [
+            pay(0, str(fraud), VICTIM, MULE, LAKH),
+            pay(1, str(unfunded), VICTIM, MULE, LAKH),  # the victim has nothing left
+        ],
+    )
+    ledger = Ledger(balances, moves)
+    outcomes = [
+        _outcome(fraud, ScenarioType.ATO, FinalStatus.EXECUTED),
+        _outcome(genuine, ScenarioType.GENUINE_ROUTINE, FinalStatus.EXECUTED),
+        _outcome(unfunded, ScenarioType.ATO, FinalStatus.EXECUTED),
+        _outcome(held, ScenarioType.ATO, FinalStatus.HELD),
+    ]
+    base = load_label_config()
+    always = base.model_copy(
+        update={"report_probability": dict.fromkeys(base.report_probability, 1.0)}
+    )
+    kw = {"seed": 7, "maturity_days": 60, "golden_hour": timedelta(hours=1)}
+    [c] = complaints_of(outcomes, ledger, executed, always, until=minutes(10**6), **kw)
+    assert (c.payment_id, c.payee, c.amount_paise) == (str(fraud), MULE, LAKH)
+    assert c.reported_at > minutes(0)
+    # The report is drawn on the payment's own stream: the same under every run.
+    [again] = complaints_of(outcomes, ledger, executed, always, until=minutes(10**6), **kw)
+    assert again == c
+    # A report whose golden hour the run cannot follow is left out.
+    late = c.reported_at + timedelta(minutes=59)
+    assert complaints_of(outcomes, ledger, executed, always, until=late, **kw) == []
+    never = base.model_copy(
+        update={"report_probability": dict.fromkeys(base.report_probability, 0.0)}
+    )
+    assert complaints_of(outcomes, ledger, executed, never, until=minutes(10**6), **kw) == []

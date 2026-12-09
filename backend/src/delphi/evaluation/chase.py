@@ -35,6 +35,7 @@ from delphi.chase.ledger import CASH_OUT_CHANNEL, to_us
 from delphi.chase.metrics import LienFacts, operation_metrics
 from delphi.chase.operations import lien_amount
 from delphi.chase.scoring import (
+    DWELL_WINDOW_DAYS,
     PAISE_PER_INR,
     Candidate,
     Move,
@@ -45,7 +46,16 @@ from delphi.chase.scoring import (
 )
 from delphi.chase.tracer import LedgerMove, SourcePayment, TraceResult, trace
 from delphi.evaluation.config import ChaseConfig
+from delphi.evaluation.outcomes import FinalStatus, PaymentOutcome
 from delphi.kb.model import KnowledgeBase
+from delphi.sensing.config import load_sensing_config
+from delphi.sim.dataset import Dataset
+from delphi.sim.external import cfcfrms_ack_delay
+from delphi.sim.generator_config import GeneratorConfig
+from delphi.sim.history import Payment
+from delphi.sim.labels import LabelConfig, LabelSource, PaymentDecision, schedule_payment_labels
+from delphi.sim.labels import PaymentOutcome as LabelledPayment
+from delphi.sim.population import HOME_BANK
 
 PLACED = "PLACED"
 _SECONDS_PER_MINUTE = 60.0
@@ -413,3 +423,162 @@ def run_chases(
         )
         for i, c in enumerate(ordered)
     )
+
+
+# --------------------------------------------------------------------------- from a run
+
+
+def history_tail(dataset: Dataset) -> list[LedgerMove]:
+    """The history's last 30 days of ledger entries: the dwell time of an account read early in
+    the window reaches back into them (docs/10 §4). Entry ids follow the history's order."""
+    since = dataset.population.history_end - timedelta(days=DWELL_WINDOW_DAYS)
+    return [
+        LedgerMove(
+            n,
+            to_us(e.at),
+            str(e.payment_id),
+            str(e.account_id),
+            e.delta_paise,
+            e.balance_after_paise,
+            "",
+        )
+        for n, e in enumerate(e for e in dataset.history.ledger if e.at >= since)
+    ]
+
+
+def policy_ledger(
+    dataset: Dataset,
+    outcomes: Iterable[PaymentOutcome],
+    payments: Mapping[UUID, Payment],
+    tail: Sequence[LedgerMove],
+) -> tuple[Ledger, dict[str, datetime]]:
+    """The policy's window as its money moved: from the history's balances, each executed
+    stream payment when it executed (at the decision, or when its case released it) and each
+    scheduled transfer when due, the transfers first at one instant, as the replay books them.
+    Returns the ledger and when each payment executed."""
+    events: list[tuple[datetime, int, int, Transfer]] = []
+    for n, s in enumerate(dataset.history.schedule):
+        p = s.payload
+        events.append(
+            (
+                s.due_at,
+                0,
+                n,
+                Transfer(
+                    s.due_at,
+                    str(s.id),
+                    str(p["payer_account_id"]),
+                    str(p["payee_account_id"]),
+                    int(p["amount_paise"]),
+                    str(p["channel"]),
+                ),
+            )
+        )
+    for n, o in enumerate(outcomes):
+        if o.final_status is not FinalStatus.EXECUTED:
+            continue
+        at = o.resolved_at if o.held_at is not None and o.resolved_at is not None else o.decided_at
+        pay = payments[o.payment_id]
+        events.append(
+            (
+                at,
+                1,
+                n,
+                Transfer(
+                    at,
+                    str(pay.id),
+                    str(pay.payer_account_id),
+                    str(pay.payee_account_id),
+                    pay.amount_paise,
+                    pay.channel,
+                ),
+            )
+        )
+    events.sort(key=lambda e: e[:3])
+    balances = {str(a): b for a, b in dataset.history.balances.items()}
+    moves, executed = book(balances, (e[3] for e in events), first_entry=len(tail))
+    return Ledger(balances, [*tail, *moves]), executed
+
+
+def complaints_of(
+    outcomes: Iterable[PaymentOutcome],
+    ledger: Ledger,
+    executed: Mapping[str, datetime],
+    labels: LabelConfig,
+    *,
+    seed: int,
+    maturity_days: int,
+    until: datetime,
+    golden_hour: timedelta,
+) -> list[Complaint]:
+    """Every executed fraud its victim reports (docs/22 §4), when the report arrives: the
+    docs/14 §7 complaint draws, on the payment's own stream as the generator draws them, from
+    when its money moved. A payment its payer could not fund moved nothing, so there is nothing
+    to chase. A report whose golden hour ends after the run is left out, under every regime."""
+    out = []
+    for o in outcomes:
+        pid = str(o.payment_id)
+        credit = ledger.credit(pid)
+        if not o.is_fraud or pid not in executed or credit is None:
+            continue
+        drawn = schedule_payment_labels(
+            LabelledPayment(pid, o.scenario, PaymentDecision.RELEASED, executed[pid]),
+            labels,
+            seed=seed,
+            maturity_days=maturity_days,
+        )
+        for label in drawn:
+            if label.label_source is LabelSource.CUSTOMER_COMPLAINT and (
+                label.due_at + golden_hour <= until
+            ):
+                out.append(
+                    Complaint(pid, o.customer_id, credit.account_id, o.amount_paise, label.due_at)
+                )
+    return out
+
+
+def chase_world(dataset: Dataset, generator: GeneratorConfig) -> ChaseWorld:
+    """The home-bank accounts, the simulator's CFCFRMS latency on the profile's seed, the
+    docs/13 §6 fallback mule score, and which accounts are mules (sim truth)."""
+    accounts = (
+        *dataset.population.accounts,
+        *dataset.network.accounts,
+        *dataset.history.payroll_accounts,
+        *dataset.history.cash_out_accounts,
+    )
+    seed = generator.profiles[dataset.population.profile].seed
+    return ChaseWorld(
+        internal=frozenset(str(a.id) for a in accounts if a.bank_code == HOME_BANK),
+        ack_delay=lambda ticket: cfcfrms_ack_delay(generator, seed, ticket),
+        p_mule=load_sensing_config().features.mule_score_fallback,
+        mules=frozenset(str(t.account_id) for t in dataset.account_truth if t.is_mule),
+    )
+
+
+def chase_policy(
+    dataset: Dataset,
+    outcomes: Sequence[PaymentOutcome],
+    *,
+    payments: Mapping[UUID, Payment],
+    tail: Sequence[LedgerMove],
+    world: ChaseWorld,
+    generator: GeneratorConfig,
+    labels: LabelConfig,
+    kb: KnowledgeBase,
+    config: ChaseConfig,
+    until: datetime,
+) -> tuple[ChaseRecord, ...]:
+    """docs/22 §4's Chase rows for one policy's settled run."""
+    ledger, executed = policy_ledger(dataset, outcomes, payments, tail)
+    spec = generator.profiles[dataset.population.profile]
+    complaints = complaints_of(
+        outcomes,
+        ledger,
+        executed,
+        labels,
+        seed=spec.seed,
+        maturity_days=spec.maturity_days,
+        until=until,
+        golden_hour=timedelta(minutes=kb.regulatory.chase.golden_hour_minutes * TIME_SCALE),
+    )
+    return run_chases(complaints, ledger, world, kb, config)
