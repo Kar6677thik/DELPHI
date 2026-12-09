@@ -45,7 +45,6 @@ from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeRunStatus,
     Runner,
-    SessionExistsError,
     SessionMode,
     SessionStatus,
     get_session,
@@ -153,9 +152,10 @@ class SessionRunner:
         is tried in the pool twice, then on a thread of this process; a session a broken start
         committed is finished with ``complete_start`` before the POST returns.
 
-        A dying worker can commit its start after the lookup found nothing; the next start then
-        meets the payment's session (``SessionExistsError``) and finishes that one instead. The
-        first attempt's ``SessionExistsError`` is the caller's, as without a pool."""
+        A dying worker can commit its start after the lookup found nothing; the retry then meets
+        the payment's session, or a payment its fast path already decided, and finishes that
+        session instead (``_started_late``). The first attempt's errors are the caller's, as
+        without a pool."""
         try:
             return await self._steps.start(payment_id, mode=mode, runner=self._runner)
         except BrokenProcessPool:
@@ -173,13 +173,23 @@ class SessionRunner:
                     return await _off_loop(
                         lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
                     )
-                except SessionExistsError:
-                    found = await _off_loop(lambda: self._session_for(payment_id))
-        except SessionExistsError:
-            found = await _off_loop(lambda: self._session_for(payment_id))
-        if found is None:  # exists, yet not found: cannot happen while sessions are never deleted
-            raise RuntimeError(f"payment {payment_id} has a session that cannot be read")
+                except DelphiError as exc:
+                    found = await self._started_late(payment_id, exc)
+        except DelphiError as exc:
+            found = await self._started_late(payment_id, exc)
         return await self._complete_start(found.id)
+
+    async def _started_late(self, payment_id: UUID, error: DelphiError) -> GuardianSessionRecord:
+        """A retry of a broken start failed: the payment already has a session
+        (``SessionExistsError``) or is no longer waiting for one (a fast-path decision moved
+        it on, ``INVALID_STATE_TRANSITION``). Either way the dying worker's start committed
+        after the lookup, and its session is the one to finish (#418). With no session, the
+        retry's error is the caller's."""
+        found = await _off_loop(lambda: self._session_for(payment_id))
+        if found is None:
+            raise error
+        log.warning("guardian.start_committed_late", payment=str(payment_id))
+        return found
 
     async def _complete_start(self, session_id: UUID) -> GuardianSessionRecord:
         """``complete_start`` for ``submit``: in the pool twice, then on a thread."""
