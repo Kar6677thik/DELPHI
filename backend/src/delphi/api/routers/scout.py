@@ -321,7 +321,7 @@ class DraftView(BaseModel):
     # was rejected.
     shadow_kb_version_id: int | None
     # PROMOTED, but ACTIVE no longer has its typology: a rollback re-activated an earlier
-    # version, and the cluster's items are back in the unexplained queue (docs/11 §6).
+    # version, so this draft's assignment of its cluster was removed (docs/11 §6).
     rolled_back: bool
     approved_by: UUID | None
     rejected_reason: str | None
