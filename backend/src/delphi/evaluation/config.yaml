@@ -21,6 +21,10 @@ queue:                         # docs/22 §3: the simulated investigation queue,
   dispose_minutes: 3.0
   accept_probability: 0.95     # DELPHI: the investigator takes the recommendation (human disagreement)
 
+chase:                         # docs/22 §4: Chase on every executed fraud with a complaint
+  approve_after_minutes: 2     # DELPHI: the recommended liens are approved this long after the report
+  manual_after_minutes: 30     # the manual baseline: first-hop liens, the full reported amount, this late
+
 targets:                       # docs/22 §5, pre-registered (DELPHI vs the named baseline)
   genuine_hold_reduction_vs_b1: 0.50     # genuine-hold rate ≥ 50% lower than B1 …
   coercion_catch_multiple_vs_b2: 2.0     # coercion catch rate ≥ 2× B2
