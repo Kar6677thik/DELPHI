@@ -465,11 +465,16 @@ def request_backtest(
             raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
         row = backtest_target(session, active.kb, draft_id)
         stale = backtest_is_stale(row, active.id)
+        # Only the revision's latest attempt is ever reused: an earlier one was passed over
+        # when its successor was queued, and can be an old success (#422 review). Each lookup
+        # is the jobs' unique idempotency-key index; attempts only grow when an engineer asks
+        # again after a failed or skipped run, or one whose report is stale.
         attempt = 1
-        # Each lookup is the jobs' unique idempotency-key index; attempts only grow when an
-        # engineer asks again after a failed or skipped run, or one against an older ACTIVE.
-        while (earlier := job_by_key(session, backtest_key(draft_id, row.revision, attempt))) and (
-            _rerunnable(earlier) or _ran_on_older_active(earlier, active.id, stale=stale)
+        while job_by_key(session, backtest_key(draft_id, row.revision, attempt + 1)):
+            attempt += 1
+        latest = job_by_key(session, backtest_key(draft_id, row.revision, attempt))
+        if latest is not None and (
+            _rerunnable(latest) or _ran_on_older_active(latest, active.id, stale=stale)
         ):
             attempt += 1
         job = enqueue(

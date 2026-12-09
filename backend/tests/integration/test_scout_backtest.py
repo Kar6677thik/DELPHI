@@ -252,7 +252,7 @@ def test_a_rollback_to_an_earlier_attempts_version_runs_the_backtest_again(
     assert third["job_id"] not in {first["job_id"], second["job_id"]}
     assert run(third) == {**params, "kb_version_id": a, "written": True}
     assert _row(env).backtest_report["kb_version_id"] == a
-    reused = ask()  # the report is fresh again: the loop ends at attempt 3
+    reused = ask()  # fresh again: the latest attempt, 3, is reused (not 1, an old success)
     assert reused["created"] is False and reused["job_id"] == third["job_id"]
 
 

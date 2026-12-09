@@ -236,7 +236,8 @@ draft.
 - A report is only as fresh as the ACTIVE it compared the draft with. Once ACTIVE has moved
   (a promotion or a rollback since), the report is stale: asking again queues a new attempt,
   which replays against the new ACTIVE, and the job's result names the version it ran on so
-  the reuse rule above can tell (#119).
+  the reuse rule above can tell (#119). Only a revision's latest attempt is ever reused, so an
+  older success is never handed back in place of a newer run.
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
