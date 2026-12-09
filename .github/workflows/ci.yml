@@ -19,7 +19,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30  # the suite takes 16-20 min with several PRs in CI at once
     services:
       postgres:
         # postgres:16.15; the same major as production (docs/24 §3)
