@@ -217,11 +217,17 @@ def _api(settings: Settings) -> int:
         free_pool()
         platform.close()
         raise SettingsError(str(exc)) from None
-    slot.start_pool()  # a pool's first worker starts in the background (#285)
     SSE_CLIENTS.set_function(lambda: hub.subscriber_count)
-    metrics = metrics_server(settings.metrics_port)
+    try:
+        metrics = metrics_server(settings.metrics_port)
+    except BaseException:  # a port in use: nothing has started yet, so just clean up (#431)
+        free_pool()
+        platform.close()
+        raise
     threading.Thread(target=metrics.serve_forever, name="metrics", daemon=True).start()
     try:
+        # A pool's first worker starts in the background (#285), inside the cleanup scope.
+        slot.start_pool()
         app = create_app(platform, event_hub=hub, guardian_runner=live)
         app.state.ready_checks = slot.ready_checks
         app.state.chase_candidates = chase_candidates_for()
@@ -319,7 +325,11 @@ def live_guardian_for(
     if workers == 0:
         live = live_guardian(service, platform.sessions, platform.clock)
         return GuardianSlot(live, free_threads, {})
-    steps = PoolSteps(workers, partial(_init_guardian_step_worker, platform.settings))
+    steps = PoolSteps(
+        workers,
+        partial(_init_guardian_step_worker, platform.settings),
+        shutdown_timeout_s=platform.settings.guardian_pool_shutdown_timeout_s,
+    )
     timeout_s = platform.settings.guardian_pool_warm_timeout_s
 
     def free_pools() -> None:

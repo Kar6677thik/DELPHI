@@ -33,6 +33,7 @@ from __future__ import annotations
 import asyncio
 import multiprocessing
 import threading
+import time
 from collections.abc import Callable
 from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
@@ -157,11 +158,14 @@ class PoolSteps:
     (``SessionRunner``, ADR-0016 point 4). A step submitted while the pool is being replaced
     waits for the new one."""
 
-    def __init__(self, workers: int, initializer: Callable[[], None]) -> None:
+    def __init__(
+        self, workers: int, initializer: Callable[[], None], *, shutdown_timeout_s: float = 10.0
+    ) -> None:
         if workers < 1:
             raise ValueError("a step pool needs at least one worker; 0 means ThreadSteps")
         self._workers = workers
         self._initializer = initializer
+        self._shutdown_timeout_s = shutdown_timeout_s
         self._pool = self._new_pool()
         # A thread lock, not an asyncio one: nothing awaits while holding it, and the steps
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
@@ -263,4 +267,22 @@ class PoolSteps:
         )
 
     def shutdown(self) -> None:
-        self._pool.shutdown(wait=True, cancel_futures=True)
+        """Stop the pool within ``shutdown_timeout_s``: queued steps are cancelled, running ones
+        get until then to finish, and a worker still busy after it is terminated. Waiting
+        unbounded would let a worker stalled in its initializer (a database that does not
+        answer) hold the api's shutdown (#431 review)."""
+        with self._replacing:
+            pool = self._pool
+        # The live worker processes (CPython's own map; it starts them as work arrives).
+        workers = list((pool._processes or {}).values())
+        pool.shutdown(wait=False, cancel_futures=True)
+        deadline = time.monotonic() + self._shutdown_timeout_s
+        for worker in workers:
+            worker.join(max(0.0, deadline - time.monotonic()))
+        stuck = [w for w in workers if w.is_alive()]
+        if stuck:
+            log.warning("guardian.step_pool_terminated", workers=len(stuck))
+            for worker in stuck:
+                worker.terminate()
+            for worker in stuck:
+                worker.join(self._shutdown_timeout_s)

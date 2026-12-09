@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, datetime
 from functools import partial
@@ -291,3 +292,20 @@ def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again(tmp_path: 
         assert steps.readiness(60).status is CheckStatus.OK
     finally:
         steps.shutdown()
+
+
+def test_a_worker_stalled_in_its_initializer_never_holds_shutdown(tmp_path: Path) -> None:
+    """#431 review: shutdown waits ``shutdown_timeout_s`` for the workers, then terminates one
+    still stuck in its initializer (a database that does not answer), instead of waiting for
+    it. The gate never opens: without the bound, shutdown waits out the initializer's 120 s."""
+    steps = PoolSteps(
+        1, partial(_install_when, str(tmp_path / "never-answers")), shutdown_timeout_s=0.5
+    )
+    steps.start_warming(0.5)
+    _settle(steps)  # the warm-up timed out: the worker is still in its initializer
+    [worker] = list(steps._pool._processes.values())
+    assert worker.is_alive()
+    began = time.monotonic()
+    steps.shutdown()
+    assert time.monotonic() - began < 30
+    assert not worker.is_alive()
