@@ -42,6 +42,7 @@ from uuid import UUID
 
 from delphi.guardian.service import GuardianService, PassiveClaim, PlanOutcome
 from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode
+from delphi.platform.health import CheckResult, CheckStatus
 from delphi.platform.logging import get_logger
 from delphi.probes.api import PassiveResult
 
@@ -118,6 +119,11 @@ def _worker_service() -> GuardianService:
     return _service
 
 
+def _warm_in_worker() -> bool:
+    """The readiness step: it runs only once the worker's initializer built its service."""
+    return _worker_service() is not None
+
+
 def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> GuardianSessionRecord:
     return _worker_service().start(payment_id, mode=mode, runner=runner)
 
@@ -161,6 +167,11 @@ class PoolSteps:
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
         self._replacing = threading.Lock()
         self.rebuilds = 0
+        # Readiness (#285): the pool is ready once a worker has built its service.
+        self._warm_lock = threading.Lock()
+        self._warming: threading.Thread | None = None
+        self._ready = False
+        self._warm_error = "not started"
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -201,6 +212,48 @@ class PoolSteps:
         self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
     ) -> GuardianSessionRecord:
         return await self._call(_apply_passive_in_worker, session_id, probing_version, results)
+
+    def start_warming(self, timeout_s: float) -> None:
+        """Start a worker in the background and run one trivial step on it, so a worker that
+        cannot build its service (no database, no ACTIVE KB) shows at ``readiness``, before
+        the first payment, not at the first LIVE start (#285). A pool the failure broke is
+        replaced, as a step's would be. Does nothing while an attempt is running."""
+        with self._warm_lock:
+            if self._ready or (self._warming is not None and self._warming.is_alive()):
+                return
+            self._warming = threading.Thread(
+                target=self._warm, args=(timeout_s,), name="guardian-pool-warm", daemon=True
+            )
+            self._warming.start()
+
+    def _warm(self, timeout_s: float) -> None:
+        with self._replacing:
+            pool = self._pool
+        try:
+            pool.submit(_warm_in_worker).result(timeout=timeout_s)
+        except Exception as exc:
+            if isinstance(exc, BrokenProcessPool):
+                with self._replacing:
+                    if self._pool is pool:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        self._pool = self._new_pool()
+                        self.rebuilds += 1
+            log.error("guardian.step_pool_not_ready", error=type(exc).__name__)
+            self._warm_error = type(exc).__name__
+            return
+        log.info("guardian.step_pool_ready", workers=self._workers)
+        self._ready = True
+
+    def readiness(self, timeout_s: float) -> CheckResult:
+        """The ``/ready`` check: OK once a worker has run a step. Until then it is FAILED, and
+        a failed attempt is tried again in the background, so a pool that could not start
+        while the database was down becomes ready once it is back."""
+        if self._ready:
+            return CheckResult(CheckStatus.OK)
+        self.start_warming(timeout_s)
+        return CheckResult(
+            CheckStatus.FAILED, f"Guardian step pool not started ({self._warm_error})"
+        )
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)

@@ -19,6 +19,7 @@ from delphi.guardian.steps import PoolSteps, ThreadSteps, install_service
 from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode, SessionStatus
 from delphi.kb.loader import load_and_validate
 from delphi.platform.clock import SystemClock
+from delphi.platform.health import CheckStatus
 from delphi.probes.api import PassiveRequest, PassiveResult, PassiveStatus, passive_executor
 from delphi.probes.registry import CLASSIFIER_NAMES
 
@@ -202,3 +203,56 @@ def test_a_pool_worker_without_a_service_says_so() -> None:
 def test_a_pool_needs_a_worker() -> None:
     with pytest.raises(ValueError, match="at least one worker"):
         PoolSteps(0, _install_fake)
+
+
+def _install_once_ready(flag: str) -> None:
+    """An initializer that fails until ``flag`` exists: a database still down at start-up."""
+    if not os.path.exists(flag):
+        raise RuntimeError("the database is not up yet")
+    _install_fake()
+
+
+def _settle(steps: PoolSteps) -> None:
+    warming = steps._warming
+    if warming is not None:
+        warming.join(120)
+
+
+def test_a_pool_is_ready_once_a_worker_has_run_a_step() -> None:
+    """#285: /ready reports the pool not started until a worker has built its service."""
+    steps = PoolSteps(1, _install_fake)
+    try:
+        steps.start_warming(60)
+        _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        steps.shutdown()
+
+
+def test_a_pool_whose_workers_cannot_start_is_not_ready_until_they_can(tmp_path: Path) -> None:
+    """A worker that cannot build its service breaks the pool: /ready says so, the pool is
+    replaced, and the next /ready tries again, so the api becomes ready once it can."""
+    flag = tmp_path / "database-up"
+    steps = PoolSteps(1, partial(_install_once_ready, str(flag)))
+    try:
+        steps.start_warming(60)
+        _settle(steps)
+        assert steps.rebuilds == 1  # the broken pool was replaced
+        flag.touch()  # the database is back
+        failed = steps.readiness(60)  # reports the failure, and starts another attempt
+        assert failed.status is CheckStatus.FAILED
+        assert failed.detail == "Guardian step pool not started (BrokenProcessPool)"
+        _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        steps.shutdown()
+
+
+def test_a_pool_worker_without_a_service_is_not_ready() -> None:
+    steps = PoolSteps(1, partial(print, end=""))  # an initializer that installs nothing
+    try:
+        steps.start_warming(60)
+        _settle(steps)
+        assert steps.readiness(60).detail == "Guardian step pool not started (RuntimeError)"
+    finally:
+        steps.shutdown()

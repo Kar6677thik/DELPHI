@@ -79,7 +79,11 @@ inference (`SensingInference`, #92), the passive probes use the simulated adapte
 With `guardian_pool_workers` (`DELPHI_GUARDIAN_POOL_WORKERS`, default 0) above 0, a session's
 start, plan and passive claim and apply run in that many worker processes (ADR-0016, #285),
 each with its own engine and service built from the same settings and the ACTIVE KB; at 0 they
-run on threads of the api process. The passive probes stay in the api, on its event loop and
+run on threads of the api process. Building the pool starts no worker: `delphi api` starts the
+first one in the background, and `/ready` reports `guardian_pool` FAILED until a worker has built
+its service and run a step, so a worker that cannot start (no database, no ACTIVE KB) keeps the
+pod out of service instead of failing the first LIVE payment. A failed attempt is tried again on
+the next `/ready`; each may take `guardian_pool_warm_timeout_s` (#285). The passive probes stay in the api, on its event loop and
 passive pool, between the claim and the apply. The other steps stay on the api's threads.
 A pool worker that dies breaks the pool: it is replaced once, and each session whose step
 failed is driven again from what it committed; a second break with no step completed in
