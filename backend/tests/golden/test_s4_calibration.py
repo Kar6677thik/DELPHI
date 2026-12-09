@@ -29,6 +29,7 @@ from uuid import UUID, uuid4
 
 import numpy as np
 import pytest
+import structlog
 from sqlalchemy import Engine, insert, select
 
 from delphi.engine import (
@@ -64,6 +65,8 @@ from delphi.sim.writer import write_dataset
 
 from ..integration._db import engine_as, upgrade
 from ..integration.conftest import admin_url, create_database  # noqa: F401 - fixtures
+
+log = structlog.get_logger(__name__)
 
 REFUND = ScenarioType.UPI_COLLECT_REFUND
 SESSIONS = 15  # docs/14 §6: 15 collect-refund victims on `demo`
@@ -300,7 +303,7 @@ def test_s4_collect_refund_sessions_reach_unexplained(
     results = run_collect_refund_sessions(
         guardian, load_response_models(), sensing_prior(demo_sensing)
     )
-    print("S-4 P(UNEXPLAINED) on the demo prior:", [round(p, 3) for p in results])
+    log.info("s4.p_unexplained", prior="demo", p_unexplained=[round(p, 3) for p in results])
     check_share(results, kb.config.engine.unexplained_routing_threshold)
 
 
@@ -332,7 +335,7 @@ def test_s4_pipeline_runs_on_the_test_prior(
     results = run_collect_refund_sessions(
         guardian, load_response_models(), sensing_prior(test_sensing)
     )
-    print("S-4 P(UNEXPLAINED) on the test prior:", [round(p, 3) for p in results])
+    log.info("s4.p_unexplained", prior="test", p_unexplained=[round(p, 3) for p in results])
     assert len(results) == SESSIONS
     assert all(0.0 <= p <= 1.0 for p in results)
 
