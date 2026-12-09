@@ -190,13 +190,15 @@ def _rerunnable(job: JobRecord) -> bool:
 
 
 def _ran_on_older_active(job: JobRecord, active_id: int, *, stale: bool) -> bool:
-    """A finished backtest that compared the draft with a version no longer ACTIVE: its report
-    is stale, so a new attempt is queued (#119). A job's result names the version it ran
-    against; one from before that falls back to whether the draft's report is stale."""
+    """A finished backtest is not reused while the draft's report is stale, or when the job
+    itself compared the draft with a version that is not ACTIVE now: a new attempt is queued
+    (#119). Both count, since an earlier attempt can name the ACTIVE a rollback restored while
+    the report a later attempt wrote names another (#422 review). A queued or running job is
+    still reused, and so is a finished one once its replay left the report fresh."""
     if job.status != JobStatus.SUCCEEDED.value:
         return False
     ran_on = (job.result or {}).get("kb_version_id")
-    return stale if ran_on is None else int(ran_on) != active_id
+    return stale or (ran_on is not None and int(ran_on) != active_id)
 
 
 def backtest_key(draft_id: UUID, revision: int, attempt: int) -> str:

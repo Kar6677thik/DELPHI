@@ -207,6 +207,55 @@ def test_a_backtest_against_an_older_active_runs_again(
     assert reused["created"] is False and reused["job_id"] == again["job_id"]
 
 
+def _activate(e: Env, version_id: int) -> None:
+    """A rollback: ``version_id`` is ACTIVE again and the one that was ACTIVE is RETIRED."""
+    with e.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE status = 'ACTIVE'")
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :v"), {"v": version_id}
+        )
+
+
+def test_a_rollback_to_an_earlier_attempts_version_runs_the_backtest_again(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#422 review: attempt 1 ran against A, ACTIVE moved to B and attempt 2 wrote the report
+    against B, then a rollback restored A. Attempt 1's own result names A, but the report is
+    stale, so asking again queues attempt 3, which replays against A; then it is reused."""
+    _store_priors(env)
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    url = f"{DRAFTS}/{candidate}/backtest"
+    params = {"draft_id": str(candidate), "revision": 2}
+
+    def ask() -> dict[str, Any]:
+        return fde.post(url, headers={**BROWSER, "Idempotency-Key": str(uuid4())}).json()
+
+    def run(job: dict[str, Any]) -> dict[str, Any]:
+        result = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
+        _set_job(env, job["job_id"], "SUCCEEDED", result)
+        return result
+
+    a = env.kb_version_id
+    first = ask()
+    assert run(first)["kb_version_id"] == a
+    b = _newer_active(env)
+    second = ask()
+    assert second["created"] is True and run(second)["kb_version_id"] == b
+    _activate(env, a)
+
+    third = ask()
+    assert third["created"] is True
+    assert third["job_id"] not in {first["job_id"], second["job_id"]}
+    assert run(third) == {**params, "kb_version_id": a, "written": True}
+    assert _row(env).backtest_report["kb_version_id"] == a
+    reused = ask()  # the report is fresh again: the loop ends at attempt 3
+    assert reused["created"] is False and reused["job_id"] == third["job_id"]
+
+
 def test_a_report_for_an_edited_revision_is_not_written(
     env: Env,  # noqa: F811
     fde: TestClient,  # noqa: F811
