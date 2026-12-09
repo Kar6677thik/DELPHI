@@ -148,8 +148,10 @@ as an admin, who also has `demo:drive`) and the projector.
 2. **Reset the demo** → "Yes, reset" (`POST /admin/demo/reset`, a `DEMO_RESET` job). Wait for the
    result: rows removed and accounts restored. If it says to restart the api and the worker
    (`restart_needed`, docs/14 §10), the owner restarts them before going on.
-3. `/evaluation`: an evaluation has finished and its table shows (an admin's "Run an evaluation
-   (test profile)" if none has). Running one live takes too long for the slot.
+3. `/evaluation`: the run it shows has finished and its table has all three columns, B1, B2 and
+   DELPHI. A run made through the API can name fewer policies (`policies`, docs/16), and a reset
+   keeps it. If any column is missing, an admin presses "Run an evaluation (test profile)",
+   which runs every policy. Running one live takes too long for the slot.
 4. Open the tabs in order: `/phone?story=S1`, `/theatre?step=0&paused`, `/admin`, `/guardian`,
    `/scout`, `/evaluation`. Opening `/phone?story=S1` stages S-1 (an interactive `DEMO_STORY`
    job); wait until Kamala's form is filled in.
@@ -159,7 +161,7 @@ as an admin, who also has `demo:drive`) and the projector.
 | Time | Story | Click | Point at |
 |---|---|---|---|
 | 0:00–0:20 | Open | The `/phone` tab | "Every bank asks the same OTP. DELPHI asks the question that tells the frauds apart." |
-| 0:20–2:20 | **S-1 Kamala** | On `/phone`, "Around the customer" already says "On a call, unknown number". Press **Pay ₹4,80,000**. Answer the purpose question with the family option promptly. At the spell-breaker, wait about 11 s, switch tabs once and come back, then tap **No** (the persona script, docs/21 §3) | The DELPHI panel: the call status moves mass to digital arrest; the coached answer moves it back; "why this question" lists the candidates by net value, with no OTP; the spell-breaker's hesitation takes digital arrest to the lead; the phone turns white with the red shield (`PROTECTIVE_HOLD`) |
+| 0:20–2:20 | **S-1 Kamala** | On `/phone`, "Around the customer" already says "On a call, unknown number". Press **Pay ₹4,80,000**. Answer the purpose question with the family option after about 6 s, as the persona script does: an answer within 1.5 s (`purpose_fast_s` in `kb/engine.yaml`) reads as `TIMING_ANOMALOUS`, and P(`GENUINE`) falls instead of rising. At the spell-breaker, wait about 11 s, switch tabs once and come back, then tap **No** (the persona script, docs/21 §3) | The DELPHI panel: the call status moves mass to digital arrest; the coached answer moves it back; "why this question" lists the candidates by net value (the OTP can appear there, but it is never issued); the spell-breaker's hesitation takes digital arrest to the lead; the phone turns white with the red shield (`PROTECTIVE_HOLD`) |
 | 2:20–2:50 | S-1 on the Theatre | The `/theatre` tab, space to play (arrows step) | The same run as particles: only the surplus mass flies; the shockwave from the winning well is the decision. Golden-tested to 1e-4 (§1.1). This is also the fallback if the live phone fails |
 | 2:50–3:50 | **S-2 Arjun** | `/admin` → Demo stories → S-2 Arjun → **Autoplay** (`POST /admin/demo/scenarios/S2/run`, `mode: autoplay`), then the Guardian monitor link → the newest session | The session detail: the first active probe is the biometric, not the OTP (one step-up per session); `RELEASE` within 30 s; the B1 verdict beside it holds a genuine bill |
 | 3:50–5:20 | **S-3 Ravi** | `/admin` → S-3 Ravi → **Stage the story** (`POST /admin/demo/scenarios/S3/run`). When it says the complaint is filed, **Start chase**. On `/chase/:id`, keep the recommended top 3 and **Approve selected (3)** | The golden-hour timer; candidates ranked by net expected recoverable value; each lien only for its traced amount; ₹ recovered against ₹ lost while Ring-7 keeps moving money |
