@@ -349,3 +349,65 @@ def test_a_late_prior_never_overwrites_a_session_that_moved_on(env: Env) -> None
         moved.version,
         moved.posterior,
     )
+
+
+def test_a_terminal_start_committed_late_is_returned_and_finished(env: Env) -> None:
+    """The first start breaks with nothing committed and the lookup finds nothing; the dying
+    worker then commits a fast-path RELEASE. The retry meets a payment that is no longer
+    waiting (INVALID_STATE_TRANSITION), and the POST still returns the decided session (#418)."""
+    finished: list[GuardianSessionRecord] = []
+
+    async def on_finished(record: GuardianSessionRecord) -> None:
+        finished.append(record)
+
+    async def scenario() -> tuple[GuardianSessionRecord, BreakingSteps, UUID]:
+        service = env.service(FixedPrior(GENUINE_SURE, p_mule=None), CLEAN)
+        steps = BreakingSteps(service, env, start=1)
+        steps.after.add("start_late")
+        runner = SessionRunner(
+            service,
+            SilentCustomer(),
+            AnswerBoard(),
+            env.sessions,
+            env.clock,
+            runner=Runner.API,
+            on_finished=on_finished,
+            steps=steps,
+        )
+        payment = env.payment(2_000)
+        decided = await runner.submit(payment, mode=SessionMode.LIVE)
+        assert runner.task(decided.id) is None
+        return decided, steps, payment
+
+    decided, steps, payment = asyncio.run(scenario())
+    assert steps.calls["start"] == 2
+    assert (decided.decision, decided.terminal_reason) == ("RELEASE", TerminalReason.FAST_PATH)
+    assert [r.id for r in finished] == [decided.id]
+    assert env.payment_row(payment).status == "EXECUTED"
+
+
+def test_a_late_prior_failure_never_ends_a_session_that_moved_on(env: Env) -> None:
+    """A second caller finishing the same start whose inference fails, after the first moved
+    the session on, leaves the session alone instead of taking the fail-safe (#418)."""
+    service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+    payment = env.payment(480_000)
+    started = service.start(payment, mode=SessionMode.LIVE, runner=Runner.API)
+    moved = asyncio.run(service.passive(started.id))
+    assert moved.status is SessionStatus.PLANNING
+    failing = env.service(FixedPrior(GENUINE_SURE, raises=True), KAMALA_PASSIVE)
+    with env.sessions() as s:
+        view = bank.get_payment(s, payment)
+    assert view is not None
+    late = failing._with_prior(started.id, view)  # its prior_inputs raises
+    assert (late.status, late.version, late.decision) == (moved.status, moved.version, None)
+
+
+def test_a_prior_failure_still_fails_a_start_that_waits_for_it(env: Env) -> None:
+    """The guard only spares a session that moved on: a CREATED session with no prior still
+    takes the fail-safe when its inference fails (FR-GDN-13)."""
+    failing = env.service(FixedPrior(GENUINE_SURE, raises=True), CLEAN)
+    started = failing.start(env.payment(2_000), mode=SessionMode.LIVE, runner=Runner.API)
+    assert (started.decision, started.terminal_reason) == (
+        "HOLD_FOR_REVIEW",
+        TerminalReason.ENGINE_ERROR,
+    )
