@@ -45,7 +45,6 @@ from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeRunStatus,
     Runner,
-    SessionExistsError,
     SessionMode,
     SessionStatus,
     get_session,
@@ -193,11 +192,15 @@ class SessionRunner:
     async def _start_failed(
         self, payment_id: UUID, mode: SessionMode, error: Exception
     ) -> GuardianSessionRecord:
-        """``start`` raised something unexpected. A session it committed takes the fail-safe:
-        HOLD_FOR_REVIEW holds the payment, and the POST returns that session, so a same-key
-        retry replays the response instead of making a second payment. With no session (the
-        first transaction failed), the start is tried once more on a thread; a second failure
-        is raised, as before (#417)."""
+        """``start`` raised something unexpected. A session it committed and left CREATED
+        without its prior takes the fail-safe: HOLD_FOR_REVIEW holds the payment, and the POST
+        returns that session, so a same-key retry replays the response instead of making a
+        second payment. One that has moved on (its prior built, here or by a runner that resumed
+        it during a rolling update) is not ended: it is returned and driven as usual, so a
+        failed start never decides for a session another caller advanced. With no session (the
+        first transaction failed), the start is tried once more on a thread; if that fails too,
+        the session is looked for again, since a lost commit acknowledgement does not mean
+        nothing committed, and the original error is raised only when there is none (#417)."""
         log.error("guardian.start_failed", payment=str(payment_id), exc_info=error)
         found = await _off_loop(lambda: self._session_for(payment_id))
         if found is None:
@@ -205,13 +208,13 @@ class SessionRunner:
                 return await _off_loop(
                     lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
                 )
-            except SessionExistsError:  # the failed start's session committed after all
+            except Exception:  # SessionExistsError, or a retry whose outcome is unknown
                 found = await _off_loop(lambda: self._session_for(payment_id))
                 if found is None:
                     raise error from None
-            except Exception:
-                raise error from None
-        return await asyncio.to_thread(self._service.fail_safe, found.id, error)
+        return await asyncio.to_thread(
+            self._service.fail_safe, found.id, error, unless_moved_on=True
+        )
 
     async def _started_late(self, payment_id: UUID, error: DelphiError) -> GuardianSessionRecord:
         """A retry of a broken start failed: the payment already has a session

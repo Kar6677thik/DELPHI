@@ -86,9 +86,12 @@ failed is driven again from what it committed; a second break with no step compl
 between takes the fail-safe. A start is never failed by a broken pool: after two breaks it runs on a thread of
 the api, and a session a broken start committed without its prior gets it (`complete_start`)
 before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). Any other unexpected error from a start is the fail-safe's too (FR-GDN-13, #417): a
-session the start committed ends HOLD_FOR_REVIEW, the payment is held, and the POST returns
-that session, so a retry with the same idempotency key replays it rather than make a second
-payment; with no session, the start is tried once more and otherwise fails as before. Errors
+session the start committed, still CREATED without its prior, ends HOLD_FOR_REVIEW, the payment
+is held, and the POST returns that session, so a retry with the same idempotency key replays it
+rather than make a second payment. A session that has moved on (its prior built, here or by a
+runner that resumed it) is not ended, only driven. With no session, the start is tried once
+more; if that fails too, the session is looked for again (a lost commit acknowledgement may
+hide one), and the start fails as before only when there is none. Errors
 that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
 they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its

@@ -415,14 +415,29 @@ def test_a_prior_failure_still_fails_a_start_that_waits_for_it(env: Env) -> None
 
 
 class FailingStart(ThreadSteps):
-    """A start that raises something unexpected once, after (``committed``) or before its
-    session's first transaction (#417)."""
+    """A start that raises something unexpected once (#417): ``before`` its session's first
+    transaction, ``between`` its two transactions, or ``after`` both committed. With
+    ``lost_ack``, it fails before committing and the runner's retry then commits its session
+    (between the two transactions) but raises as if the commit's acknowledgement were lost."""
 
-    def __init__(self, service: GuardianService, env: Env, *, committed: bool) -> None:
+    def __init__(
+        self, service: GuardianService, env: Env, *, when: str, lost_ack: bool = False
+    ) -> None:
         super().__init__(service)
         self.env = env
-        self.committed = committed
+        self.when = when
         self.failed = False
+        if lost_ack:
+            start = service.start
+
+            def start_then_lose_ack(
+                payment_id: UUID, *, mode: SessionMode, runner: Runner
+            ) -> GuardianSessionRecord:
+                created = start(payment_id, mode=mode, runner=runner)
+                _drop_prior(env, created.id)
+                raise OSError("server closed the connection unexpectedly")
+
+            service.start = start_then_lose_ack  # type: ignore[method-assign]
 
     async def start(
         self, payment_id: UUID, *, mode: SessionMode, runner: Runner
@@ -430,13 +445,14 @@ class FailingStart(ThreadSteps):
         if self.failed:
             return await super().start(payment_id, mode=mode, runner=runner)
         self.failed = True
-        if self.committed:
+        if self.when != "before":
             created = await super().start(payment_id, mode=mode, runner=runner)
-            _drop_prior(self.env, created.id)  # it failed between its two transactions
+            if self.when == "between":
+                _drop_prior(self.env, created.id)
         raise RuntimeError("the database went away")
 
 
-def _submit_failing(env: Env, *, committed: bool) -> tuple[Any, list[Any], UUID]:
+def _submit_failing(env: Env, *, when: str, lost_ack: bool = False) -> tuple[Any, list[Any], UUID]:
     finished: list[GuardianSessionRecord] = []
 
     async def on_finished(record: GuardianSessionRecord) -> None:
@@ -444,7 +460,7 @@ def _submit_failing(env: Env, *, committed: bool) -> tuple[Any, list[Any], UUID]
 
     async def scenario() -> tuple[Any, UUID]:
         service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
-        steps = FailingStart(service, env, committed=committed)
+        steps = FailingStart(service, env, when=when, lost_ack=lost_ack)
         board = AnswerBoard()
         runner = SessionRunner(
             service,
@@ -465,23 +481,45 @@ def _submit_failing(env: Env, *, committed: bool) -> tuple[Any, list[Any], UUID]
     return end, finished, payment
 
 
+def _sessions_of(env: Env, payment: UUID) -> int:
+    return env.count(
+        "SELECT count(*) FROM delphi.guardian_sessions WHERE payment_id = :p", p=payment
+    )
+
+
 def test_a_start_that_fails_after_committing_its_session_holds_the_payment(env: Env) -> None:
     """FR-GDN-13 at the POST: the committed session takes the fail-safe, the payment is held,
     and the POST returns that session, so a same-key retry replays it (#417)."""
-    end, finished, payment = _submit_failing(env, committed=True)
+    end, finished, payment = _submit_failing(env, when="between")
     assert (end.decision, end.terminal_reason) == ("HOLD_FOR_REVIEW", TerminalReason.ENGINE_ERROR)
     assert [r.id for r in finished] == [end.id]
     assert env.payment_row(payment).status == "HELD"
-    assert (
-        env.count("SELECT count(*) FROM delphi.guardian_sessions WHERE payment_id = :p", p=payment)
-        == 1
-    )
+    assert _sessions_of(env, payment) == 1
 
 
 def test_a_start_that_fails_before_its_session_is_tried_once_more(env: Env) -> None:
     """Nothing committed: the start runs again on a thread and the session runs as usual."""
-    end, _, _ = _submit_failing(env, committed=False)
+    end, _, _ = _submit_failing(env, when="before")
     assert end.decision == "PROTECTIVE_HOLD"
+
+
+def test_a_retry_whose_commit_is_unacknowledged_still_holds_its_session(env: Env) -> None:
+    """The retry committed its session but raised: the session is looked for again and takes
+    the fail-safe, not left CREATED without a task (#421 review)."""
+    end, finished, payment = _submit_failing(env, when="before", lost_ack=True)
+    assert (end.decision, end.terminal_reason) == ("HOLD_FOR_REVIEW", TerminalReason.ENGINE_ERROR)
+    assert [r.id for r in finished] == [end.id]
+    assert _sessions_of(env, payment) == 1
+
+
+def test_a_start_failure_never_ends_a_session_that_moved_on(env: Env) -> None:
+    """The session's prior was built before the error (here, or by a runner that resumed it in
+    a rolling update): the failed start does not decide for it, and it runs as usual (#421
+    review)."""
+    end, _, payment = _submit_failing(env, when="after")
+    assert end.decision == "PROTECTIVE_HOLD"
+    assert end.terminal_reason != TerminalReason.ENGINE_ERROR
+    assert _sessions_of(env, payment) == 1
 
 
 def test_a_callers_error_from_start_still_reaches_the_caller(env: Env) -> None:
