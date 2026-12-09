@@ -256,3 +256,30 @@ def test_a_pool_worker_without_a_service_is_not_ready() -> None:
         assert steps.readiness(60).detail == "Guardian step pool not started (RuntimeError)"
     finally:
         steps.shutdown()
+
+
+def _install_slowly(seconds: float) -> None:
+    """An initializer that stalls (a database that does not answer), then installs."""
+    import time
+
+    time.sleep(seconds)
+    _install_fake()
+
+
+def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again() -> None:
+    """#431 review: a timed-out warm-up stays queued on the stalled worker; the next attempt
+    waits on that same step instead of queuing another, and the pool becomes ready."""
+    steps = PoolSteps(1, partial(_install_slowly, 3.0))
+    try:
+        steps.start_warming(0.5)
+        _settle(steps)
+        assert steps.readiness(0.5).detail == "Guardian step pool not started (TimeoutError)"
+        first = steps._warm_future
+        _settle(steps)  # the attempt readiness started: the same step, still not done
+        assert steps._warm_future is first
+        steps.readiness(60)  # long enough for the stalled initializer to finish
+        _settle(steps)
+        assert steps._warm_future is first
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        steps.shutdown()

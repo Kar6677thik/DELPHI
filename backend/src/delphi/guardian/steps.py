@@ -34,7 +34,7 @@ import asyncio
 import multiprocessing
 import threading
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 from typing import Any, Protocol
@@ -172,6 +172,7 @@ class PoolSteps:
         self._warming: threading.Thread | None = None
         self._ready = False
         self._warm_error = "not started"
+        self._warm_future: Future[bool] | None = None
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -230,7 +231,13 @@ class PoolSteps:
         with self._replacing:
             pool = self._pool
         try:
-            pool.submit(_warm_in_worker).result(timeout=timeout_s)
+            with self._replacing:
+                # A warm-up step that timed out is still queued on a worker whose initializer
+                # stalls: wait on it again rather than queue another, so retries never pile up.
+                pending = self._warm_future
+                if pending is None or pending.done():
+                    pending = self._warm_future = pool.submit(_warm_in_worker)
+            pending.result(timeout=timeout_s)
         except Exception as exc:
             if isinstance(exc, BrokenProcessPool):
                 with self._replacing:

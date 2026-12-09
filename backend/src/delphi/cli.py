@@ -204,7 +204,6 @@ def _api(settings: Settings) -> int:
     hub = EventHub(platform.sessions, libpq_url(settings.database_url))
     slot = live_guardian_for(platform)
     live, free_pool = slot.live, slot.free
-    slot.start_pool()  # a pool's first worker starts in the background (#285)
     try:
         password = settings.bootstrap_admin_password
         with platform.sessions.begin() as session:
@@ -215,8 +214,10 @@ def _api(settings: Settings) -> int:
                 password=password.get_secret_value() if password else None,
             )
     except BootstrapError as exc:
+        free_pool()
         platform.close()
         raise SettingsError(str(exc)) from None
+    slot.start_pool()  # a pool's first worker starts in the background (#285)
     SSE_CLIENTS.set_function(lambda: hub.subscriber_count)
     metrics = metrics_server(settings.metrics_port)
     threading.Thread(target=metrics.serve_forever, name="metrics", daemon=True).start()
