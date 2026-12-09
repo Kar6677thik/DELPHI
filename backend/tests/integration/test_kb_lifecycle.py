@@ -57,7 +57,9 @@ def _backtested(env: Env, client: TestClient, draft: UUID) -> None:  # noqa: F81
         conn.execute(
             text(
                 "UPDATE delphi.typology_drafts SET status = 'BACKTESTED',"
-                " backtested_revision = revision, backtest_report = '{}' WHERE id = :d"
+                " backtested_revision = revision, backtest_report = jsonb_build_object("
+                " 'kb_version_id', (SELECT id FROM delphi.kb_versions WHERE status = 'ACTIVE'))"
+                " WHERE id = :d"
             ),
             {"d": draft},
         )
@@ -349,6 +351,34 @@ def test_a_draft_built_on_a_retired_active_is_stale(
         )
     stale = _post(as_user(), f"{DRAFTS}/{candidate}/promote")
     assert stale.status_code == 409 and stale.json()["code"] == "KB_STALE_PARENT"
+
+
+def test_a_backtest_against_a_retired_active_does_not_enter_shadow(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#119: the backtest compared the draft with an ACTIVE that has since been retired, so
+    entering shadow refuses until the draft is backtested again."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE id = :a"),
+            {"a": env.kb_version_id},
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    stale = _shadow(editor, candidate)
+    assert stale.status_code == 409 and stale.json()["code"] == "KB_STALE_PARENT"
+    assert editor.get(f"{DRAFTS}/{candidate}").json()["status"] == "BACKTESTED"
 
 
 def test_demo_needs_the_demo_minimum(

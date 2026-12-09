@@ -13,8 +13,10 @@ The steps are the modules' own; this joins them in the docs/22 §1 order:
      session's posterior;
 5. ``settle``: released holds execute, confirmed frauds are declined, and each disposition
    gives its labels;
-6. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
-7. ``render_report``: the §5–6 markdown.
+6. ``chase_policy``: Chase and the manual baseline on every executed fraud with a complaint
+   (``delphi.evaluation.chase``), on the policy's ledger;
+7. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
+8. ``render_report``: the §5–6 markdown.
 
 Labels: the label coverage the report states is over held payments (docs/12 §4), and a held
 payment's labels are the ones its case gives when disposed (§3). The simulator's later labels
@@ -30,6 +32,7 @@ from datetime import date, timedelta
 from uuid import UUID
 
 from delphi.engine import CompiledProfile, compile_profile
+from delphi.evaluation.chase import chase_policy, chase_world, history_tail
 from delphi.evaluation.config import EvaluationConfig
 from delphi.evaluation.delphi_policy import Delphi
 from delphi.evaluation.evidence import build_oracle
@@ -52,11 +55,13 @@ from delphi.evaluation.queue import (
 from delphi.evaluation.replay import B1, B2, Policy
 from delphi.evaluation.report import Reproducibility, render_report
 from delphi.evaluation.sensing import HarnessSensing, train_and_score
+from delphi.evaluation.stream import eval_stream
 from delphi.guardian.api import session_prior
 from delphi.kb.canonical import content_sha256
 from delphi.kb.model import KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.generator_config import GeneratorConfig
+from delphi.sim.labels import load_label_config
 from delphi.sim.response_models import ResponseModels
 
 GUARDIAN = "GUARDIAN_PAYMENT"
@@ -135,7 +140,7 @@ def evaluate_dataset(
     workers: int = WORKERS,
     names: Collection[str] = POLICY_NAMES,
 ) -> Evaluation:
-    """Steps 2–6 on a generated dataset, for the policies ``names``."""
+    """Steps 2–7 on a generated dataset, for the policies ``names``."""
     guardian = compile_profile(kb, GUARDIAN)
     case = compile_profile(kb, CASE)
     sensing = train_and_score(dataset, kb, generator)
@@ -151,6 +156,12 @@ def evaluate_dataset(
     prior = sensing_prior(guardian, sensing)
     window = generator.profiles[dataset.population.profile].window_days or 0
     until = dataset.population.history_end + timedelta(days=window)
+    payments = {i.payment.id: i.payment for i in eval_stream(dataset)}
+    tail, world, label_config = (
+        history_tail(dataset),
+        chase_world(dataset, generator),
+        load_label_config(),
+    )
     settled: dict[str, tuple[PaymentOutcome, ...]] = {}
     labels: dict[str, tuple[LabelRecord, ...]] = {}
     results: dict[str, Mapping[str, Estimate]] = {}
@@ -161,8 +172,20 @@ def evaluate_dataset(
         )
         done, given = settle(outcomes, resolutions)
         settled[name], labels[name] = tuple(done), tuple(given)
+        chases = chase_policy(
+            dataset,
+            settled[name],
+            payments=payments,
+            tail=tail,
+            world=world,
+            generator=generator,
+            labels=label_config,
+            kb=kb,
+            config=config.chase,
+            until=until,
+        )
         results[name] = evaluate_policy(
-            done, given, kb_hypotheses=frozenset(kb.hypotheses), config=config
+            done, given, kb_hypotheses=frozenset(kb.hypotheses), config=config, chases=chases
         )
     return Evaluation(settled, labels, results)
 

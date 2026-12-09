@@ -9,6 +9,7 @@ from uuid import UUID, uuid4
 import numpy as np
 import pytest
 
+from delphi.evaluation.chase import ChaseRecord, RegimeOutcome
 from delphi.evaluation.config import BootstrapConfig, load_evaluation_config
 from delphi.evaluation.metrics import evaluate_policy, weighted_quantile
 from delphi.evaluation.outcomes import (
@@ -222,3 +223,38 @@ def test_the_shipped_config_matches_docs22() -> None:
     config = load_evaluation_config()
     assert config.bootstrap.replicates == 1000 and config.bootstrap.level == 0.95
     assert config.label_coverage_days == 7  # docs/12 §4
+
+
+def _chase(customer: UUID, loss: int, chase: RegimeOutcome, manual: RegimeOutcome) -> ChaseRecord:
+    return ChaseRecord(str(uuid4()), customer, loss, chase, manual)
+
+
+def test_the_chase_rows_weigh_each_complaint_by_its_victim() -> None:
+    outcomes, labels = _micro_stream()
+    chases = [
+        _chase(C1, 1_000, RegimeOutcome(800, 2.0, 0, 1), RegimeOutcome(0, math.inf, 0, 0)),
+        _chase(C2, 3_000, RegimeOutcome(600, 4.0, 1, 2), RegimeOutcome(300, 30.0, 1, 1)),
+    ]
+    r = evaluate_policy(outcomes, labels, kb_hypotheses=KB_V1, config=CONFIG, chases=chases)
+    assert r["golden_hour_recovery_ratio"].value == pytest.approx(1_400 / 4_000)
+    assert r["golden_hour_recovery_ratio_manual"].value == pytest.approx(300 / 4_000)
+    assert r["tracing_delay_minutes_median"].value == 2.0  # inverted CDF: no interpolation
+    assert r["tracing_delay_minutes_median_manual"].value == 30.0
+    assert r["wrongful_liens"].value == r["wrongful_liens_manual"].value == 1.0
+    ratio = r["golden_hour_recovery_ratio"]
+    assert ratio.low is not None and ratio.high is not None
+    assert 600 / 3_000 <= ratio.low <= ratio.value <= ratio.high <= 800 / 1_000
+    # One complaint without a lien: half the manual chases have no first lien, so +∞ is the
+    # median when it is the larger half.
+    alone = evaluate_policy(outcomes, labels, kb_hypotheses=KB_V1, config=CONFIG, chases=chases[:1])
+    assert math.isinf(alone["tracing_delay_minutes_median_manual"].value or 0.0)
+
+
+def test_no_complaint_leaves_the_ratio_undefined_and_no_chase_leaves_out_the_rows() -> None:
+    outcomes, labels = _micro_stream()
+    none = evaluate_policy(outcomes, labels, kb_hypotheses=KB_V1, config=CONFIG, chases=())
+    assert none["golden_hour_recovery_ratio"].value is None
+    assert none["tracing_delay_minutes_median"].value is None
+    assert none["wrongful_liens"].value == 0.0
+    absent = evaluate_policy(outcomes, labels, kb_hypotheses=KB_V1, config=CONFIG)
+    assert "golden_hour_recovery_ratio" not in absent
