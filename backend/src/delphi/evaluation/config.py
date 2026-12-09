@@ -39,6 +39,16 @@ class QueueConfig(BaseModel):
         return self
 
 
+class ChaseConfig(BaseModel):
+    """How the evaluation runs Chase (docs/22 §4): DELPHI's automatic approval, and the manual
+    baseline's delay. Sim-minutes."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    approve_after_minutes: float = Field(ge=0)
+    manual_after_minutes: float = Field(ge=0)
+
+
 class TargetsConfig(BaseModel):
     """The pre-registered targets (docs/22 §5). Never tuned to the results."""
 
@@ -59,6 +69,7 @@ class EvaluationConfig(BaseModel):
     replay_seed: int
     label_coverage_days: float = Field(gt=0)
     queue: QueueConfig
+    chase: ChaseConfig
     targets: TargetsConfig
 
 

@@ -24,7 +24,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
-from delphi.scout.api import shadow_draft, typology_drafts
+from delphi.scout.api import queue_items, shadow_draft, typology_drafts
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -85,6 +85,14 @@ def _evaluations(env: Env, version_id: int, n: int) -> None:  # noqa: F811
         )
 
 
+def _queued(env: Env) -> set[UUID]:  # noqa: F811
+    """The unexplained queue under the ACTIVE version."""
+    with env.sessions() as s:
+        version = active_version(s)
+        assert version is not None
+        return {i.subject_id for i in queue_items(s, version.kb, limit=200)}
+
+
 def _post(client: TestClient, path: str, body: dict[str, Any] | None = None) -> Any:
     return client.post(path, json=body, headers=BROWSER)
 
@@ -102,6 +110,8 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
     candidate: UUID,  # noqa: F811
 ) -> None:
     editor = as_user()
+    queued = _queued(env)  # the candidate's cluster: the collect-refund sessions
+    assert queued
     _backtested(env, editor, candidate)
     shadowed = _shadow(editor, candidate)
     assert shadowed.status_code == 200, shadowed.text
@@ -124,7 +134,8 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
 
     promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
     assert promoted.status_code == 200, promoted.text
-    assert promoted.json()["status"] == "PROMOTED"
+    assert promoted.json()["status"] == "PROMOTED" and promoted.json()["rolled_back"] is False
+    assert _queued(env) < queued  # its cluster, attributed to APP_COLLECT_REFUND, has left
     with env.sessions() as s:
         active = active_version(s)
         old = get_version(s, env.kb_version_id)
@@ -142,6 +153,11 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
     assert back.status_code == 200, back.text
     assert back.json()["status"] == "ACTIVE" and back.json()["rollback_reason"] == "misattributions"
     assert approver.get(f"{KB}/{version_id}").json()["status"] == "RETIRED"
+    # KB v1 has no APP_COLLECT_REFUND: the items need triage again (docs/11 §6), and the draft,
+    # still PROMOTED, reads as rolled back.
+    assert _queued(env) == queued
+    rolled = approver.get(f"{DRAFTS}/{candidate}").json()
+    assert rolled["status"] == "PROMOTED" and rolled["rolled_back"] is True
 
 
 def test_only_a_backtested_draft_enters_shadow_and_one_at_a_time(
