@@ -307,6 +307,9 @@ class DraftView(BaseModel):
     # docs/11 §5–6: the SHADOW (then ACTIVE) KB version it became, who approved it, and why it
     # was rejected.
     shadow_kb_version_id: int | None
+    # PROMOTED, but ACTIVE no longer has its typology: a rollback re-activated an earlier
+    # version, and the cluster's items are back in the unexplained queue (docs/11 §6).
+    rolled_back: bool
     approved_by: UUID | None
     rejected_reason: str | None
     created_at: datetime
@@ -337,6 +340,7 @@ def _draft_view(row: Any, kb: Any) -> DraftView:
         backtest_report=row.backtest_report,
         backtested_revision=row.backtested_revision,
         shadow_kb_version_id=row.shadow_kb_version_id,
+        rolled_back=row.status == DraftStatus.PROMOTED and row.spec.get("key") not in kb.hypotheses,
         approved_by=row.approved_by,
         rejected_reason=row.rejected_reason,
         created_at=row.created_at,

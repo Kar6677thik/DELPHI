@@ -63,6 +63,7 @@ function draft(overrides: Partial<DraftView> = {}): DraftView {
     backtest_report: null,
     backtested_revision: null,
     shadow_kb_version_id: null,
+    rolled_back: false,
     approved_by: null,
     rejected_reason: null,
     created_at: '2026-11-25T10:00:00Z',
@@ -485,6 +486,13 @@ describe('the typology draft editor', () => {
     renderApp(`/scout/drafts/${DRAFT_ID}`);
     expect(await screen.findByText(/superseded this candidate/)).toBeVisible();
     expect(screen.getByLabelText('Display name')).toBeDisabled();
+  });
+
+  it('says a promoted draft was rolled back and its items are queued again', async () => {
+    serve(draft({ status: 'PROMOTED', shadow_kb_version_id: 7, rolled_back: true }));
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    expect(await screen.findByText(/back in the unexplained queue/)).toBeVisible();
+    expect(screen.getByText(/rolled back · revision/)).toBeVisible();
   });
 
   it('never sends a colour nobody chose', async () => {
