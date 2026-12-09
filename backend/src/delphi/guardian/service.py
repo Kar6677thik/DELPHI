@@ -307,14 +307,15 @@ class GuardianService:
         try:
             inputs = self._prior.prior_inputs(payment)
         except Exception as exc:
-            return self._failed(session_id, exc)
+            if isinstance(exc, DelphiError) and exc.code in CALLER_ERRORS:
+                raise
+            # Another caller may have finished this start meanwhile (#418): fail only a
+            # session that still waits for its prior.
+            return self.fail_safe(session_id, exc, unless_moved_on=True)
         return self._guarded(session_id, lambda s, ctx: self._build_prior(s, ctx, inputs))
 
     def _build_prior(self, s: Session, ctx: _Context, inputs: PriorInputs) -> GuardianSessionRecord:
-        if (
-            ctx.record.status is not SessionStatus.CREATED
-            or ctx.prior_components["prior"] is not None
-        ):
+        if _moved_on(ctx.record, ctx.prior_components["prior"]):
             # Read under the row lock: a late ``complete_start`` (an old api finishing a start
             # during a rolling update) must not overwrite a session that moved on (#285).
             return ctx.record
@@ -548,10 +549,14 @@ class GuardianService:
         decided = self._guarded(session_id, step)
         return outcome[0] if outcome else Decided(decided)
 
-    def fail_safe(self, session_id: UUID, error: BaseException) -> GuardianSessionRecord:
+    def fail_safe(
+        self, session_id: UUID, error: BaseException, *, unless_moved_on: bool = False
+    ) -> GuardianSessionRecord:
         """FR-GDN-13: an unrecoverable error decides HOLD_FOR_REVIEW with terminal_reason
         ENGINE_ERROR, in a fresh transaction, without running the engine. A finished session is
-        left as it is."""
+        left as it is. With ``unless_moved_on`` (a failure while building the prior), so is one
+        that is no longer CREATED with a null prior: another caller finished its start (#418).
+        The check reads the row under the lock the decision is taken under."""
         log.error("guardian.engine_error", session_id=str(session_id), exc_info=error)
         try:
             with self._sessions.begin() as s:
@@ -559,6 +564,9 @@ class GuardianService:
                 if current.status in DONE:
                     return current
                 ctx = self._load(s, session_id)
+                if unless_moved_on and _moved_on(ctx.record, ctx.prior_components["prior"]):
+                    log.warning("guardian.prior_failure_after_start", session_id=str(session_id))
+                    return ctx.record
                 return self._decide(
                     s, ctx, ctx.belief, TerminalReason.ENGINE_ERROR, decision="HOLD_FOR_REVIEW"
                 )
@@ -568,8 +576,15 @@ class GuardianService:
             # an operator (the error is logged and audited).
             log.critical("guardian.fail_safe_failed", session_id=str(session_id), exc_info=again)
             with self._sessions.begin() as s:
-                current = _reload(s, session_id)
+                row = s.execute(
+                    select(guardian_sessions)
+                    .where(guardian_sessions.c.id == session_id)
+                    .with_for_update()
+                ).one()
+                current = GuardianSessionRecord.of(row)
                 if current.status in DONE:
+                    return current
+                if unless_moved_on and _moved_on(current, row.prior):
                     return current
                 now = self._clock.now()
                 _close_open_runs(s, session_id, "fail_safe", now)
@@ -1087,6 +1102,11 @@ class GuardianService:
 
 
 # ---------------------------------------------------------------------- helpers
+
+
+def _moved_on(current: GuardianSessionRecord, prior: Any) -> bool:
+    """Past the start: no longer CREATED, or its prior already built (ADR-0016 point 4)."""
+    return current.status is not SessionStatus.CREATED or prior is not None
 
 
 def _reload(conn: Connection | Session, session_id: UUID) -> GuardianSessionRecord:
