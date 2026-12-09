@@ -92,10 +92,11 @@ class Ledger:
         return self._credits.get(payment_id)
 
     def moves(self, account: str, since_us: int, until_us: int) -> list[LedgerMove]:
-        """The account's moves with ``since_us`` ≤ at ≤ ``until_us``."""
+        """The account's moves with ``since_us`` ≤ at < ``until_us``: the live loader reads
+        entries strictly before the visible end (``delphi.chase.ledger``, docs/10 §2)."""
         times = self._times.get(account, [])
         return self._by_account.get(account, [])[
-            bisect_left(times, since_us) : bisect_right(times, until_us)
+            bisect_left(times, since_us) : bisect_left(times, until_us)
         ]
 
     def balance_at(self, account: str, at_us: int) -> int:
@@ -194,12 +195,16 @@ Select = Callable[[Complaint, int, Callable[[str], int]], list[_Approval]]
 def trace_complaint(
     ledger: Ledger, complaint: Complaint, until_us: int, min_trace_paise: int
 ) -> TraceResult:
-    """docs/10 §3 on the moves visible by ``until_us``, read outwards from the frontier: each
-    account holding taint is read from the source's time, with the credits of its payments,
-    until no new account holds taint (the result of scanning every entry, docs/10 §3)."""
-    source = SourcePayment(complaint.payment_id, complaint.payee, complaint.amount_paise)
+    """docs/10 §3 on the moves visible before ``until_us``, read outwards from the frontier:
+    each account holding taint is read from the source's time, with the credits of its
+    payments, until no new account holds taint (the result of scanning every entry, docs/10
+    §3). As the live loader, a source not executed before ``until_us`` is not traced: nothing
+    is visible yet, so nothing is tainted."""
     sourced = ledger.credit(complaint.payment_id)
-    since = sourced.at_us if sourced is not None else until_us
+    if sourced is None or sourced.at_us >= until_us:
+        return TraceResult(initial_paise=0)
+    source = SourcePayment(complaint.payment_id, complaint.payee, complaint.amount_paise)
+    since = sourced.at_us
     moves: dict[int, LedgerMove] = {}
     read: set[str] = set()
     frontier = {complaint.payee}
@@ -208,7 +213,7 @@ def trace_complaint(
             for m in ledger.moves(account, since, until_us):
                 moves[m.entry_id] = m
                 credit = ledger.credit(m.payment_id) if m.delta_paise < 0 else None
-                if credit is not None and credit.at_us <= until_us:
+                if credit is not None and credit.at_us < until_us:
                     moves[credit.entry_id] = credit
         read |= frontier
         result = trace(
