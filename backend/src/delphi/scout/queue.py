@@ -6,8 +6,10 @@ disposed ACCOUNT_REVIEW case whose posterior at disposition is at least that thr
 PAYMENT_HOLD case is not a second item: its Guardian session already is.
 
 **Exit.** An item leaves the queue when an FDE engineer dismisses it (with a reason, audited), or
-when it belongs to a cluster whose typology draft was PROMOTED (it is assigned to that
-typology). Cluster members are stored as ``{"subject_type", "subject_id"}`` refs.
+when it belongs to a cluster whose typology draft was PROMOTED and whose typology is still a
+hypothesis of the ACTIVE version (it is assigned to that typology, docs/11 §6). After a rollback
+to a version without it, the cluster's items are back in the queue. Cluster members are stored
+as ``{"subject_type", "subject_id"}`` refs.
 """
 
 from __future__ import annotations
@@ -60,7 +62,8 @@ class QueueCursor:
 
 def _queue(kb: KnowledgeBase, *, since: datetime | None) -> Select[Any]:
     """The queue as one SQL query: both sources, less the dismissed items and the members of
-    promoted clusters. Every caller bounds it (a page, a count, one item)."""
+    promoted clusters whose typology ``kb`` (the ACTIVE version) still has. Every caller bounds
+    it (a page, a count, one item)."""
     threshold = kb.config.engine.unexplained_routing_threshold
     src = union_all(
         unexplained_sessions_query(since),
@@ -76,7 +79,10 @@ def _queue(kb: KnowledgeBase, *, since: datetime | None) -> Select[Any]:
         )
     )
     assigned = exists().where(
-        t.cluster_id == c.id, t.status == PROMOTED, c.member_refs.contains(ref)
+        t.cluster_id == c.id,
+        t.status == PROMOTED,
+        t.spec["key"].astext.in_(sorted(kb.hypotheses)),
+        c.member_refs.contains(ref),
     )
     return select(src).where(~dismissed, ~assigned)
 
