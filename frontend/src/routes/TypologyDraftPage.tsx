@@ -253,8 +253,8 @@ function Editor({ draft }: { draft: DraftView }) {
       )}
       {draft.rolled_back && (
         <p className="mt-3 rounded-md border border-warning/40 px-4 py-3 text-[13px] text-soft">
-          The KB version this draft became was rolled back, so ACTIVE no longer has this typology.
-          Its cluster&apos;s items are back in the unexplained queue.
+          The KB version this draft became was rolled back, so ACTIVE no longer has this typology
+          and this draft&apos;s assignment of its cluster was removed.
         </p>
       )}
       {lockedWithEdits && (

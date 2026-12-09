@@ -66,9 +66,15 @@ from delphi.platform.ids import uuid7
 from delphi.platform.jobs import JobContext, JobStatus, JobType, enqueue
 from delphi.platform.locks import SCOUT_RUN_LOCK_KEY
 from delphi.platform.tables import jobs
-from delphi.scout.clustering import FeatureSpace, ScoutItem, scout
+from delphi.scout.clustering import Cluster, FeatureSpace, ScoutItem, scout
 from delphi.scout.f3 import STAGES, f3_stages
-from delphi.scout.queue import QueueItem, SubjectType, count_queue_items, queue_items
+from delphi.scout.queue import (
+    QueueItem,
+    SubjectType,
+    count_queue_items,
+    queue_items,
+    queued_subjects,
+)
 from delphi.scout.tables import scout_clusters, scout_runs, typology_drafts
 from delphi.sensing.api import FeatureConfig, scout_feature_config, scout_features
 from delphi.sim import api as bank
@@ -184,6 +190,8 @@ def run_scout(
         max_ess=kb.config.elicitation.default_ess,
         selection_epsilon=cfg.cluster_selection_epsilon,
     )
+    by_id = {q.item.id: q.ref for q in queue}
+    clusters = _still_unassigned(session, kb, result.clusters, by_id)
     run_id = uuid7(unix_ms=int(started.timestamp() * 1000))
     superseded = list(  # the owner's decision on #255: only the latest run's candidates stay
         session.execute(
@@ -208,7 +216,7 @@ def run_scout(
             started_at=started,
             finished_at=clock.now(),
             n_items=len(queue),
-            n_clusters=len(result.clusters),
+            n_clusters=len(clusters),
             params=params,
         )
     )
@@ -223,8 +231,7 @@ def run_scout(
             entity_id=str(run_id),
             payload={"draft_ids": sorted(str(d) for d in superseded)},
         )
-    by_id = {q.item.id: q.ref for q in queue}
-    for n, cluster in enumerate(result.clusters, start=1):
+    for n, cluster in enumerate(clusters, start=1):
         members = [by_id[m] for m in cluster.member_ids]
         cluster_id = uuid7(unix_ms=int(started.timestamp() * 1000) + n)
         times = [m.entered_at for m in members]
@@ -271,6 +278,39 @@ def run_scout(
             {"run_id": str(run_id), "cluster_id": str(cluster_id), "size": len(members)},
         )
     return run_id
+
+
+def _still_unassigned(
+    session: Session,
+    kb: KnowledgeBase,
+    clusters: Sequence[Cluster],
+    by_id: Mapping[str, QueueItem],
+) -> list[Cluster]:
+    """The clusters to write, re-checked against ACTIVE just before their drafts are.
+
+    The run reads ACTIVE once, without the KB lifecycle lock (holding it for the whole run would
+    block promotion and rollback that long). A promotion committing between that read and the
+    queue read leaves the queue seeing its draft PROMOTED while ``kb`` lacks its key, so the
+    cluster's members are not taken out (docs/11 §6), and the run would write a CANDIDATE for a
+    typology ACTIVE already has (#119, #424 review). So ACTIVE is read again here, and if its
+    hypotheses changed, a cluster with a member it no longer queues is left for the next run.
+    A promotion committing after this check is the next run's (it supersedes the candidates)."""
+    current = active_version(session)
+    if current is None or set(current.kb.hypotheses) == set(kb.hypotheses):
+        return list(clusters)
+    members = [by_id[m] for c in clusters for m in c.member_ids]
+    queued = {
+        (t, i)
+        for t in SubjectType
+        for i in queued_subjects(
+            session, current.kb, t, [m.subject_id for m in members if m.subject_type is t]
+        )
+    }
+    return [
+        c
+        for c in clusters
+        if all((by_id[m].subject_type, by_id[m].subject_id) in queued for m in c.member_ids)
+    ]
 
 
 def begin_run(session: Session) -> bool:

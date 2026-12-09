@@ -7,15 +7,17 @@ The steps are the modules' own; this joins them in the docs/22 §1 order:
 1. ``generate_dataset``, in memory;
 2. ``train_and_score``: the sensing prior of every stream payment;
 3. ``run_and_finish``: B1, B2, DELPHI and its two ablations, each on its own bank, and steps
-   4–6 for each policy in the worker that replayed it, as soon as its replay ends (#302);
+   4–7 for each policy in the worker that replayed it, as soon as its replay ends (#302);
 4. the queue (§3), per policy, with an evidence oracle over that policy's holds:
    - B1 and B2 work the full checklist in FIFO order, from the sensing prior;
    - DELPHI and its ablations follow the planner, in SLA-then-expected-loss order, from the
      session's posterior;
 5. ``settle``: released holds execute, confirmed frauds are declined, and each disposition
    gives its labels;
-6. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
-7. ``render_report``: the §5–6 markdown.
+6. ``chase_policy``: Chase and the manual baseline on every executed fraud with a complaint
+   (``delphi.evaluation.chase``), on the policy's ledger;
+7. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
+8. ``render_report``: the §5–6 markdown.
 
 Labels: the label coverage the report states is over held payments (docs/12 §4), and a held
 payment's labels are the ones its case gives when disposed (§3). The simulator's later labels
@@ -34,7 +36,9 @@ from dataclasses import dataclass, replace
 from datetime import date, datetime, timedelta
 from uuid import UUID
 
+from delphi.chase.tracer import LedgerMove
 from delphi.engine import CompiledProfile, compile_profile
+from delphi.evaluation.chase import chase_policy, chase_world, history_tail
 from delphi.evaluation.config import EvaluationConfig
 from delphi.evaluation.delphi_policy import Delphi
 from delphi.evaluation.evidence import build_oracle
@@ -57,11 +61,14 @@ from delphi.evaluation.queue import (
 from delphi.evaluation.replay import B1, B2, Policy
 from delphi.evaluation.report import Reproducibility, render_report
 from delphi.evaluation.sensing import HarnessSensing, train_and_score
+from delphi.evaluation.stream import eval_stream
 from delphi.guardian.api import session_prior
 from delphi.kb.canonical import content_sha256
 from delphi.kb.model import KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.generator_config import GeneratorConfig
+from delphi.sim.history import Payment
+from delphi.sim.labels import LabelConfig, load_label_config
 from delphi.sim.response_models import ResponseModels
 
 GUARDIAN = "GUARDIAN_PAYMENT"
@@ -131,7 +138,7 @@ def investigation(
 
 @dataclass(frozen=True, slots=True)
 class _Finished:
-    """One policy's steps 4–6: its settled outcomes, labels and metrics."""
+    """One policy's steps 4–7: its settled outcomes, labels and metrics."""
 
     outcomes: tuple[PaymentOutcome, ...]
     labels: tuple[LabelRecord, ...]
@@ -140,10 +147,11 @@ class _Finished:
 
 @dataclass(frozen=True, slots=True)
 class _Finish:
-    """Steps 4–6 for one policy, run in the worker that replayed it (``run_and_finish``)."""
+    """Steps 4–7 for one policy, run in the worker that replayed it (``run_and_finish``)."""
 
     dataset: Dataset
     kb: KnowledgeBase
+    generator: GeneratorConfig
     models: ResponseModels
     config: EvaluationConfig
     guardian: CompiledProfile
@@ -151,6 +159,9 @@ class _Finish:
     sensing: HarnessSensing
     seed: int
     until: datetime
+    payments: Mapping[UUID, Payment]  # the stream's payments, by id
+    tail: tuple[LedgerMove, ...]  # the history's last ledger entries (``history_tail``)
+    labels: LabelConfig
 
     def __call__(self, name: str, outcomes: tuple[PaymentOutcome, ...]) -> _Finished:
         held = {o.payment_id for o in outcomes if o.decision in QUEUED_DECISIONS}
@@ -163,10 +174,27 @@ class _Finish:
             held_payments(outcomes, prior), investigate, order, self.config.queue, until=self.until
         )
         done, given = settle(outcomes, resolutions)
-        results = evaluate_policy(
-            done, given, kb_hypotheses=frozenset(self.kb.hypotheses), config=self.config
+        settled = tuple(done)
+        chases = chase_policy(
+            self.dataset,
+            settled,
+            payments=self.payments,
+            tail=self.tail,
+            world=chase_world(self.dataset, self.generator),
+            generator=self.generator,
+            labels=self.labels,
+            kb=self.kb,
+            config=self.config.chase,
+            until=self.until,
         )
-        return _Finished(tuple(done), tuple(given), results)
+        results = evaluate_policy(
+            done,
+            given,
+            kb_hypotheses=frozenset(self.kb.hypotheses),
+            config=self.config,
+            chases=chases,
+        )
+        return _Finished(settled, tuple(given), results)
 
 
 def evaluate_dataset(
@@ -180,14 +208,31 @@ def evaluate_dataset(
     workers: int = WORKERS,
     names: Collection[str] = POLICY_NAMES,
 ) -> Evaluation:
-    """Steps 2–6 on a generated dataset, for the policies ``names``."""
+    """Steps 2–7 on a generated dataset, for the policies ``names``."""
     guardian = compile_profile(kb, GUARDIAN)
     case = compile_profile(kb, CASE)
     sensing = train_and_score(dataset, kb, generator)
     chosen = [p for p in policies(kb, generator, guardian, sensing) if p.name in names]
     window = generator.profiles[dataset.population.profile].window_days or 0
     until = dataset.population.history_end + timedelta(days=window)
-    finish = _Finish(dataset, kb, models, config, guardian, case, sensing, seed, until)
+    # The Chase inputs every policy shares, built once (the world, holding a lambda, is built
+    # in each worker: it would not pickle under ``spawn``).
+    payments = {i.payment.id: i.payment for i in eval_stream(dataset)}
+    finish = _Finish(
+        dataset,
+        kb,
+        generator,
+        models,
+        config,
+        guardian,
+        case,
+        sensing,
+        seed,
+        until,
+        payments,
+        tuple(history_tail(dataset)),
+        load_label_config(),
+    )
     finished = run_and_finish(dataset, chosen, finish, seed=seed, models=models, workers=workers)
     return Evaluation(
         {name: f.outcomes for name, f in finished.items()},

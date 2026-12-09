@@ -281,12 +281,17 @@ draft.
   queue.
 - Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
   version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
-- After a rollback to a version without the typology, its queue items **return to the
-  unexplained queue**. They are no longer attributed to anything ACTIVE knows, so they need
-  triage again. The rule is that a promoted draft's cluster leaves the queue only while the
-  typology's key is a hypothesis of the ACTIVE version. A later promotion that keeps the
-  typology keeps them out, and rolling forward again takes them out again. The draft stays
-  PROMOTED (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
+- After a rollback to a version without the typology, **the draft's assignment is removed**.
+  The rule is that a promoted draft's cluster is taken out of the queue only while the
+  typology's key is a hypothesis of the ACTIVE version. So a cluster member returns to the
+  unexplained queue unless something else still keeps it out: an FDE dismissed it, or another
+  promoted draft's cluster holds it under a key ACTIVE has. A later promotion that keeps the
+  typology keeps the assignment, and rolling forward again restores it. The draft stays PROMOTED
+  (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
+- A Scout run reads ACTIVE once, without the lifecycle lock. It reads ACTIVE again just before
+  it writes its drafts, and it leaves a cluster to the next run if a promotion in between took
+  any of its members out of the queue. So a run never writes a CANDIDATE for a typology that
+  ACTIVE already has.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);

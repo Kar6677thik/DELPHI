@@ -53,6 +53,15 @@ def test_every_policy_is_evaluated_on_the_same_stream(run: Evaluation, dataset: 
     assert sum(o.decision in QUEUED_DECISIONS for o in run.outcomes["DELPHI"]) > 0
 
 
+def test_every_policy_is_chased(run: Evaluation) -> None:
+    """docs/22 §4: the Chase rows, for DELPHI's Chase and the manual baseline, in every policy."""
+    for results in run.results.values():
+        for suffix in ("", "_manual"):
+            assert results[f"wrongful_liens{suffix}"].value is not None
+            assert f"golden_hour_recovery_ratio{suffix}" in results
+            assert f"tracing_delay_minutes_median{suffix}" in results
+
+
 def test_a_hold_is_settled_by_its_case_or_stays_held(run: Evaluation) -> None:
     """§3: a finished case executes or declines its payment and gives a disposition label; a
     case the run ends on stays HELD, unresolved, with no label."""

@@ -1,7 +1,8 @@
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { DRAFT_POLL_MS } from '../src/api/scout';
 import type { ClusterView, DraftView } from '../src/api/types';
 import {
   backtestMessage,
@@ -13,6 +14,10 @@ import {
 import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
+
+afterEach(() => {
+  vi.useRealTimers();
+});
 
 /** The Typology Scout and the draft editor (`/scout`, `/scout/drafts/:id`, docs/18 §2, #118). */
 
@@ -491,8 +496,22 @@ describe('the typology draft editor', () => {
   it('says a promoted draft was rolled back and its items are queued again', async () => {
     serve(draft({ status: 'PROMOTED', shadow_kb_version_id: 7, rolled_back: true }));
     renderApp(`/scout/drafts/${DRAFT_ID}`);
-    expect(await screen.findByText(/back in the unexplained queue/)).toBeVisible();
+    expect(await screen.findByText(/assignment of its cluster was removed/)).toBeVisible();
     expect(screen.getByText(/rolled back · revision/)).toBeVisible();
+  });
+
+  it('picks up a rollback made elsewhere while a promoted draft is open', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    let current = draft({ status: 'PROMOTED', shadow_kb_version_id: 7 });
+    serve(current);
+    server.use(http.get('/api/v1/typology-drafts/:id', () => HttpResponse.json(current)));
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    expect(await screen.findByText(/Promoted · revision/)).toBeVisible();
+    current = { ...current, rolled_back: true };
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(DRAFT_POLL_MS + 100);
+    });
+    expect(await screen.findByText(/assignment of its cluster was removed/)).toBeVisible();
   });
 
   it('never sends a colour nobody chose', async () => {

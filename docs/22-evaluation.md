@@ -33,7 +33,7 @@ share the bank (payees receive from many customers, balances move), so splitting
 stream would change what it sees. Five policies on 4 workers. The pool's initializer hands each
 worker the dataset and the trained sensing: inherited under `fork` (Linux, macOS), pickled under
 `spawn` where `fork` does not exist (Windows). Both give the same outcomes. CPython's reference
-counts still copy the pages a forked worker reads. Steps 5–7 (queue, labels, metrics) run per
+counts still copy the pages a forked worker reads. Steps 5–7 (queue, labels, Chase rows, metrics) run per
 policy in the worker that replayed it, as soon as its replay ends
 (`delphi.evaluation.harness.run_and_finish`, #302), each with an evidence oracle over its own
 holds. A hold's evidence and outreach answer depend only on that hold, so the results are those
@@ -90,9 +90,8 @@ written in full. It uses no database. The replay's seed is
 `evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
 the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
 one, since its report is committed (a `test` run says `unknown`). Not measured
-yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
-liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
-no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
+yet, and the report says why: due-diligence completeness (the replay opens no cases, so there is
+no DD pack to check, docs/09 §7). The Chase rows are measured since #124's Chase part (§4). A relative target met on the point
 estimates whose CIs do not separate from the baseline's is called not conclusive, and the
 resolution target says when B1's median is unbounded, which makes it easy to meet.
 `--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
@@ -276,8 +275,9 @@ per-operation metrics (docs/10 §3, §4, §6):
 
 - **DELPHI's Chase:** at the report + `approve_after_minutes`, the trace as of
   `now − visibility_lag` (the `eval` lag), reading as the live loader does: only entries strictly
-  before that time, and only a source executed before it (a report that comes sooner than the
-  lag after the payment traces nothing, so no lien); the dwell window ends there too. Then the
+  before that time, and only a source executed before it (a payment executed at or after
+  `reported_at + approve_after_minutes − visibility_lag` is not traced, so no lien); the dwell
+  window ends there too. Then the
   candidates are scored and ranked, and the recommended
   ones approved, best first, up to `max_liens_per_round`: the default selection (docs/10 §5),
   approved once. Re-traces approve nothing more: an investigator approves each round, and
@@ -302,6 +302,25 @@ per-operation metrics (docs/10 §3, §4, §6):
 - **Per complaint**, the golden-hour recovery and the tracing delay are docs/10 §6's; a chase
   that places no lien has a tracing delay of +∞ (the conservative reading, as for unresolved
   holds). A wrongful lien is a placed lien on an account with `is_mule = false`.
+- **The policy's ledger** is its window as its money moved: from the history's balances, every
+  stream payment the policy executed, when it executed (at the decision, or when its case
+  released it, §3), and every scheduled transfer when due, if its payer can fund it. The dwell
+  time also reads the history's last 30 days.
+- **Which complaints:** every fraud (F) whose money moved under the policy and whose victim
+  reports it, at the time docs/14 §7 draws: the report and delay draws on the payment's own
+  stream, as the generator draws them, from when the money moved. So the same fraud, executed
+  under two policies, is reported at the same delay under both. A report whose golden hour ends
+  after the run is left out, under both regimes.
+- **The rows**, each for DELPHI's Chase and for the manual baseline, every policy's column on
+  that policy's own executed frauds: the golden-hour recovery ratio is Σ recovered in the golden
+  hour ÷ Σ reported loss over the chased complaints; the tracing delay is their median
+  (inverted CDF, with +∞); wrongful liens is the count. Each complaint weighs as its victim
+  customer does in the bootstrap. No complaint leaves the ratio and the median undefined.
+- **The §5 target** compares, in the DELPHI policy's column, its Chase with the manual baseline:
+  the same complaints, so the comparison is paired. Met when the Chase's ratio is at least the
+  multiple of the manual one and above 0 (nothing recovered by either is no multiple). When the
+  Chase's lower CI end is below the multiple of the manual's upper end, the result is called
+  not conclusive.
 
 ## 5. Pre-registered targets (DELPHI vs best baseline)
 
