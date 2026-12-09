@@ -179,3 +179,46 @@ def test_the_report_has_every_section() -> None:
     assert "Golden-hour recovery ratio | ≥ 2× the manual baseline | Not measured" in text
     assert "- Seeds: bootstrap 7, eval 7" in text and "`deadbeef`" in text
     assert "DELPHI-no-active" not in text  # an ablation that was not run is left out
+
+
+GOLDEN = "Golden-hour recovery ratio"
+
+
+def chased(chase: Estimate, manual: Estimate) -> dict[str, dict[str, Estimate]]:
+    return results(golden_hour_recovery_ratio=chase, golden_hour_recovery_ratio_manual=manual)
+
+
+def golden(r: dict[str, dict[str, Estimate]]) -> tuple[Verdict, str]:
+    [t] = [t for t in assess_targets(r, TARGETS) if t.target == GOLDEN]
+    return t.verdict, t.statement
+
+
+def test_the_golden_hour_target_compares_chase_with_the_manual_baseline() -> None:
+    verdict, statement = golden(chased(e(0.30, 0.25, 0.35), e(0.10, 0.08, 0.12)))
+    assert verdict is Verdict.MET and "not conclusive" not in statement
+    assert "30.0%" in statement and "10.0%" in statement
+    verdict, statement = golden(chased(e(0.15), e(0.10)))
+    assert verdict is Verdict.MISSED and "below 2× the manual" in statement
+    verdict, statement = golden(chased(e(0.30, 0.15, 0.35), e(0.10, 0.08, 0.12)))
+    assert verdict is Verdict.MET and "not conclusive" in statement
+
+
+def test_nothing_recovered_by_either_misses_the_golden_hour_target() -> None:
+    assert golden(chased(e(0.0), e(0.0)))[0] is Verdict.MISSED
+
+
+def test_the_report_shows_the_chase_rows_once_measured() -> None:
+    r = chased(e(0.30, 0.25, 0.35), e(0.10, 0.08, 0.12))
+    r["DELPHI"]["wrongful_liens"] = e(1234.0)
+    r["DELPHI"]["tracing_delay_minutes_median_manual"] = e(math.inf)
+    text = render_report(r, targets=TARGETS, reproducibility=REPRO, on=date(2026, 12, 9))
+    assert "| Golden-hour recovery ratio (Chase) |" in text
+    assert (
+        "1,234" in text
+        and "| Median tracing delay (manual baseline) | n/a | n/a | ∞ [∞, ∞] |" in text
+    )
+    assert "did not chase" not in text
+    unchased = render_report(
+        results(), targets=TARGETS, reproducibility=REPRO, on=date(2026, 12, 9)
+    )
+    assert "this run did not chase the reported frauds" in unchased
