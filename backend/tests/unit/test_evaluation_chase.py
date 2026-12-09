@@ -9,6 +9,7 @@ from uuid import UUID
 
 import pytest
 
+from delphi.chase.ledger import to_us
 from delphi.chase.tracer import SourcePayment, trace
 from delphi.evaluation.chase import (
     ChaseWorld,
@@ -181,3 +182,32 @@ def test_liens_never_exceed_the_headroom_across_complaints(kb: KnowledgeBase) ->
     assert first.manual.recovered_paise == LAKH
     assert second.manual.liens_placed == 0
     assert first.chase.recovered_paise == second.chase.recovered_paise == LAKH // 2
+
+
+def test_an_entry_at_the_visible_end_is_not_seen_yet(kb: KnowledgeBase) -> None:
+    # Reported at 10 min: approval at 12, visible end at 7 (the `eval` lag of 5). The hop at
+    # exactly 7 is not visible, as the live loader reads `at < until`: the taint is still at the
+    # mule, whose balance is gone by approval, so no lien.
+    ledger = ledger_of(
+        {VICTIM: LAKH},
+        [pay(0, "src", VICTIM, MULE, LAKH), pay(7, "hop", MULE, MULE_2, LAKH)],
+    )
+    floor = round(kb.config.chase.min_trace_inr * 100)
+    seen = trace_complaint(ledger, complaint("src", MULE, 10), to_us(minutes(7)), floor)
+    assert seen.taint_now == {MULE: LAKH}
+    [record] = run_chases([complaint("src", MULE, 10)], ledger, world(), kb, CONFIG)
+    assert record.chase.liens_placed == 0
+    assert math.isinf(record.chase.tracing_delay_minutes)
+
+
+def test_a_source_not_visible_by_the_cutoff_is_not_traced(kb: KnowledgeBase) -> None:
+    # Reported 1 minute after it executed: at approval (3 min) the visible end is −2 min, before
+    # the payment, so the live Chase traces nothing and places no lien.
+    ledger = ledger_of({VICTIM: LAKH}, [pay(0, "src", VICTIM, MULE, LAKH)])
+    floor = round(kb.config.chase.min_trace_inr * 100)
+    unseen = trace_complaint(ledger, complaint("src", MULE, 1), to_us(minutes(-2)), floor)
+    assert unseen.taint_now == {} and unseen.initial_paise == 0
+    [record] = run_chases([complaint("src", MULE, 1)], ledger, world(), kb, CONFIG)
+    assert record.chase.recovered_paise == 0
+    assert math.isinf(record.chase.tracing_delay_minutes)
+    assert record.manual.recovered_paise == LAKH  # the manual lien needs no trace
