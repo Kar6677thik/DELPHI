@@ -85,7 +85,12 @@ A pool worker that dies breaks the pool: it is replaced once, and each session w
 failed is driven again from what it committed; a second break with no step completed in
 between takes the fail-safe. A start is never failed by a broken pool: after two breaks it runs on a thread of
 the api, and a session a broken start committed without its prior gets it (`complete_start`)
-before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). The
+before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). Any other unexpected error from a start is the fail-safe's too (FR-GDN-13, #417): a
+session the start committed ends HOLD_FOR_REVIEW, the payment is held, and the POST returns
+that session, so a retry with the same idempotency key replays it rather than make a second
+payment; with no session, the start is tried once more and otherwise fails as before. Errors
+that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
+they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
 shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the
