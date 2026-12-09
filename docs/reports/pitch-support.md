@@ -148,10 +148,12 @@ as an admin, who also has `demo:drive`) and the projector.
 2. **Reset the demo** → "Yes, reset" (`POST /admin/demo/reset`, a `DEMO_RESET` job). Wait for the
    result: rows removed and accounts restored. If it says to restart the api and the worker
    (`restart_needed`, docs/14 §10), the owner restarts them before going on.
-3. `/evaluation`: the run it shows has finished and its table has all three columns, B1, B2 and
-   DELPHI. A run made through the API can name fewer policies (`policies`, docs/16), and a reset
-   keeps it. If any column is missing, an admin presses "Run an evaluation (test profile)",
-   which runs every policy. Running one live takes too long for the slot.
+3. `/evaluation`: the **newest** run (what the page shows when it opens) has finished and its
+   table has all three columns, B1, B2 and DELPHI. A run made through the API can name fewer
+   policies (`policies`, docs/16), and a reset keeps it. If any column is missing, an admin
+   presses "Run an evaluation (test profile)", which runs every policy. Don't pick an older run
+   from the list instead: the choice is the page's own, so the tab opened in step 4 shows the
+   newest run again. Running one live takes too long for the slot.
 4. Open the tabs in order: `/phone?story=S1`, `/theatre?step=0&paused`, `/admin`, `/guardian`,
    `/scout`, `/evaluation`. Opening `/phone?story=S1` stages S-1 (an interactive `DEMO_STORY`
    job); wait until Kamala's form is filled in.
