@@ -266,6 +266,36 @@ leaves open; they don't change any definition:
   bootstrap seed, so replicate b resamples the same customers under each policy. The replicate
   count, level and seed are in `evaluation/config.yaml`.
 
+How Chase is run for the Chase rows (`delphi.evaluation.chase`, #124). Every chased complaint is
+chased twice on the policy's own ledger, in memory, with `delphi.chase`'s tracer, scorer and
+per-operation metrics (docs/10 §3, §4, §6):
+
+- **DELPHI's Chase:** at the report + `approve_after_minutes`, the trace as of
+  `now − visibility_lag` (the `eval` lag), the candidates scored and ranked, and the recommended
+  ones approved, best first, up to `max_liens_per_round`: the default selection (docs/10 §5),
+  approved once. Re-traces approve nothing more: an investigator approves each round, and
+  docs/22 automates only the first. Each lien is `min(T_now, headroom)` at approval.
+- **The manual baseline:** at the report + `manual_after_minutes`, one lien on the first-hop
+  account for the full reported amount, capped at the account's headroom, since no lien holds
+  more than the account has (docs/10 §5 step 3, FR-CHS-05).
+- **Placing the liens** is the bank's, the same for both: a home-bank account's lien is placed
+  at approval; any other waits for its CFCFRMS ticket, placed at acknowledgement for
+  min(approved, headroom then), or never if the ticket expires (`ticket_expiry_min`). The ack
+  latency is the simulator's (docs/14 §9), drawn per complaint and account, so both regimes
+  meet the same latency on the same account. A lien placed for 0 fails.
+- **The headroom** is the balance less the account's active liens (placed, or waiting on a
+  ticket) from every earlier chase in the same regime, in time order. The ledger is the
+  policy's run and stays fixed: a lien does not hold back the later transfers it would stop in
+  the live bank, so a later lien can find less headroom than live. That counts against both
+  regimes alike.
+- **p_mule:** the harness has no mule scorer (as for the Guardian's passive probes), so every
+  candidate is ranked with the docs/13 §6 `mule_score_fallback`, as the live Chase ranks an
+  account the sweep has not scored yet. The dwell time is read as the live candidates read it:
+  the last 30 days up to the visible end, at most the latest 1,000 entries.
+- **Per complaint**, the golden-hour recovery and the tracing delay are docs/10 §6's; a chase
+  that places no lien has a tracing delay of +∞ (the conservative reading, as for unresolved
+  holds). A wrongful lien is a placed lien on an account with `is_mule = false`.
+
 ## 5. Pre-registered targets (DELPHI vs best baseline)
 
 | Target | Threshold |
