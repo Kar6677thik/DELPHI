@@ -45,6 +45,7 @@ from delphi.scout.api import (
     DraftStatus,
     QueueCursor,
     QueueItem,
+    backtest_is_stale,
     backtest_target,
     dismiss,
     edit_draft,
@@ -186,6 +187,16 @@ def _rerunnable(job: JobRecord) -> bool:
     if job.status in (JobStatus.FAILED.value, JobStatus.CANCELLED.value):
         return True
     return job.status == JobStatus.SUCCEEDED.value and "skipped" in (job.result or {})
+
+
+def _ran_on_older_active(job: JobRecord, active_id: int, *, stale: bool) -> bool:
+    """A finished backtest that compared the draft with a version no longer ACTIVE: its report
+    is stale, so a new attempt is queued (#119). A job's result names the version it ran
+    against; one from before that falls back to whether the draft's report is stale."""
+    if job.status != JobStatus.SUCCEEDED.value:
+        return False
+    ran_on = (job.result or {}).get("kb_version_id")
+    return stale if ran_on is None else int(ran_on) != active_id
 
 
 def backtest_key(draft_id: UUID, revision: int, attempt: int) -> str:
@@ -442,16 +453,21 @@ def request_backtest(
     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
     returns that job (``created: false``, with its ``status``) while it is queued, running or has
-    written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued."""
+    written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued,
+    and so it is once ACTIVE has moved since the report was written (#119)."""
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
-        row = backtest_target(session, _kb(session), draft_id)
+        active = active_version(session)
+        if active is None:
+            raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+        row = backtest_target(session, active.kb, draft_id)
+        stale = backtest_is_stale(row, active.id)
         attempt = 1
         # Each lookup is the jobs' unique idempotency-key index; attempts only grow when an
-        # engineer asks again after a failed or skipped run.
+        # engineer asks again after a failed or skipped run, or one against an older ACTIVE.
         while (earlier := job_by_key(session, backtest_key(draft_id, row.revision, attempt))) and (
-            _rerunnable(earlier)
+            _rerunnable(earlier) or _ran_on_older_active(earlier, active.id, stale=stale)
         ):
             attempt += 1
         job = enqueue(

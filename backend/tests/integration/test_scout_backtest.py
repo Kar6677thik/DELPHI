@@ -17,7 +17,7 @@ from delphi.api.routers import scout as scout_router
 from delphi.engine import compile_profile
 from delphi.guardian.tables import guardian_sessions
 from delphi.kb.model import KnowledgeBase
-from delphi.kb.store import active_version
+from delphi.kb.store import KbStatus, active_version, insert_version
 from delphi.navigator.api import open_case
 from delphi.platform.jobs import JobContext
 from delphi.platform.labels import LabelRow, replace_label
@@ -123,7 +123,12 @@ def test_a_backtest_reports_and_marks_the_draft_backtested(
     assert max_attempts == 6  # DELPHI_SCOUT_BACKTEST_MAX_ATTEMPTS
 
     result = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
-    assert result == {"draft_id": str(candidate), "revision": 2, "written": True}
+    assert result == {
+        "draft_id": str(candidate),
+        "revision": 2,
+        "kb_version_id": env.kb_version_id,
+        "written": True,
+    }
     row = _row(env)
     assert row.status == "BACKTESTED" and row.backtested_revision == 2 and row.version == 3
     report = row.backtest_report
@@ -145,12 +150,61 @@ def test_a_backtest_reports_and_marks_the_draft_backtested(
     assert again_run == {
         "draft_id": str(candidate),
         "revision": 2,
+        "kb_version_id": env.kb_version_id,
         "written": False,
         "already_backtested": True,
     }
     assert _row(env).version == 3  # nothing written again
     # Not a "skipped" result, so asking again reuses a job instead of queuing more attempts.
     assert not scout_router._rerunnable(_job_record("SUCCEEDED", again_run))
+
+
+def _newer_active(e: Env) -> int:
+    """Another version becomes ACTIVE (a promotion elsewhere): the old one is RETIRED."""
+    with e.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, e.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with e.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE id = :a"),
+            {"a": active.id},
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    return newer
+
+
+def test_a_backtest_against_an_older_active_runs_again(
+    env: Env,  # noqa: F811
+    fde: TestClient,  # noqa: F811
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#119: once ACTIVE moves past the version a report ran against, the report is stale.
+    Asking again queues a new attempt of the same revision, and the job replays it."""
+    _store_priors(env)
+    assert _patch(fde, candidate, VALID, '"1"').status_code == 200
+    url = f"{DRAFTS}/{candidate}/backtest"
+    first = fde.post(url, headers={**BROWSER, "Idempotency-Key": str(uuid4())}).json()
+    params = {"draft_id": str(candidate), "revision": 2}
+    ran = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
+    assert ran["written"]
+    _set_job(env, first["job_id"], "SUCCEEDED", ran)
+    older = _row(env).backtest_report["kb_version_id"]
+
+    newer = _newer_active(env)
+    again = fde.post(url, headers={**BROWSER, "Idempotency-Key": str(uuid4())}).json()
+    assert again["created"] is True and again["job_id"] != first["job_id"]
+    result = RunBacktestJob(env.sessions, env.clock, max_items=500)(_ctx(params))
+    assert result == {**params, "kb_version_id": newer, "written": True}  # replayed again
+    assert (older, _row(env).backtest_report["kb_version_id"]) == (env.kb_version_id, newer)
+    # Fresh again: asking once more reuses the job instead of queuing another.
+    _set_job(env, again["job_id"], "SUCCEEDED", result)
+    reused = fde.post(url, headers={**BROWSER, "Idempotency-Key": str(uuid4())}).json()
+    assert reused["created"] is False and reused["job_id"] == again["job_id"]
 
 
 def test_a_report_for_an_edited_revision_is_not_written(
