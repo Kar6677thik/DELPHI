@@ -92,7 +92,8 @@ new typology) has no test yet.
 
 **Not pinned by a golden test:** the baseline verdicts in docs/21 §3 (ENG-S1: B2 `RELEASE`;
 ENG-S2: B1 `HOLD_FOR_REVIEW`). Don't put them on the slide as test-proved until a test asserts
-them; the evaluation report (§3) is their source for now.
+them; docs/21 §3 specifies them, and the evaluation report (§3) gives aggregate metrics, not
+these per-story verdicts.
 
 ## 2. Novelty statement
 
@@ -165,8 +166,8 @@ as an admin, who also has `demo:drive`) and the projector.
 |---|---|---|---|
 | 0:00–0:20 | Open | The `/phone` tab | "Every bank asks the same OTP. DELPHI asks the question that tells the frauds apart." |
 | 0:20–2:20 | **S-1 Kamala** | On `/phone`, "Around the customer" already says "On a call, unknown number". Press **Pay ₹4,80,000.00**. Answer the purpose question with the family option after about 6 s, as the persona script does: an answer within 1.5 s (`purpose_fast_s` in `kb/engine.yaml`) reads as `TIMING_ANOMALOUS`, and P(`GENUINE`) falls instead of rising. At the spell-breaker, wait about 11 s, switch tabs once and come back, then tap **No** (the persona script, docs/21 §3) | The DELPHI panel: the call status moves mass to digital arrest; the coached answer moves it back; "why this question" lists the candidates by net value (the OTP can appear there, but it is never issued); the spell-breaker's hesitation takes digital arrest to the lead; the phone turns white with the red shield (`PROTECTIVE_HOLD`) |
-| 2:20–2:50 | S-1 on the Theatre | The `/theatre` tab, space to play (arrows step) | The same run as particles: only the surplus mass flies; the shockwave from the winning well is the decision. Golden-tested to 1e-4 (§1.1). This is also the fallback if the live phone fails |
-| 2:50–3:50 | **S-2 Arjun** | `/admin` → Demo stories → S-2 Arjun → **Autoplay** (`POST /admin/demo/scenarios/S2/run`, `mode: autoplay`), then the Guardian monitor link → the newest session | The session detail: the first active probe is the biometric, not the OTP (one step-up per session); `RELEASE` within 30 s; the B1 verdict beside it holds a genuine bill |
+| 2:20–3:00 | S-1 on the Theatre | The `/theatre` tab, space to play. The decision lands 33.2 s in (`holdMs` in `src/theatre/replay.ts`); to save time, step past the passive probes with the arrows | The same run as particles: only the surplus mass flies; the shockwave from the winning well is the decision. Golden-tested to 1e-4 (§1.1). This is also the fallback if the live phone fails |
+| 3:00–3:50 | **S-2 Arjun** | `/admin` → Demo stories → S-2 Arjun → **Autoplay** (`POST /admin/demo/scenarios/S2/run`, `mode: autoplay`), then the Guardian monitor link → the newest session | The session detail: the first active probe is the biometric, not the OTP (one step-up per session); `RELEASE` within 30 s; the B1 verdict beside it holds a genuine bill |
 | 3:50–5:20 | **S-3 Ravi** | `/admin` → S-3 Ravi → **Stage the story** (`POST /admin/demo/scenarios/S3/run`). When it says the complaint is filed, **Start chase**. On `/chase/:id`, keep the recommended top 3 and **Approve selected (3)** | The golden-hour timer; candidates ranked by net expected recoverable value; each lien only for its traced amount; ₹ recovered against ₹ lost while Ring-7 keeps moving money |
 | 5:20–6:10 | **S-4 The reveal** | The `/scout` tab | Unexplained mass is a first-class outcome: what fits no typology is queued for the Scout, not forced into one. Say plainly that the S-4 story itself is not runnable yet (§4.3) |
 | 6:10–7:00 | **S-5 The results** | The `/evaluation` tab | B1, B2 and DELPHI side by side with 95% CIs. Close on the novelty statement (§2) |
