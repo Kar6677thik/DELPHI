@@ -456,7 +456,7 @@ def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, d
     """docs/11 §6: the draft's SHADOW version becomes ACTIVE, approved by someone who never
     edited any revision of it (four-eyes, even for an ADMIN), once it has enough shadow
     evaluations and its parent is still ACTIVE. The draft is PROMOTED, so its cluster's items
-    leave the unexplained queue (docs/11 §1)."""
+    leave the unexplained queue while ACTIVE has its typology (docs/11 §1, §6)."""
     lifecycle_lock(session)  # before the draft is read; `promote` takes it again (re-entrant)
     row = _row(session, draft_id, lock=True)
     if DraftStatus(row.status) is not DraftStatus.IN_SHADOW or row.shadow_kb_version_id is None:

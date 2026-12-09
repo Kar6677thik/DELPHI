@@ -274,6 +274,12 @@ draft.
   queue.
 - Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
   version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
+- After a rollback to a version without the typology, its queue items **return to the
+  unexplained queue**. They are no longer attributed to anything ACTIVE knows, so they need
+  triage again. The rule is that a promoted draft's cluster leaves the queue only while the
+  typology's key is a hypothesis of the ACTIVE version. A later promotion that keeps the
+  typology keeps them out, and rolling forward again takes them out again. The draft stays
+  PROMOTED (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);

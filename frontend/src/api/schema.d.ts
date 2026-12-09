@@ -2225,6 +2225,8 @@ export interface components {
             backtested_revision: number | null;
             /** Shadow Kb Version Id */
             shadow_kb_version_id: number | null;
+            /** Rolled Back */
+            rolled_back: boolean;
             /** Approved By */
             approved_by: string | null;
             /** Rejected Reason */
