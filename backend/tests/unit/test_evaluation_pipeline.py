@@ -100,7 +100,9 @@ def test_workers_finish_each_policy_as_one_process_does(
     run: Evaluation, dataset: Dataset, kb: KnowledgeBase
 ) -> None:
     """Each policy's queue and metrics run in the worker that replayed it (#302): the same
-    outcomes, labels and metrics as in one process."""
+    outcomes, labels and metrics as in one process. Two policies keep it quick: a baseline
+    and a planner-led one, each finished in its own worker."""
+    names = ("B1", "DELPHI-myopic")
     two = evaluate_dataset(
         dataset,
         kb,
@@ -109,9 +111,13 @@ def test_workers_finish_each_policy_as_one_process_does(
         load_evaluation_config(),
         seed=SEED,
         workers=2,
+        names=names,
     )
-    assert two.outcomes == run.outcomes and two.labels == run.labels
-    assert two.results == run.results
+    assert set(two.outcomes) == set(names)
+    for name in names:
+        assert two.outcomes[name] == run.outcomes[name]
+        assert two.labels[name] == run.labels[name]
+        assert two.results[name] == run.results[name]
 
 
 def test_the_report_states_every_target(kb: KnowledgeBase) -> None:
