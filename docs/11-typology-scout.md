@@ -233,13 +233,20 @@ draft.
 - A job whose revision already has a report ends without replaying it again
   (`already_backtested`, not `skipped`), so a second attempt (a retry after the report
   committed, say) does no duplicate work, and asking again reuses that job (#300 review).
+- A report is only as fresh as the ACTIVE it compared the draft with. Once ACTIVE has moved
+  (a promotion or a rollback since), the report is stale: asking again queues a new attempt,
+  which replays against the new ACTIVE, and the job's result names the version it ran on so
+  the reuse rule above can tell (#119). Only a revision's latest attempt is ever reused, so an
+  older success is never handed back in place of a newer run.
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
 
 ## 5. Shadow (`IN_SHADOW`)
 
-- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`.
+- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`. The draft's backtest
+  must be of its current revision and against the current ACTIVE; one against an older ACTIVE
+  is `KB_STALE_PARENT` (409), and the engineer backtests again (#119).
 - For every new Guardian session and every case update, the shadow KB is evaluated **on the
   same observations** (it cannot choose its own probes). The engine also records which probe the
   shadow *would* have chosen first. The result is stored in `shadow_evaluations`
