@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import json
 from typing import Any
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import event, text
 
 import delphi.navigator.shadow as shadow_module
 from delphi.kb.lifecycle import count_shadow_evaluations, shadow_report
@@ -47,6 +47,19 @@ def _session_evaluated(env: Env, version_id: int, session_id: UUID) -> None:  # 
                 " true, now())"
             ),
             {"v": version_id, "s": session_id, "p": json.dumps(POSTERIOR)},
+        )
+
+
+def _case_evaluated(env: Env, version_id: int, case_id: UUID) -> None:  # noqa: F811
+    """A CASE row for the version, committed on its own connection."""
+    with env.owner.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO delphi.shadow_evaluations (kb_version_id, subject_type, subject_id,"
+                " posterior, decision, agrees, at)"
+                " VALUES (:v, 'CASE', :s, CAST(:p AS jsonb), 'PROTECTIVE_HOLD', true, now())"
+            ),
+            {"v": version_id, "s": case_id, "p": json.dumps(POSTERIOR)},
         )
 
 
@@ -148,3 +161,26 @@ def test_a_failing_case_shadow_never_blocks_the_update(
     updated = _record_call(env, case)
     assert updated.version == case.version + 1  # the evidence was recorded
     assert _case_rows(env) == []
+
+
+def test_the_shadow_report_totals_agree_with_a_commit_racing_it(env: Env) -> None:  # noqa: F811
+    """A case update committing while the report is read can't make the total and the
+    per-subject counts disagree (#119): they come from one statement."""
+    version_id = _shadow_of_active(env)
+    _session_evaluated(env, version_id, uuid4())
+    _case_evaluated(env, version_id, uuid4())
+    raced = False
+
+    def commit_a_case_update(_conn: object, _cursor: object, statement: str, *_: object) -> None:
+        """Right after the report's first read of the evaluations, before any other."""
+        nonlocal raced
+        if not raced and "shadow_evaluations" in statement:
+            raced = True
+            _case_evaluated(env, version_id, uuid4())
+
+    with env.sessions() as s:
+        event.listen(s.connection(), "after_cursor_execute", commit_a_case_update)
+        report = shadow_report(s, version_id)
+    assert raced
+    assert sum(report["evaluations_by_subject"].values()) == report["evaluations"]
+    assert report["agreeing"] == report["evaluations"]
