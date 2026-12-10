@@ -229,6 +229,44 @@ def test_resume_after_a_crash_between_planning_and_issuing(env: Env) -> None:
     assert decided.decision == "PROTECTIVE_HOLD"
 
 
+def test_a_driver_whose_step_another_driver_took_carries_on(env: Env) -> None:
+    """#428 review: two drivers can hold one session (a start failure that hands over a session
+    already driven, a rolling update's overlap). The one whose issue is refused because the
+    other issued and the customer answered first re-reads and carries on; it never decides
+    ENGINE_ERROR for a session that is still going."""
+    service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+    started = service.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    asyncio.run(service.passive(started.id))
+    real_issue = service.issue
+    rival: list[str] = []
+
+    def raced_issue(probe_run_id: UUID) -> Any:
+        service.issue = real_issue  # type: ignore[method-assign]
+        other = real_issue(probe_run_id)  # the other driver issues it first...
+        assert isinstance(other, IssuedProbe)
+        answer, latency, switches = KAMALA_ANSWERS[other.probe_key]
+        service.respond(probe_run_id, answer, signals(env, latency, switches))  # ...answered
+        rival.append(other.probe_key)
+        return real_issue(probe_run_id)  # refused: the run is no longer PENDING
+
+    service.issue = raced_issue  # type: ignore[method-assign]
+
+    async def drive() -> tuple[list[str], Any]:
+        board = AnswerBoard()
+        customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+        runner = _runner(env, service, customer, board)
+        await runner.resume_all()
+        task = runner.task(started.id)
+        assert task is not None
+        return customer.asked, await asyncio.wait_for(task, 60)
+
+    asked, decided = asyncio.run(drive())
+    assert rival == ["PURPOSE_QUESTION"]
+    assert "PURPOSE_QUESTION" not in asked  # answered through the other driver, not again
+    assert decided.terminal_reason is not TerminalReason.ENGINE_ERROR
+    assert decided.decision == "PROTECTIVE_HOLD"
+
+
 def test_the_answer_board_times_out_and_ignores_strays() -> None:
     async def scenario() -> tuple[bool, bool]:
         board = AnswerBoard()

@@ -333,12 +333,25 @@ class SessionRunner:
                 await self._steps.complete_start(session_id)  # no-op once the prior is built
                 recover = False
                 continue
-            if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
-                await self._service.passive(session_id, self._steps)
-            elif current.status is SessionStatus.PLANNING:
-                await self._plan_and_ask(session_id)
-            else:  # AWAITING_CUSTOMER: an answer, or the deadline
-                await self._await_answer(session_id)
+            try:
+                if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
+                    await self._service.passive(session_id, self._steps)
+                elif current.status is SessionStatus.PLANNING:
+                    await self._plan_and_ask(session_id)
+                else:  # AWAITING_CUSTOMER: an answer, or the deadline
+                    await self._await_answer(session_id)
+            except DelphiError as exc:
+                if exc.code is not ProblemCode.INVALID_STATE_TRANSITION:
+                    raise
+                # Another driver moved the session first (a start whose failure handed over a
+                # session already driven, or a rolling update's overlap): its step stands, and
+                # this one re-reads instead of deciding ENGINE_ERROR for it (#428 review). A
+                # refusal with nothing moved is a real error, and takes the fail-safe.
+                after = await _off_loop(lambda: self._session(session_id))
+                if (after.status, after.version) == (current.status, current.version):
+                    raise
+                log.info("guardian.step_superseded", session=str(session_id))
+                continue
             progress.steps += 1
 
     async def _plan_and_ask(self, session_id: UUID) -> None:

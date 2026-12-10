@@ -89,7 +89,10 @@ before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 
 session the start committed, still CREATED without its prior, ends HOLD_FOR_REVIEW, the payment
 is held, and the POST returns that session, so a retry with the same idempotency key replays it
 rather than make a second payment. A session that has moved on (its prior built, here or by a
-runner that resumed it) is not ended, only driven. With no session, the start is tried once
+runner that resumed it) is not ended, only driven. Two drivers can then hold one session; a
+driver whose step is refused as a wrong state after the other moved the session (its status or
+version changed) re-reads it and carries on, and only a refusal with nothing moved takes the
+fail-safe. With no session, the start is tried once
 more; if that fails too, the session is looked for again (a lost commit acknowledgement may
 hide one), and the start fails as before only when there is none. Errors
 that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
