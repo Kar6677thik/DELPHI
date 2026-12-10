@@ -16,7 +16,12 @@ A complaint has at most one OPEN chase (#408). A start from a complaint that alr
 refused with `409 INVALID_STATE_TRANSITION`, naming that operation, whatever the client or its
 `Idempotency-Key`; once it is CLOSED, the complaint can be chased again. The start takes a lock
 on the complaint (`COMPLAINT_CHASE_LOCK_CLASS`, held until its transaction ends) before it
-looks, so two starts at once make one chase. A start from payment ids has no such limit.
+looks, so two starts at once make one chase. It waits for that lock at most
+`DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000), then answers `409 INVALID_STATE_TRANSITION` with
+`Retry-After`: the start it waited for is still tracing, and a retry finds its chase. So starts
+queued behind a slow trace don't hold the pool's connections (#442 review). The start reads the
+clock after the lock, so one that waited for a start that rolled back traces the visibility
+window as it is then. A start from payment ids has no such limit.
 
 ## 2. Network visibility
 
