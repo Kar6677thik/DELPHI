@@ -642,6 +642,57 @@ describe('the question bank review', () => {
     expect(await screen.findByText(/Candidate KB version 7 holds 120 variants/)).toBeVisible();
   });
 
+  it('withdraws an approved variant that waits for a batch, with a reason (#374)', async () => {
+    const seen = serve([], [variant({ status: 'APPROVED' })]);
+    const { user } = renderApp('/kb/questions');
+    const waiting = await screen.findByRole('list', { name: 'Approved, waiting for a batch' });
+    const te = within(waiting).getByRole('listitem', { name: /Telugu/ });
+    expect(within(te).getByText(TE.text)).toHaveAttribute('lang', 'te');
+    await user.click(within(te).getByRole('button', { name: 'Withdraw' }));
+    const confirm = within(te).getByRole('button', { name: 'Withdraw the approval' });
+    expect(confirm).toBeDisabled(); // the API needs a reason
+    await user.type(within(te).getByLabelText('Why is the approval taken back?'), 'Wrong tone.');
+    await user.click(confirm);
+    await waitFor(() => {
+      expect(seen.reviews).toEqual([
+        { id: TE.id, body: { decision: 'WITHDRAW', edited_text: null, reason: 'Wrong tone.' } },
+      ]);
+    });
+  });
+
+  it('shows why a withdrawal was refused (#374)', async () => {
+    serve([], [variant({ status: 'APPROVED' })]);
+    server.use(
+      http.post('/api/v1/question-bank/variants/:id/review', ({ request }) =>
+        problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'A KB version already holds this variant.',
+          request.url,
+        ),
+      ),
+    );
+    const { user } = renderApp('/kb/questions');
+    const waiting = await screen.findByRole('list', { name: 'Approved, waiting for a batch' });
+    const te = within(waiting).getByRole('listitem', { name: /Telugu/ });
+    await user.click(within(te).getByRole('button', { name: 'Withdraw' }));
+    await user.type(within(te).getByLabelText('Why is the approval taken back?'), 'Wrong tone.');
+    await user.click(within(te).getByRole('button', { name: 'Withdraw the approval' }));
+    expect(await within(te).findByRole('alert')).toHaveTextContent(
+      'A KB version already holds this variant.',
+    );
+    expect(within(te).getByRole('button', { name: 'Refresh the list' })).toBeVisible();
+  });
+
+  it('offers a viewer no Withdraw (#374)', async () => {
+    setMockSession('viewer');
+    serve([], [variant({ status: 'APPROVED' })]);
+    renderApp('/kb/questions');
+    const waiting = await screen.findByRole('list', { name: 'Approved, waiting for a batch' });
+    expect(within(waiting).queryByRole('button')).toBeNull();
+  });
+
   it('lets a viewer read the queue but not act on it', async () => {
     setMockSession('viewer');
     serve([TE]);
