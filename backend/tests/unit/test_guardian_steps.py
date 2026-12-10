@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import time
 from concurrent.futures.process import BrokenProcessPool
 from datetime import UTC, datetime
 from functools import partial
@@ -212,6 +213,16 @@ def _install_once_ready(flag: str) -> None:
     _install_fake()
 
 
+class _Clock:
+    """A monotonic clock the test moves: retries are paced by time, never by sleeping."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 def _settle(steps: PoolSteps) -> None:
     warming = steps._warming
     if warming is not None:
@@ -233,12 +244,14 @@ def test_a_pool_whose_workers_cannot_start_is_not_ready_until_they_can(tmp_path:
     """A worker that cannot build its service breaks the pool: /ready says so, the pool is
     replaced, and the next /ready tries again, so the api becomes ready once it can."""
     flag = tmp_path / "database-up"
-    steps = PoolSteps(1, partial(_install_once_ready, str(flag)))
+    clock = _Clock()
+    steps = PoolSteps(1, partial(_install_once_ready, str(flag)), warm_retry_s=5, monotonic=clock)
     try:
         steps.start_warming(60)
         _settle(steps)
         assert steps.rebuilds == 1  # the broken pool was replaced
         flag.touch()  # the database is back
+        clock.now += 5  # the retry interval has passed
         failed = steps.readiness(60)  # reports the failure, and starts another attempt
         assert failed.status is CheckStatus.FAILED
         assert failed.detail == "Guardian step pool not started (BrokenProcessPool)"
@@ -274,17 +287,20 @@ def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again(tmp_path: 
     waits on that same step instead of queuing another, and the pool becomes ready once the
     initializer can finish. The stall is a gate the test opens, not a race with a sleep."""
     gate = tmp_path / "database-answers"
-    steps = PoolSteps(1, partial(_install_when, str(gate)))
+    clock = _Clock()
+    steps = PoolSteps(1, partial(_install_when, str(gate)), warm_retry_s=5, monotonic=clock)
     try:
         steps.start_warming(0.5)
         _settle(steps)
         first = steps._warm_future
         assert first is not None and not first.done()
+        clock.now += 5
         timed_out = steps.readiness(0.5)  # reports the timeout and tries again
         assert timed_out.detail == "Guardian step pool not started (TimeoutError)"
         _settle(steps)
         assert steps._warm_future is first  # the gate is still closed: the same step
         gate.touch()
+        clock.now += 5
         steps.readiness(60)
         _settle(steps)
         assert steps._warm_future is first
@@ -361,3 +377,83 @@ def test_a_warm_up_that_finishes_after_its_wait_counts(tmp_path: Path) -> None:
         assert steps.readiness(60).status is CheckStatus.OK
     finally:
         steps.shutdown()
+
+
+def test_a_worker_stalled_in_its_initializer_never_holds_shutdown(tmp_path: Path) -> None:
+    """#431 review: shutdown waits ``shutdown_timeout_s`` for the workers, then terminates one
+    still stuck in its initializer (a database that does not answer), instead of waiting for
+    it. The gate never opens: without the bound, shutdown waits out the initializer's 120 s."""
+    steps = PoolSteps(
+        1, partial(_install_when, str(tmp_path / "never-answers")), shutdown_timeout_s=0.5
+    )
+    steps.start_warming(0.5)
+    _settle(steps)  # the warm-up timed out: the worker is still in its initializer
+    [worker] = list(steps._pool._processes.values())
+    assert worker.is_alive()
+    began = time.monotonic()
+    steps.shutdown()
+    assert time.monotonic() - began < 30
+    assert not worker.is_alive()
+
+
+def test_polling_ready_never_retries_a_failed_start_faster_than_the_interval() -> None:
+    """#431 security review: /ready is public and not rate limited. A pool whose workers fail
+    fast makes one attempt however often it is polled within ``warm_retry_s``, and another once
+    the interval has passed. The clock is the test's, so no sleeps."""
+    clock = _Clock()
+    steps = PoolSteps(1, partial(print, end=""), warm_retry_s=5, monotonic=clock)
+    try:
+        steps.start_warming(60)  # the startup's attempt; the worker installs nothing
+        _settle(steps)
+        first = steps._warming
+        for _ in range(20):
+            clock.now += 0.2  # polled every 200 ms, up to 4 s after the failure
+            assert steps.readiness(60).status is CheckStatus.FAILED
+            assert steps._warming is first  # no second attempt
+        clock.now += 1  # 5 s after the failure
+        steps.readiness(60)
+        assert steps._warming is not first  # the second attempt
+        _settle(steps)
+    finally:
+        steps.shutdown()
+
+
+def test_shutdown_during_a_warm_up_submit_still_terminates_the_late_worker(
+    tmp_path: Path,
+) -> None:
+    """#435 review: the warm-up submits outside the lock, and submitting starts the worker.
+    A shutdown that overlaps it waits for the submit before reading the workers, so the late
+    worker, stalled in its initializer, is terminated too, not left running."""
+    import threading
+
+    steps = PoolSteps(
+        1, partial(_install_when, str(tmp_path / "never-answers")), shutdown_timeout_s=2
+    )
+    pool = steps._pool
+    real_submit = pool.submit
+    submitting, released = threading.Event(), threading.Event()
+    late: list[Any] = []
+
+    def slow_submit(fn: Any, /, *args: Any) -> Any:
+        submitting.set()
+        released.wait(60)  # a process launch that takes a while
+        future = real_submit(fn, *args)
+        late.extend((pool._processes or {}).values())
+        return future
+
+    pool.submit = slow_submit  # type: ignore[method-assign]
+    steps.start_warming(60)
+    assert submitting.wait(60)
+    stopping = threading.Thread(target=steps.shutdown)
+    began = time.monotonic()
+    stopping.start()
+    deadline = time.monotonic() + 60
+    while not steps._closing and time.monotonic() < deadline:  # shutdown has begun
+        time.sleep(0.01)
+    released.set()  # the submit finishes and starts its worker, after shutdown began
+    stopping.join(60)
+    assert not stopping.is_alive()
+    # One deadline for the submit and the workers, plus the wait for a terminated one to exit.
+    assert time.monotonic() - began < 2 * 2 + 5
+    assert late and not any(w.is_alive() for w in late)
+    _settle(steps)
