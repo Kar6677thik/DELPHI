@@ -239,8 +239,10 @@ server writes the actions in the action's own transaction:
 `DD_PACK_VIEWED` is recorded when `GET /cases/{id}/dd-pack` is read, for the viewer, with
 `{format, complete}`. The console may send only the four view
 events. `EVIDENCE_VIEWED` and `NARRATIVE_EXPANDED` name an evidence record of the case, and no
-other field is stored from a browser. A batch with one bad event is refused whole, and times are
-kept between the case's opening and now, since a browser's clock may be off.
+other field is stored from a browser. A batch with one bad event is refused whole. Each event is
+stamped with the server's time of receipt, not the browser's `at` (#358): a browser clock running
+behind could put a read after the disposition before it, where the stall cutoff would count it.
+The console sends at most every 5 s, so receipt is within seconds of the view.
 
 Trace analytics shown on the Learning page (doc 12 §6):
 
@@ -264,8 +266,8 @@ leaves open; they don't change any definition:
   to the case's disposition. So the wait before anyone opens a case is queue time, not a stall,
   and a read after the disposition (the DD pack opened the next day, a view of the closed case)
   is not work on it: it neither stalls the case nor counts it. The threshold is
-  `DELPHI_TRACE_STALL_MINUTES` (10). The server stamps its own events with the wall clock; the
-  console's view events carry the browser's time, kept between the case's opening and now. The
+  `DELPHI_TRACE_STALL_MINUTES` (10). The server stamps every event with its own clock: its own
+  events when they happen, the console's view events when it receives them (#358). The
   `DELPHI_TRACE_STALL_LIST_LIMIT` (10) longest gaps are listed. Time to disposition is the
   `DISPOSITION` event's `seconds_since_opened`; its median is continuous, as on the Overview.
 - **Uncertainty per minute.** As the evaluation computes it (doc 22 §4): Σ (H(before) − H(after))
