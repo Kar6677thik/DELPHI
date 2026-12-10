@@ -19,6 +19,7 @@ from delphi.guardian.runner import AnswerBoard, SessionRunner
 from delphi.guardian.service import (
     GuardianService,
     IssuedProbe,
+    NextProbe,
     PassiveClaim,
     PlanOutcome,
     PriorPort,
@@ -363,6 +364,50 @@ def test_two_drivers_overlapping_from_the_passive_phase_reach_one_decision(env: 
             ).scalars()
         )
     assert keys and len(keys) == len(set(keys))  # one apply, not one per driver
+
+
+def test_a_driver_that_missed_the_next_probe_being_issued_waits_for_it(env: Env) -> None:
+    """#428 review: a driver reads no waiting run (the last one just completed), and before it
+    reads the session another driver issues the next probe, so the session is AWAITING_CUSTOMER
+    again. The driver re-reads and waits for that probe; it never takes it for a bug and holds
+    the payment ENGINE_ERROR."""
+    service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+    started = service.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    asyncio.run(service.passive(started.id))
+    chosen = service.plan(started.id)
+    assert isinstance(chosen, NextProbe)
+    issued = service.issue(chosen.probe_run_id)  # the other driver's probe
+    assert isinstance(issued, IssuedProbe)
+
+    async def drive() -> Any:
+        board = AnswerBoard()
+        customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+        runner = _runner(env, service, customer, board)
+        real_awaited = runner._awaited
+        missed = [True]
+
+        def awaited(session_id: UUID) -> Any:
+            if missed and missed.pop():
+                return None  # the read that ran just before the probe was issued
+            return real_awaited(session_id)
+
+        runner._awaited = awaited  # type: ignore[method-assign]
+
+        async def answer() -> None:  # the customer answers the other driver's probe
+            await asyncio.sleep(0.2)
+            reply, latency, switches = KAMALA_ANSWERS[issued.probe_key]
+            sig = signals(env, latency, switches)
+            await asyncio.to_thread(service.respond, issued.probe_run_id, reply, sig)
+            board.answered(issued.probe_run_id)
+
+        answering = asyncio.create_task(answer())
+        decided = await asyncio.wait_for(runner.drive(started.id), 60)
+        await answering
+        return decided
+
+    decided = asyncio.run(drive())
+    assert decided.terminal_reason is not TerminalReason.ENGINE_ERROR
+    assert decided.decision == "PROTECTIVE_HOLD"
 
 
 def test_the_answer_board_times_out_and_ignores_strays() -> None:

@@ -368,10 +368,17 @@ class SessionRunner:
         waiting = await _off_loop(lambda: self._awaited(session_id))
         if waiting is None:
             current = await _off_loop(lambda: self._session(session_id))
-            if current.status is SessionStatus.AWAITING_CUSTOMER:
-                # waiting with nothing to wait for can only be a bug: never loop on it
-                raise RuntimeError(f"session {session_id} awaits no probe run")
-            return  # the run was answered or closed meanwhile: the loop re-reads
+            if current.status is not SessionStatus.AWAITING_CUSTOMER:
+                return  # the run was answered or closed meanwhile: the loop re-reads
+            # Another driver may have issued the next probe between the two reads (#428
+            # review): read again, and only a session that stayed the same while still
+            # awaiting nothing is a bug. Never loop on that.
+            if await _off_loop(lambda: self._awaited(session_id)) is not None:
+                return
+            again = await _off_loop(lambda: self._session(session_id))
+            if (again.status, again.version) != (current.status, current.version):
+                return
+            raise RuntimeError(f"session {session_id} awaits no probe run")
         run_id, deadline = waiting
         self._board.expect(run_id)
         if await _off_loop(lambda: self._awaited(session_id)) != waiting:
