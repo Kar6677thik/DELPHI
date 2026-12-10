@@ -15,7 +15,14 @@ view it cached or runs the next refresh. A request that waits longer than
 ``trace_analytics_wait_s`` gets 429 ``RATE_LIMITED`` with ``Retry-After``, and each statement of a
 refresh is cut off after ``trace_analytics_statement_timeout_ms``. So the analytics can't tie up
 the threads or the database that sign-in and cases need. A refresh reads one snapshot (a
-read-only REPEATABLE READ transaction), so its figures always agree with each other.
+read-only REPEATABLE READ transaction), so its figures always agree with each other. A waiting
+request takes the view another refresh cached for its window as soon as there is one (#358).
+
+A refresh that fails (a statement cut off, the database away) serves the window's last view,
+with its own ``as_of``, and keeps it for another ``trace_analytics_cache_s``: the next attempt
+waits that long. With no view yet, the error is the reply. A window is any of 1 to 365 days, so
+a viewer cycling them refreshes on each request; one refresh at a time per process, each of its
+statements cut off, bounds what that costs the database (#358).
 
 ``GET /learning/probe-yield`` (#356): docs/12 §5's daily yields and drift alerts. The OPE table
 arrives with its own endpoint.
@@ -27,6 +34,7 @@ import asyncio
 import math
 import threading
 import time
+from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
@@ -53,9 +61,11 @@ from delphi.learning.api import (
 from delphi.navigator.api import TraceAnalytics, trace_analytics
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.jobs import get_job
+from delphi.platform.logging import get_logger
 from delphi.platform.wiring import Platform
 
 router = APIRouter(prefix=API_PREFIX, tags=["learning"])
+log = get_logger(__name__)
 Engineer = Annotated[Principal, Depends(require(Permission.FDE))]
 Viewer = Annotated[Principal, Depends(require(Permission.VIEW))]
 DEFAULT_DAYS = 30
@@ -130,7 +140,9 @@ def read_learning_run(run_id: UUID, request: Request, _viewer: Viewer) -> Learni
 
 
 def _round(x: float | None) -> float | None:
-    return None if x is None else round(x, DECIMALS)
+    """``x`` to ``DECIMALS``; null when it is not a finite number (a source whose
+    ``expected_minutes`` is near zero gives inf, which JSON can't carry, #358)."""
+    return None if x is None or not math.isfinite(x) else round(x, DECIMALS)
 
 
 class AgreementView(BaseModel):
@@ -260,10 +272,16 @@ def _fresh(state: _Analytics, days: int, now: datetime) -> TraceAnalyticsView | 
     return hit.view if hit is not None and now < hit.expires_at else None
 
 
-async def _wait_to_refresh(lock: threading.Lock, wait_s: float) -> None:
-    """Take the refresh lock, waiting in the event loop: no worker thread, no connection."""
+async def _wait_to_refresh(
+    lock: threading.Lock, wait_s: float, cached: Callable[[], TraceAnalyticsView | None]
+) -> TraceAnalyticsView | None:
+    """Take the refresh lock, waiting in the event loop: no worker thread, no connection. None
+    once it holds the lock; or, without it, the view another refresh cached meanwhile (#358)."""
     deadline = time.monotonic() + wait_s
     while not lock.acquire(blocking=False):
+        view = cached()
+        if view is not None:
+            return view
         if time.monotonic() >= deadline:
             raise DelphiError(
                 "The trace analytics are being computed. Try again shortly.",
@@ -271,6 +289,7 @@ async def _wait_to_refresh(lock: threading.Lock, wait_s: float) -> None:
                 headers={"Retry-After": str(math.ceil(wait_s))},
             )
         await asyncio.sleep(LOCK_POLL_S)
+    return None
 
 
 def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalyticsView:
@@ -282,6 +301,27 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
         return cached
     settings = platform.settings
     since = now - timedelta(days=days)
+    try:
+        view = _compute(platform, days, since=since, now=now)
+    except Exception:
+        stale = state.cache.get(days)
+        if stale is None:
+            raise
+        # The last view, kept for another period: the next attempt waits that long (#358).
+        log.warning("learning.trace_analytics_stale", days=days, as_of=stale.view.as_of)
+        state.cache[days] = _Cached(
+            now + timedelta(seconds=settings.trace_analytics_cache_s), stale.view
+        )
+        return stale.view
+    expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
+    state.cache[days] = _Cached(expires_at, view)
+    return view
+
+
+def _compute(
+    platform: Platform, days: int, *, since: datetime, now: datetime
+) -> TraceAnalyticsView:
+    settings = platform.settings
     with platform.sessions() as session:
         # One snapshot for every query of the refresh: under READ COMMITTED a trace event that
         # commits between the stall queries could give a count and a list that disagree, and
@@ -296,10 +336,7 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
             stall_list_limit=settings.trace_stall_list_limit,
             statement_timeout_ms=settings.trace_analytics_statement_timeout_ms,
         )
-    view = _view(analytics, days=days, since=since, as_of=now)
-    expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
-    state.cache[days] = _Cached(expires_at, view)
-    return view
+    return _view(analytics, days=days, since=since, as_of=now)
 
 
 class _Ticket:
@@ -361,10 +398,18 @@ async def read_trace_analytics(
 ) -> TraceAnalyticsView:
     platform: Platform = request.app.state.platform
     state = _analytics(request)
-    cached = _fresh(state, days, platform.clock.now())
+
+    def fresh() -> TraceAnalyticsView | None:
+        return _fresh(state, days, platform.clock.now())
+
+    cached = fresh()
     if cached is not None:
         return cached
-    await _wait_to_refresh(state.refreshing, platform.settings.trace_analytics_wait_s)
+    waited = await _wait_to_refresh(
+        state.refreshing, platform.settings.trace_analytics_wait_s, fresh
+    )
+    if waited is not None:
+        return waited
     return await _run_refresh(platform, state, days)
 
 

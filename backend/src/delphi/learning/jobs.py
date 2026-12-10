@@ -7,15 +7,18 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import DriftConfig
-from delphi.learning.probe_yield import degraded, refresh, utc_day, window_start
+from delphi.learning.probe_yield import gauge_values, refresh, try_lock, utc_day, window_rows
 from delphi.learning.run import run_learning
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobType
 from delphi.platform.metrics import PROBE_YIELD_DEGRADED
+
+log = structlog.get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True)
@@ -58,15 +61,42 @@ class ProbeYieldDailyJob:
             rows = refresh(session, today, self.config)
             if rows is None:
                 return {"skipped": "another probe-yield refresh is running"}
-            down = {a.source_key for a in degraded(session, today, self.config)}
+            values = gauge_values(rows, today, self.config)
             # Set while the refresh still holds its lock (#388 review): refreshes then publish
             # in the order they write, so an earlier one can't overwrite a later one's gauge. If
             # the commit fails, the job fails, and its retry sets the gauge again.
-            first = window_start(today, self.config)
-            PROBE_YIELD_DEGRADED.clear()  # a source with no rows any more has no series
-            for source in sorted({r.source_key for r in rows if r.day >= first}):
-                PROBE_YIELD_DEGRADED.labels(source_key=source).set(1 if source in down else 0)
-        return {"day": today.isoformat(), "rows": len(rows), "degraded": sorted(down)}
+            publish_gauge(values)
+        down = sorted(source for source, value in values.items() if value)
+        return {"day": today.isoformat(), "rows": len(rows), "degraded": down}
+
+
+def publish_gauge(values: Mapping[str, int]) -> None:
+    """Set ``PROBE_YIELD_DEGRADED`` to ``values`` in place (#406): each source's series is set,
+    and only the sources that are gone are removed, so a scrape never sees the series missing."""
+    shown = {
+        sample.labels["source_key"]
+        for family in PROBE_YIELD_DEGRADED.collect()
+        for sample in family.samples
+    }
+    for source, value in values.items():
+        PROBE_YIELD_DEGRADED.labels(source_key=source).set(value)
+    for gone in shown - values.keys():
+        PROBE_YIELD_DEGRADED.remove(gone)
+
+
+def restore_probe_yield_gauge(
+    sessions: sessionmaker[Session], clock: Clock, config: DriftConfig
+) -> bool:
+    """At worker start, set the process's gauge from the committed rows (#406), under the
+    refresh's lock: the gauge is process-local, and the day's refresh may already have run.
+    False when a refresh holds the lock; that refresh sets the gauge itself."""
+    today = utc_day(clock.now())
+    with sessions.begin() as session:
+        if not try_lock(session):
+            return False
+        publish_gauge(gauge_values(window_rows(session, today, config), today, config))
+    log.info("learning.probe_yield_gauge_restored", day=today.isoformat())
+    return True
 
 
 def register_learning_jobs(

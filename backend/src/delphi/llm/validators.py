@@ -91,6 +91,14 @@ _DIGIT_BEFORE = re.compile(r"(?:\+|\d[\s.()-]{0,3})\Z")
 _DIGIT_AFTER = re.compile(r"[.-]\d")
 
 
+def _date_end(pattern: re.Pattern[str], match: re.Match[str]) -> int:
+    """Where ``match``'s calendar-date part ends: an ISO date's first ten characters (its clock
+    suffix is a time), a day/month/year date's whole span, and -1 for a clock time."""
+    if pattern is _ISO_DATE_TOKEN:
+        return match.start() + len("2026-01-02")
+    return match.end() if pattern is _CALENDAR_TOKEN else -1
+
+
 def _without_dates(text: str) -> str:
     """``text`` with its dates and times blanked out, for the phone check. A date and a time
     joined only by a phone number's grouping are one unit ("29.11.2026 10:30", "29.11.2026
@@ -99,29 +107,42 @@ def _without_dates(text: str) -> str:
     on its left, and none joined by a dash or a dot on its right (``_DIGIT_AFTER``). One that
     is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
     its digits count toward a phone number (#307 review); one whose only neighbour is on the
-    right, past a colon, keeps just its digits after that colon."""
+    right, past a colon, keeps just its digits after that colon. Two calendar dates that overlap
+    share a digit group, so they are one longer run joined by a dash or a dot
+    ("2026-01-02-2027" reads as an ISO date and a day/month/year one): it stays (#372). Only the
+    date parts count: a day/month/year date that starts in an ISO date's clock suffix
+    ("2026-01-02 10:30-12-2027") is a date after a time, as above (#438 review)."""
     spans = sorted(
-        (*m.span(), pattern in _CALENDAR_DATES)
+        (*m.span(), _date_end(pattern, m))
         for pattern in _DATE_TOKENS
         for m in pattern.finditer(text)
     )
     units: list[list[int]] = []
-    dated: list[bool] = []  # whether each unit holds a calendar date
-    for start, end, is_date in spans:
+    date_ends: list[int] = []  # where each unit's last calendar-date part ends; -1: none
+    joined: list[bool] = []  # whether two of its calendar dates overlap: a longer run (#372)
+    for start, end, date_end in spans:
+        is_date = date_end != -1
+        overlaps = bool(units) and start < units[-1][1]
         if units and (
-            start <= units[-1][1]
-            or (not (dated[-1] and is_date) and _GROUPING.fullmatch(text, units[-1][1], start))
+            overlaps
+            or start == units[-1][1]
+            or (
+                not (date_ends[-1] != -1 and is_date)
+                and _GROUPING.fullmatch(text, units[-1][1], start)
+            )
         ):
             units[-1][1] = max(units[-1][1], end)
-            dated[-1] = dated[-1] or is_date
+            joined[-1] = joined[-1] or (is_date and start < date_ends[-1])
+            date_ends[-1] = max(date_ends[-1], date_end)
         else:
             units.append([start, end])
-            dated.append(is_date)
+            date_ends.append(date_end)
+            joined.append(False)
     parts: list[str] = []
     last = 0
-    for start, end in units:
-        if _DIGIT_BEFORE.search(text, max(0, start - 4), start):
-            continue  # a longer digit run on its left: all its digits stay
+    for (start, end), run in zip(units, joined, strict=True):
+        if run or _DIGIT_BEFORE.search(text, max(0, start - 4), start):
+            continue  # part of a longer digit run: all its digits stay
         cut = end
         if _DIGIT_AFTER.match(text, end):
             # Digits on its right join only the unit's last group. A colon breaks a phone
