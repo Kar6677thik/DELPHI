@@ -250,9 +250,7 @@ committed in that gap comes before the view, and the stall cutoff leaves the vie
 review). The console sends at most every 5 s, so a batch is normally processed within seconds of
 the view. A batch whose send fails (offline, or an error answer) is dropped, not kept or
 retried: analytics never block the console, so those views are missing from trace analytics
-(#446 review). One that arrives late (a slow network) is stamped when it is processed, so it can
-land after a later server action or the disposition; ordering such a batch against server
-actions is not done yet (#358).
+(#446 review).
 
 Trace analytics shown on the Learning page (doc 12 §6):
 
