@@ -45,7 +45,8 @@ export function useClusters() {
  * (another tab, another engineer) writes its report with no event of its own (#309 review).
  */
 export const DRAFT_POLL_MS = 30_000;
-const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW']);
+// PROMOTED too: a rollback made elsewhere turns `rolled_back` on, with no event of its own.
+const LIVE_DRAFT = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW', 'PROMOTED']);
 
 /** `GET /typology-drafts/{id}`, with the KB issues the draft has as it stands. */
 export function useDraft(id: string) {

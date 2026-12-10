@@ -24,7 +24,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
-from delphi.scout.api import queue_items, shadow_draft, typology_drafts
+from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_drafts
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -586,3 +586,34 @@ def test_the_report_counts_each_subject_once_and_names_shadow_only_sources(
         assert count_shadow_evaluations(s, version_id) == 2
     assert (report["evaluations"], report["agreeing"], report["disagreements"]) == (2, 2, [])
     assert report["shadow_only_sources"] == ["COLLECT_INTENT_CHECK"]
+
+
+def test_a_promotion_during_a_scout_run_never_gives_a_duplicate_candidate(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """RUN_SCOUT reads ACTIVE without the lifecycle lock. A promotion committing after that read
+    leaves the run holding the old KB, which lacks the new key, so the queue lets the promoted
+    cluster's members through. The run checks ACTIVE again before writing drafts, so it writes
+    no CANDIDATE for a typology ACTIVE already has (#119, #424 review). No sleeps: the run is
+    handed the KB it would have read before the promotion."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    assert _post(approver, f"{DRAFTS}/{candidate}/promote").status_code == 200
+    with env.sessions() as s:
+        before = get_version(s, env.kb_version_id)  # what the run read before the promotion
+        assert before is not None and "APP_COLLECT_REFUND" not in before.kb.hypotheses
+        stale = before.kb
+        # Under the old KB, the promoted cluster's members are still queued: the race is real.
+        assert _queued(env) == set() and len(queue_items(s, stale, limit=200)) > 0
+    with env.sessions.begin() as s:
+        run_scout(s, env.clock, stale, max_items=500)
+    with env.owner.connect() as conn:
+        drafts = list(conn.execute(text("SELECT status FROM delphi.typology_drafts")).scalars())
+        runs = list(conn.execute(text("SELECT n_clusters FROM delphi.scout_runs")).scalars())
+    assert drafts == ["PROMOTED"]
+    assert sorted(runs) == [0, 1]  # the fixture's run found the cluster; this one wrote none
