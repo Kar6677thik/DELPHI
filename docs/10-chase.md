@@ -284,6 +284,13 @@ and the graph matches the stored candidates:
 
 Each candidate also carries its `bank_code`.
 
+The graph is never read in a write's transaction (#397). A write (start, approve, release, close)
+stores its idempotent reply without the graph and commits; the graph is then read in a snapshot
+of its own and added to the reply, a replay's too (so a reply stored before the graph existed
+gets it, and its candidates' banks, #384). Drawing the graph never lengthens a write or rolls one
+back. `GET /chase/operations/{id}` reads the whole view in one read-only REPEATABLE READ snapshot,
+so a re-trace committing meanwhile can't mix old flows with new taint (#380).
+
 **The graph on screen (#115, part 2).** `ChasePage` draws `ChaseView.graph` above the candidates
 table (inline SVG, no graph library): one column per hop, each column by taint now (most first),
 and one last "Out" node for the flows whose payee is null (cashed out or in flight). A node's

@@ -47,6 +47,7 @@ from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobType, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
+    CHASE_WRITE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
     LABEL_DELIVERY_LOCK_KEY,
     PROBE_YIELD_LOCK_KEY,
@@ -318,6 +319,9 @@ class DemoResetJob:
             # Likewise a probe-yield refresh: one that read the runs before the reset would write
             # their aggregates after it, and the refresh queued below would skip on its lock.
             session.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+            # And the chase writes in flight (#393): they lock chase_operations before
+            # chase_flows, against this reset's name order. They take it shared (hold_off_reset).
+            session.execute(select(func.pg_advisory_xact_lock(CHASE_WRITE_LOCK_KEY)))
             _lock_tables(session)
             session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
             marker = _marker(session)
