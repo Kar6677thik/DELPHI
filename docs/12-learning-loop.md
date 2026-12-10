@@ -253,7 +253,7 @@ refresh lock when the refresh ends, even if its client has gone; a refresh cance
 starts releases the lock too. Each of a refresh's statements is cut off after
 `DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000) and sorts in at most 16 MB of `work_mem`. A
 refresh that fails (cut off, or the database away) serves the window's last view, with its own
-`as_of`, and keeps it another 60 s, so the next attempt waits that long; with no view yet, the
+`as_of`, and keeps it another 60 s from the failure, so the next attempt waits that long; with no view yet, the
 request fails (#358). The window is any of 1 to 365 days and the cache is per window, so a viewer
 cycling the window refreshes on each request: one refresh at a time per process, each statement
 cut off, is what bounds that. A figure that is not a finite number (a source whose
