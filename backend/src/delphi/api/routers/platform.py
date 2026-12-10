@@ -52,7 +52,11 @@ def health(request: Request) -> HealthView:
 def ready(request: Request, response: Response) -> ReadinessView:
     p = _platform(request)
     result = check_readiness(
-        p.engine, p.migration_head, p.settings.ready_db_timeout_ms, extra={"kb": kb_readiness}
+        p.engine,
+        p.migration_head,
+        p.settings.ready_db_timeout_ms,
+        # The slot's checks, such as the Guardian step pool's (#285), set by ``delphi api``.
+        extra={"kb": kb_readiness, **getattr(request.app.state, "ready_checks", {})},
     )
     if not result.ready:
         response.status_code = 503
