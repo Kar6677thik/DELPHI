@@ -21,7 +21,13 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.guardian import procedure as procedure_module
 from delphi.guardian import service as service_module
-from delphi.guardian.service import Decided, GuardianService, NextProbe, PriorInputs
+from delphi.guardian.service import (
+    Decided,
+    GuardianService,
+    NextProbe,
+    PassiveClaim,
+    PriorInputs,
+)
 from delphi.guardian.store import (
     ProbeMode,
     ProbeRunStatus,
@@ -557,6 +563,22 @@ def test_a_session_left_in_passive_probing_by_a_crash_is_resumed(env: Env) -> No
     assert (
         env.count("SELECT count(*) FROM delphi.probe_runs WHERE session_id = :s", s=started.id) == 5
     )
+
+
+def test_two_overlapping_passive_claims_still_reach_planning(env: Env) -> None:
+    """#428 review: two drivers each claim the passive phase (each claim bumps the version).
+    The first apply wins whichever claim it came from, so they cannot keep invalidating each
+    other; the second apply finds the session past the phase and changes nothing."""
+    svc = env.service(FixedPrior(GENUINE), CLEAN)
+    started = svc.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    first = svc.claim_passive(started.id)
+    second = svc.claim_passive(started.id)
+    assert isinstance(first, PassiveClaim) and isinstance(second, PassiveClaim)
+    assert second.probing.version > first.probing.version
+    applied = svc.apply_passive(started.id, first.probing.version, ())
+    assert applied.status is SessionStatus.PLANNING
+    again = svc.apply_passive(started.id, second.probing.version, ())
+    assert (again.status, again.version) == (SessionStatus.PLANNING, applied.version)
 
 
 def test_a_decision_closes_the_open_probe_run(env: Env) -> None:

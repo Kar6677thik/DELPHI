@@ -137,8 +137,10 @@ its own transaction:
   never blocks the decision. The fail-safe (`ENGINE_ERROR`) skips it.
 - **Concurrency and resume.** `plan` locks the session row; if a PENDING run already exists
   (a crash between planning and issuing) it returns that run instead of choosing again. `passive`
-  also resumes a session left in PASSIVE_PROBING, and applies its results only to the session
-  version it moved, so a cancel during the passive phase wins. A decision closes any open probe
+  also resumes a session left in PASSIVE_PROBING, and applies its results only while the session
+  is still PASSIVE_PROBING, so a cancel during the passive phase wins. The first apply wins
+  whichever claim it came from, so two overlapping drivers that each re-claim cannot keep
+  invalidating each other's results. A decision closes any open probe
   run (ERROR, `closed_by` the terminal reason). The session's age for `session_max_duration_s`
   leaves out the COOLING_OFF window.
 - **Fail-safe** (FR-GDN-13). Any error in a step rolls that step back, and `fail_safe` then decides
