@@ -228,6 +228,36 @@ def test_an_attempt_that_lost_its_lease_drafts_nothing(env: Env) -> None:
     assert sorted(r.language for r in _rows(env)) == ["hi", "te"]
 
 
+def test_a_demo_reset_during_the_model_call_leaves_no_draft(env: Env) -> None:
+    """#372: a reset that replaces the ACTIVE KB commits while the job waits on its model call.
+    The reset holds the drafts' table until it commits, so the job reads the ACTIVE KB after it
+    and drafts nothing from the version the reset took away."""
+    ctx = env.claim(["te"])
+    pause = threading.Event()  # only to wait between polls
+    result: list[Any] = []
+    with env.engine.connect() as reset, reset.begin():
+        # As the reset does (docs/14 §10): its table locks, then the KB change, then commit.
+        reset.execute(text("LOCK TABLE delphi.question_variants IN EXCLUSIVE MODE"))
+        reset.execute(text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE id = 1"))
+        drafting = threading.Thread(target=lambda: result.append(env.job(FakeLlm(), ["te"], ctx)))
+        drafting.start()
+        with env.engine.connect() as conn:
+            for _ in range(200):  # until the job waits on the reset's lock
+                waiting = conn.execute(
+                    text(
+                        "SELECT count(*) FROM pg_locks WHERE NOT granted"
+                        " AND relation = 'delphi.question_variants'::regclass"
+                    )
+                ).scalar_one()
+                if waiting:
+                    break
+                pause.wait(0.05)
+            assert waiting
+    drafting.join(timeout=30)
+    assert result == [{"drafted": 0, "reason": "the ACTIVE KB changed during the model call"}]
+    assert _rows(env) == []
+
+
 def test_without_a_model_no_variant_is_drafted(env: Env) -> None:
     assert env.job(None, ["te"]) == {
         "drafted": 0,

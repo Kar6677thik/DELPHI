@@ -60,7 +60,13 @@ from delphi.kb.model import (
     QuestionOption,
     QuestionVariant,
 )
-from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
+from delphi.kb.store import (
+    KbStatus,
+    active_version,
+    active_version_id,
+    insert_version,
+    kb_versions,
+)
 from delphi.kb.validate import validate_kb
 from delphi.llm.port import Purpose
 from delphi.llm.schemas import VARIANT_MAX_CHARS, QuestionVariants
@@ -279,7 +285,9 @@ class QuestionVariantsJob:
     ``{probe_key, languages}``. The model call runs outside any transaction. Idempotent: a retry
     finds the variants an earlier attempt committed (by ``job_id``), and the drafts are written
     only while this attempt still holds the job, so an attempt that lost its lease during the
-    model call doesn't add a second set beside its successor's (#307 review)."""
+    model call doesn't add a second set beside its successor's (#307 review). Nor are they
+    written when the ACTIVE KB changed during the call, as a demo reset that deleted the version
+    they were drafted from does (#372): they would be built from a question no longer asked."""
 
     sessions: sessionmaker[Session]
     clock: Clock
@@ -296,7 +304,7 @@ class QuestionVariantsJob:
             )
             if done:
                 return {"drafted": len(done), "variant_ids": [str(i) for i in done]}
-            _, kb = _active_kb(session)
+            drafted_from, kb = _active_kb(session)
             source = canonical_variant(kb, probe_key)
         generated = self.llm.generate(
             Purpose.QUESTION_VARIANTS, _payload(source, probe_key, languages)
@@ -307,6 +315,14 @@ class QuestionVariantsJob:
         with self.sessions.begin() as session:
             if not ctx.owns(session):
                 return None  # the lease was lost: the attempt that holds the job drafts
+            # The reset locks this table until it commits (docs/14 §10): take the drafts' lock
+            # first, so the check below reads the ACTIVE KB after any reset in flight (#372).
+            session.execute(sql_text("LOCK TABLE delphi.question_variants IN ROW EXCLUSIVE MODE"))
+            if active_version_id(session) != drafted_from:
+                log.info(
+                    "kb.question_variants_kb_changed", probe_key=probe_key, kb_version=drafted_from
+                )
+                return {"drafted": 0, "reason": "the ACTIVE KB changed during the model call"}
             ids = store_drafts(
                 session,
                 self.clock,
