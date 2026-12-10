@@ -12,9 +12,11 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
 `POST /api/v1/chase/operations {complaint_id | payment_ids[]}` creates the operation with
 `reported_at` = the complaint time (or now), and returns the traced view.
 
-A complaint has at most one OPEN chase (#408). A start from a complaint that already has one is
-refused with `409 INVALID_STATE_TRANSITION`, naming that operation, whatever the client or its
-`Idempotency-Key`; once it is CLOSED, the complaint can be chased again. The start takes a lock
+A complaint has at most one OPEN chase (#408). A new start from a complaint that already has
+one is refused with `409 INVALID_STATE_TRANSITION`, naming that operation, from any client and
+with any new `Idempotency-Key`; once it is CLOSED, the complaint can be chased again. A retry of
+a start with the same key replays its stored response (doc 16 §1), the 201 included, before
+this check runs. The start takes a lock
 on the complaint (`COMPLAINT_CHASE_LOCK_CLASS`, held until its transaction ends) before it
 looks, so two starts at once make one chase. It waits for that lock at most
 `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000), then answers `409 INVALID_STATE_TRANSITION` with
