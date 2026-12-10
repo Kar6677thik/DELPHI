@@ -248,9 +248,11 @@ The stamp is processing time, not arrival time: the Navigator reads the clock on
 up the case and validated the batch, a few milliseconds after the request arrived. A disposition
 committed in that gap comes before the view, and the stall cutoff leaves the view out (#440
 review). The console sends at most every 5 s, so a batch is normally processed within seconds of
-the view. One that sits queued in the browser for longer (offline, or retried) is stamped when
-it is processed, so it can land after a later server action or the disposition; ordering such a
-batch against server actions is not done yet (#358).
+the view. A batch whose send fails (offline, or an error answer) is dropped, not kept or
+retried: analytics never block the console, so those views are missing from trace analytics
+(#446 review). One that arrives late (a slow network) is stamped when it is processed, so it can
+land after a later server action or the disposition; ordering such a batch against server
+actions is not done yet (#358).
 
 Trace analytics shown on the Learning page (doc 12 §6):
 
