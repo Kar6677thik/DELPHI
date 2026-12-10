@@ -137,8 +137,18 @@ class SessionRunner:
 
     async def submit(self, payment_id: UUID, *, mode: SessionMode) -> GuardianSessionRecord:
         """Start a session for a payment and drive it in its own task. Returns the session as
-        created (or already decided, on the fast path); the task carries on in the background."""
-        record = await self._start(payment_id, mode)
+        created (or already decided, on the fast path); the task carries on in the background.
+
+        The payment is already PENDING_GUARDIAN, so an unexpected error from ``start`` must not
+        leave it without a decided session (#417): ``_start_failed`` ends it through the
+        fail-safe (FR-GDN-13), and the POST returns that session. A ``DelphiError`` (no such
+        payment, no ACTIVE KB, a wrong state) stays the caller's."""
+        try:
+            record = await self._start(payment_id, mode)
+        except DelphiError:
+            raise
+        except Exception as exc:
+            record = await self._start_failed(payment_id, mode, exc)
         if record.status not in DONE:
             self._spawn(record.id)
         else:
@@ -178,6 +188,33 @@ class SessionRunner:
         except DelphiError as exc:
             found = await self._started_late(payment_id, exc)
         return await self._complete_start(found.id)
+
+    async def _start_failed(
+        self, payment_id: UUID, mode: SessionMode, error: Exception
+    ) -> GuardianSessionRecord:
+        """``start`` raised something unexpected. A session it committed and left CREATED
+        without its prior takes the fail-safe: HOLD_FOR_REVIEW holds the payment, and the POST
+        returns that session, so a same-key retry replays the response instead of making a
+        second payment. One that has moved on (its prior built, here or by a runner that resumed
+        it during a rolling update) is not ended: it is returned and driven as usual, so a
+        failed start never decides for a session another caller advanced. With no session (the
+        first transaction failed), the start is tried once more on a thread; if that fails too,
+        the session is looked for again, since a lost commit acknowledgement does not mean
+        nothing committed, and the original error is raised only when there is none (#417)."""
+        log.error("guardian.start_failed", payment=str(payment_id), exc_info=error)
+        found = await _off_loop(lambda: self._session_for(payment_id))
+        if found is None:
+            try:
+                return await _off_loop(
+                    lambda: self._service.start(payment_id, mode=mode, runner=self._runner)
+                )
+            except Exception:  # SessionExistsError, or a retry whose outcome is unknown
+                found = await _off_loop(lambda: self._session_for(payment_id))
+                if found is None:
+                    raise error from None
+        return await asyncio.to_thread(
+            self._service.fail_safe, found.id, error, unless_moved_on=True
+        )
 
     async def _started_late(self, payment_id: UUID, error: DelphiError) -> GuardianSessionRecord:
         """A retry of a broken start failed: the payment already has a session
@@ -296,12 +333,25 @@ class SessionRunner:
                 await self._steps.complete_start(session_id)  # no-op once the prior is built
                 recover = False
                 continue
-            if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
-                await self._service.passive(session_id, self._steps)
-            elif current.status is SessionStatus.PLANNING:
-                await self._plan_and_ask(session_id)
-            else:  # AWAITING_CUSTOMER: an answer, or the deadline
-                await self._await_answer(session_id)
+            try:
+                if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
+                    await self._service.passive(session_id, self._steps)
+                elif current.status is SessionStatus.PLANNING:
+                    await self._plan_and_ask(session_id)
+                else:  # AWAITING_CUSTOMER: an answer, or the deadline
+                    await self._await_answer(session_id)
+            except DelphiError as exc:
+                if exc.code is not ProblemCode.INVALID_STATE_TRANSITION:
+                    raise
+                # Another driver moved the session first (a start whose failure handed over a
+                # session already driven, or a rolling update's overlap): its step stands, and
+                # this one re-reads instead of deciding ENGINE_ERROR for it (#428 review). A
+                # refusal with nothing moved is a real error, and takes the fail-safe.
+                after = await _off_loop(lambda: self._session(session_id))
+                if (after.status, after.version) == (current.status, current.version):
+                    raise
+                log.info("guardian.step_superseded", session=str(session_id))
+                continue
             progress.steps += 1
 
     async def _plan_and_ask(self, session_id: UUID) -> None:
@@ -318,10 +368,17 @@ class SessionRunner:
         waiting = await _off_loop(lambda: self._awaited(session_id))
         if waiting is None:
             current = await _off_loop(lambda: self._session(session_id))
-            if current.status is SessionStatus.AWAITING_CUSTOMER:
-                # waiting with nothing to wait for can only be a bug: never loop on it
-                raise RuntimeError(f"session {session_id} awaits no probe run")
-            return  # the run was answered or closed meanwhile: the loop re-reads
+            if current.status is not SessionStatus.AWAITING_CUSTOMER:
+                return  # the run was answered or closed meanwhile: the loop re-reads
+            # Another driver may have issued the next probe between the two reads (#428
+            # review): read again, and only a session that stayed the same while still
+            # awaiting nothing is a bug. Never loop on that.
+            if await _off_loop(lambda: self._awaited(session_id)) is not None:
+                return
+            again = await _off_loop(lambda: self._session(session_id))
+            if (again.status, again.version) != (current.status, current.version):
+                return
+            raise RuntimeError(f"session {session_id} awaits no probe run")
         run_id, deadline = waiting
         self._board.expect(run_id)
         if await _off_loop(lambda: self._awaited(session_id)) != waiting:

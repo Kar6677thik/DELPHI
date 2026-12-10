@@ -90,7 +90,19 @@ A pool worker that dies breaks the pool: it is replaced once, and each session w
 failed is driven again from what it committed; a second break with no step completed in
 between takes the fail-safe. A start is never failed by a broken pool: after two breaks it runs on a thread of
 the api, and a session a broken start committed without its prior gets it (`complete_start`)
-before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). The
+before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). Any other unexpected error from a start is the fail-safe's too (FR-GDN-13, #417): a
+session the start committed, still CREATED without its prior, ends HOLD_FOR_REVIEW, the payment
+is held, and the POST returns that session, so a retry with the same idempotency key replays it
+rather than make a second payment. A session that has moved on (its prior built, here or by a
+runner that resumed it) is not ended, only driven. Two drivers can then hold one session; a
+driver whose step is refused as a wrong state after the other moved the session (its status or
+version changed) re-reads it and carries on, and only a refusal with nothing moved takes the
+fail-safe. Likewise a driver that finds no run to wait for while the session is AWAITING_CUSTOMER
+reads again, since the other may just have issued the next probe. With no session, the start is tried once
+more; if that fails too, the session is looked for again (a lost commit acknowledgement may
+hide one), and the start fails as before only when there is none. Errors
+that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
+they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
 shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the
@@ -131,8 +143,10 @@ its own transaction:
   never blocks the decision. The fail-safe (`ENGINE_ERROR`) skips it.
 - **Concurrency and resume.** `plan` locks the session row; if a PENDING run already exists
   (a crash between planning and issuing) it returns that run instead of choosing again. `passive`
-  also resumes a session left in PASSIVE_PROBING, and applies its results only to the session
-  version it moved, so a cancel during the passive phase wins. A decision closes any open probe
+  also resumes a session left in PASSIVE_PROBING, and applies its results only while the session
+  is still PASSIVE_PROBING, so a cancel during the passive phase wins. The first apply wins
+  whichever claim it came from, so two overlapping drivers that each re-claim cannot keep
+  invalidating each other's results. A decision closes any open probe
   run (ERROR, `closed_by` the terminal reason). The session's age for `session_max_duration_s`
   leaves out the COOLING_OFF window.
 - **Fail-safe** (FR-GDN-13). Any error in a step rolls that step back, and `fail_safe` then decides
