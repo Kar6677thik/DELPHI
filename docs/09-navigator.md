@@ -240,9 +240,15 @@ server writes the actions in the action's own transaction:
 `{format, complete}`. The console may send only the four view
 events. `EVIDENCE_VIEWED` and `NARRATIVE_EXPANDED` name an evidence record of the case, and no
 other field is stored from a browser. A batch with one bad event is refused whole. Each event is
-stamped with the server's time of receipt, not the browser's `at` (#358): a browser clock running
+stamped with the server's clock, not the browser's `at` (#358): a browser clock running
 behind could put a read after the disposition before it, where the stall cutoff would count it.
-The console sends at most every 5 s, so receipt is within seconds of the view.
+The stamp is processing time, not arrival time: the Navigator reads the clock once it has looked
+up the case and validated the batch, a few milliseconds after the request arrived. A disposition
+committed in that gap comes before the view, and the stall cutoff leaves the view out (#440
+review). The console sends at most every 5 s, so a batch is normally processed within seconds of
+the view. One that sits queued in the browser for longer (offline, or retried) is stamped when
+it is processed, so it can land after a later server action or the disposition; ordering such a
+batch against server actions is not done yet (#358).
 
 Trace analytics shown on the Learning page (doc 12 §6):
 
