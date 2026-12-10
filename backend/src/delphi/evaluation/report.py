@@ -32,6 +32,7 @@ class Kind(StrEnum):
     SHARE = "SHARE"  # shown as a percentage
     MINUTES = "MINUTES"
     NUMBER = "NUMBER"
+    COUNT = "COUNT"
 
 
 # docs/22 §4, in its order: (metric, row label, how it is shown)
@@ -53,12 +54,28 @@ ROWS: tuple[tuple[str, str, Kind], ...] = (
         Kind.NUMBER,
     ),
     ("dd_pack_completeness", "Due-diligence completeness", Kind.SHARE),
+    ("golden_hour_recovery_ratio", "Golden-hour recovery ratio (Chase)", Kind.SHARE),
+    (
+        "golden_hour_recovery_ratio_manual",
+        "Golden-hour recovery ratio (manual baseline)",
+        Kind.SHARE,
+    ),
+    ("tracing_delay_minutes_median", "Median tracing delay (Chase)", Kind.MINUTES),
+    (
+        "tracing_delay_minutes_median_manual",
+        "Median tracing delay (manual baseline)",
+        Kind.MINUTES,
+    ),
+    ("wrongful_liens", "Wrongful liens (Chase)", Kind.COUNT),
+    ("wrongful_liens_manual", "Wrongful liens (manual baseline)", Kind.COUNT),
     ("typology_attribution_accuracy", "Typology attribution accuracy", Kind.SHARE),
 )
-# docs/22 §4 metrics this run does not compute yet, and why.
-NOT_MEASURED = (
-    ("Golden-hour recovery ratio, tracing delay", "needs the Chase loop (#112, #113)"),
-    ("Wrongful liens", "needs the Chase loop (#112, #113)"),
+# docs/22 §4 metrics a run without Chase (``chases`` not given) leaves out, and why.
+NO_CHASE = (
+    (
+        "Golden-hour recovery ratio, tracing delay, wrongful liens",
+        "this run did not chase the reported frauds",
+    ),
 )
 # Listed with them when the run leaves it undefined, as the replay does today.
 NO_DD_PACK = (
@@ -79,6 +96,10 @@ CAVEATS = (
     "relationship that hides it, and its mule's account shows inbound fan-in, fast dwell and "
     "shared devices that expose it. Either can favour or count against the policy that stops "
     "more; the net direction is mixed.",
+    "Chase ranks every candidate with the fallback mule score (docs/13 §6): the harness has no "
+    "mule scorer, so a lien's expected wrongful cost is high and small losses are not worth "
+    "one. A lien does not hold back later transfers in the harness's ledger, which counts "
+    "against Chase and the manual baseline alike (docs/22 §4).",
 )
 
 
@@ -123,6 +144,8 @@ def fmt(value: float | None, kind: Kind) -> str:
             return f"{value:,.1f} min"
         case Kind.NUMBER:
             return f"{value:.3g}"
+        case Kind.COUNT:
+            return f"{value:,.0f}"
 
 
 def cell(estimate: Estimate | None, kind: Kind) -> str:
@@ -322,12 +345,32 @@ def _label_coverage(results: Results, targets: TargetsConfig) -> TargetResult:
     return TargetResult(target, threshold, result.verdict, result.statement + note)
 
 
-def _golden_hour(_: Results, targets: TargetsConfig) -> TargetResult:
-    return TargetResult(
-        "Golden-hour recovery ratio",
-        f"≥ {targets.golden_hour_multiple_vs_manual:g}× the manual baseline",
-        Verdict.NOT_MEASURED,
-        "Not measured: the Chase loop (#112, #113) is not in this run.",
+def _golden_hour(results: Results, targets: TargetsConfig) -> TargetResult:
+    """DELPHI's Chase against the manual baseline, both on the frauds DELPHI let through (the
+    same complaints, docs/22 §4). Nothing recovered by either is no multiple: missed."""
+    multiple = targets.golden_hour_multiple_vs_manual
+    target, threshold = "Golden-hour recovery ratio", f"≥ {multiple:g}× the manual baseline"
+    chase, manual = "golden_hour_recovery_ratio", "golden_hour_recovery_ratio_manual"
+    values = _values(results, [(DELPHI, chase), (DELPHI, manual)])
+    if isinstance(values, str):
+        return TargetResult(target, threshold, Verdict.NOT_MEASURED, values)
+    d, m = values
+    text = (
+        f"on the frauds DELPHI let through, its Chase recovers {fmt(d, Kind.SHARE)} of the "
+        f"reported loss in the golden hour, the manual baseline {fmt(m, Kind.SHARE)}"
+    )
+    result = _result(
+        target, threshold, d > 0 and d >= multiple * m, text, f", below {multiple:g}× the manual"
+    )
+    if result.verdict is not Verdict.MET:
+        return result
+    mine, theirs = results[DELPHI][chase], results[DELPHI][manual]
+    if mine.low is None or theirs.high is None or mine.low >= multiple * theirs.high:
+        return result
+    return _with(
+        result,
+        " The 95% CIs of the Chase and the manual baseline do not separate at this threshold, "
+        "so the result is not conclusive.",
     )
 
 
@@ -387,11 +430,14 @@ def render_report(
         for key in yields:
             probe = key[len(INFO_YIELD) + 1 : -1]
             lines.append(f"| {probe} | {cell(results[DELPHI][key], Kind.NUMBER)} |")
-    lines += ["", "Not measured in this run:", ""]
-    unmeasured = list(NOT_MEASURED)
+    unmeasured: list[tuple[str, str]] = []
+    if "golden_hour_recovery_ratio" not in results.get(DELPHI, {}):
+        unmeasured += NO_CHASE
     if _value(results, DELPHI, "dd_pack_completeness") is None:
         unmeasured.append(NO_DD_PACK)
-    lines += [f"- {metric}: {why}." for metric, why in unmeasured]
+    if unmeasured:
+        lines += ["", "Not measured in this run:", ""]
+        lines += [f"- {metric}: {why}." for metric, why in unmeasured]
     lines += ["", "## Pre-registered targets (docs/22 §5)", ""]
     lines += ["| Target | Threshold | Verdict |", "|---|---|---|"]
     assessed = assess_targets(results, targets)

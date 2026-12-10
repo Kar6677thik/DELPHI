@@ -79,13 +79,35 @@ inference (`SensingInference`, #92), the passive probes use the simulated adapte
 With `guardian_pool_workers` (`DELPHI_GUARDIAN_POOL_WORKERS`, default 0) above 0, a session's
 start, plan and passive claim and apply run in that many worker processes (ADR-0016, #285),
 each with its own engine and service built from the same settings and the ACTIVE KB; at 0 they
-run on threads of the api process. The passive probes stay in the api, on its event loop and
+run on threads of the api process. Building the pool starts no worker: `delphi api` starts the
+first one in the background, and `/ready` reports `guardian_pool` FAILED until a worker has built
+its service and run a step, so a worker that cannot start (no database, no ACTIVE KB) keeps the
+pod out of service instead of failing the first LIVE payment. A failed attempt is tried again by
+a later `/ready`, but no sooner than `guardian_pool_warm_retry_s` (`DELPHI_GUARDIAN_POOL_WARM_RETRY_S`,
+default 5) after it failed, however often `/ready` is polled: it is public and not rate limited, so
+the pool paces its own retries. Each may take `guardian_pool_warm_timeout_s` (#285). A pool replaced after a
+broken step is FAILED again until one of its own workers has run a step. The api binds its
+metrics port before it starts that worker. On shutdown, queued steps are cancelled and the workers
+get `guardian_pool_shutdown_timeout_s` (`DELPHI_GUARDIAN_POOL_SHUTDOWN_TIMEOUT_S`, default 10) to
+finish; a worker still busy then, such as one stalled in its initializer, is terminated. The passive probes stay in the api, on its event loop and
 passive pool, between the claim and the apply. The other steps stay on the api's threads.
 A pool worker that dies breaks the pool: it is replaced once, and each session whose step
 failed is driven again from what it committed; a second break with no step completed in
 between takes the fail-safe. A start is never failed by a broken pool: after two breaks it runs on a thread of
 the api, and a session a broken start committed without its prior gets it (`complete_start`)
-before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). The
+before the POST returns. `resume_all` runs `complete_start` too (ADR-0016 point 4). Any other unexpected error from a start is the fail-safe's too (FR-GDN-13, #417): a
+session the start committed, still CREATED without its prior, ends HOLD_FOR_REVIEW, the payment
+is held, and the POST returns that session, so a retry with the same idempotency key replays it
+rather than make a second payment. A session that has moved on (its prior built, here or by a
+runner that resumed it) is not ended, only driven. Two drivers can then hold one session; a
+driver whose step is refused as a wrong state after the other moved the session (its status or
+version changed) re-reads it and carries on, and only a refusal with nothing moved takes the
+fail-safe. Likewise a driver that finds no run to wait for while the session is AWAITING_CUSTOMER
+reads again, since the other may just have issued the next probe. With no session, the start is tried once
+more; if that fails too, the session is looked for again (a lost commit acknowledgement may
+hide one), and the start fails as before only when there is none. Errors
+that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
+they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
 shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the
@@ -126,8 +148,10 @@ its own transaction:
   never blocks the decision. The fail-safe (`ENGINE_ERROR`) skips it.
 - **Concurrency and resume.** `plan` locks the session row; if a PENDING run already exists
   (a crash between planning and issuing) it returns that run instead of choosing again. `passive`
-  also resumes a session left in PASSIVE_PROBING, and applies its results only to the session
-  version it moved, so a cancel during the passive phase wins. A decision closes any open probe
+  also resumes a session left in PASSIVE_PROBING, and applies its results only while the session
+  is still PASSIVE_PROBING, so a cancel during the passive phase wins. The first apply wins
+  whichever claim it came from, so two overlapping drivers that each re-claim cannot keep
+  invalidating each other's results. A decision closes any open probe
   run (ERROR, `closed_by` the terminal reason). The session's age for `session_max_duration_s`
   leaves out the COOLING_OFF window.
 - **Fail-safe** (FR-GDN-13). Any error in a step rolls that step back, and `fail_safe` then decides

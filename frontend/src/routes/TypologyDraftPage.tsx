@@ -239,7 +239,9 @@ function Editor({ draft }: { draft: DraftView }) {
         {stored.name || 'Unnamed typology draft'}
       </h1>
       <p className="mt-1 text-[13px] text-muted">
-        {humanise(draft.status)} · revision <span className="figure">{draft.revision}</span>
+        {humanise(draft.status)}
+        {draft.rolled_back && ' · rolled back'} · revision{' '}
+        <span className="figure">{draft.revision}</span>
         {draft.editors.length > 0 && ` · edited by ${String(draft.editors.length)}`}
       </p>
 
@@ -247,6 +249,12 @@ function Editor({ draft }: { draft: DraftView }) {
         <p className="mt-3 rounded-md border border-control px-4 py-3 text-[13px] text-soft">
           A newer Scout run superseded this candidate. It is kept for the audit trail and can't be
           edited.
+        </p>
+      )}
+      {draft.rolled_back && (
+        <p className="mt-3 rounded-md border border-warning/40 px-4 py-3 text-[13px] text-soft">
+          The KB version this draft became was rolled back, so ACTIVE no longer has this typology
+          and this draft&apos;s assignment of its cluster was removed.
         </p>
       )}
       {lockedWithEdits && (

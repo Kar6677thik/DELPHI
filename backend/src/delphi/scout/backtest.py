@@ -72,6 +72,7 @@ from delphi.platform.labels import labels
 from delphi.platform.locks import BACKTEST_LOCK_KEY
 from delphi.scout.drafts import (
     DraftInvalidError,
+    backtest_is_stale,
     backtest_target,
     candidate_kb,
     record_backtest,
@@ -443,14 +444,20 @@ class RunBacktestJob:
             # older one, #300 review) may have written its report while this one waited.
             d = typology_drafts.c
             done = session.execute(
-                select(d.backtested_revision).where(d.id == draft_id)
-            ).scalar_one_or_none()
-            if done == revision:
+                select(d.revision, d.backtested_revision, d.backtest_report).where(d.id == draft_id)
+            ).one_or_none()
+            # A report against an older ACTIVE is stale: replay it again (#119).
+            if (
+                done is not None
+                and done.backtested_revision == revision
+                and not backtest_is_stale(done, version.id)
+            ):
                 # Not ``skipped``: the API reuses a job that ended with the revision's report
                 # written, and would otherwise queue yet another attempt (#300 review).
                 return {
                     "draft_id": str(draft_id),
                     "revision": revision,
+                    "kb_version_id": version.id,
                     "written": False,
                     "already_backtested": True,
                 }
@@ -466,4 +473,9 @@ class RunBacktestJob:
             written = record_backtest(
                 session, self.clock, draft_id, revision=revision, report=result
             )
-        return {"draft_id": str(draft_id), "revision": revision, "written": written}
+        return {
+            "draft_id": str(draft_id),
+            "revision": revision,
+            "kb_version_id": version.id,  # the ACTIVE it compared with: the route's reuse (#119)
+            "written": written,
+        }

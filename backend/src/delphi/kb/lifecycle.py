@@ -394,19 +394,20 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
         and not parent.kb.sources[key].enabled
     )
     latest = _latest_evaluations(version_id)
-    counts = session.execute(
+    # One statement, grouped by subject type, so the totals are the sums of the per-subject
+    # counts: two statements could straddle a commit and disagree (#119).
+    groups = session.execute(
         select(
+            latest.c.subject_type,
             func.count().label("evaluations"),
             func.count().filter(latest.c.agrees).label("agreeing"),
             func.count().filter(_most_probable(latest.c.posterior).in_(new)).label("attributed"),
-        ).select_from(latest)
-    ).one()
-    by_subject = {
-        str(subject_type): int(n)
-        for subject_type, n in session.execute(
-            select(latest.c.subject_type, func.count()).group_by(latest.c.subject_type)
-        ).all()
-    }
+        ).group_by(latest.c.subject_type)
+    ).all()
+    by_subject = {str(g.subject_type): int(g.evaluations) for g in groups}
+    evaluations = sum(by_subject.values())
+    agreeing = sum(int(g.agreeing) for g in groups)
+    attributed = sum(int(g.attributed) for g in groups)
     rows = session.execute(
         select(
             latest.c.subject_type,
@@ -422,13 +423,13 @@ def shadow_report(session: Session, version_id: int, *, disagreements: int = 50)
     return {
         "kb_version_id": version_id,
         "status": version.status.value,
-        "evaluations": counts.evaluations,
+        "evaluations": evaluations,
         # Sessions and cases apart: the promotion minimum counts sessions only (docs/11 §6).
         "evaluations_by_subject": by_subject,
-        "agreeing": counts.agreeing,
-        "agreement_rate": counts.agreeing / counts.evaluations if counts.evaluations else None,
+        "agreeing": agreeing,
+        "agreement_rate": agreeing / evaluations if evaluations else None,
         "new_hypotheses": new,
-        "attributed_to_new": counts.attributed,
+        "attributed_to_new": attributed,
         "disagreements": [
             {
                 "subject_type": r.subject_type,

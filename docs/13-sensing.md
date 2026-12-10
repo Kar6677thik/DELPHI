@@ -36,7 +36,11 @@ In code (#87): `delphi.sensing.features.build_payment_features` is the one funct
 payments by payer and time, logins and CRM events by customer and time, payees, devices and
 accounts by customer cover its queries); `delphi.sensing.offline.OfflineHistories` builds every
 customer's snapshot from dataframes. Both read the `bank` tables through `delphi.sim.api`, never
-`sim_truth`.
+`sim_truth`. For training and evaluation, `build_payment_feature_rows` computes the same features
+for many payments at once (#302): it batches the windows' searches per customer and their sums
+per window length, and shares the rest of the code with `build_payment_features`. Its features
+are equal bit for bit, not just within 1e-9: a unit test checks every payment of a generated
+`test` dataset, and long windows that cross NumPy's pairwise-summation block.
 
 ## 3. Payment features (v1)
 
