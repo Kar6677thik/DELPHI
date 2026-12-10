@@ -99,7 +99,9 @@ def _without_dates(text: str) -> str:
     on its left, and none joined by a dash or a dot on its right (``_DIGIT_AFTER``). One that
     is part of a longer run of digit groups ("2026-11-29-12", "98765 2026-11-29") stays, so
     its digits count toward a phone number (#307 review); one whose only neighbour is on the
-    right, past a colon, keeps just its digits after that colon."""
+    right, past a colon, keeps just its digits after that colon. Two calendar dates that overlap
+    share a digit group, so they are one longer run joined by a dash or a dot
+    ("2026-01-02-2027" reads as an ISO date and a day/month/year one): it stays (#372)."""
     spans = sorted(
         (*m.span(), pattern in _CALENDAR_DATES)
         for pattern in _DATE_TOKENS
@@ -107,21 +109,26 @@ def _without_dates(text: str) -> str:
     )
     units: list[list[int]] = []
     dated: list[bool] = []  # whether each unit holds a calendar date
+    joined: list[bool] = []  # whether two of its calendar dates overlap: a longer run (#372)
     for start, end, is_date in spans:
+        overlaps = bool(units) and start < units[-1][1]
         if units and (
-            start <= units[-1][1]
+            overlaps
+            or start == units[-1][1]
             or (not (dated[-1] and is_date) and _GROUPING.fullmatch(text, units[-1][1], start))
         ):
             units[-1][1] = max(units[-1][1], end)
+            joined[-1] = joined[-1] or (overlaps and dated[-1] and is_date)
             dated[-1] = dated[-1] or is_date
         else:
             units.append([start, end])
             dated.append(is_date)
+            joined.append(False)
     parts: list[str] = []
     last = 0
-    for start, end in units:
-        if _DIGIT_BEFORE.search(text, max(0, start - 4), start):
-            continue  # a longer digit run on its left: all its digits stay
+    for (start, end), run in zip(units, joined, strict=True):
+        if run or _DIGIT_BEFORE.search(text, max(0, start - 4), start):
+            continue  # part of a longer digit run: all its digits stay
         cut = end
         if _DIGIT_AFTER.match(text, end):
             # Digits on its right join only the unit's last group. A colon breaks a phone

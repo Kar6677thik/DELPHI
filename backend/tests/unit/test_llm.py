@@ -273,6 +273,9 @@ def test_question_variants_reject_any_link(text: str) -> None:
         # Two dates in a row are not one date-and-time unit: their twelve digits are a run.
         "Call 1-2-2026-3-4-2026 now",
         "Call 1.2.2026.3.4.2026 now",
+        # An ISO date and a day/month/year one sharing a digit group are one run too (#372).
+        "Call 2026-01-02-2027",
+        "Call 2026-01-02-2026-01-03",
         "Call 98765 43210 at 10:30 now",
         "కాల్ చేయండి ౯౮౭౬౫౪౩౨౧౦",
     ],
