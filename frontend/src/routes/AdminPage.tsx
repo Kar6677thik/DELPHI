@@ -1,5 +1,5 @@
-import { useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import {
@@ -17,11 +17,11 @@ import {
   isFinished,
   resetOutcome,
   STORIES,
+  STORY_STATE_KEY,
   useJob,
   useResetDemo,
   useChaseStoryState,
   useRunStory,
-  STORY_STATE_KEY,
 } from '../api/demo';
 import { useStatus } from '../api/overview';
 import type { DatasetRequest, JobStatus, JobType, JobView, StatusView } from '../api/types';
@@ -389,6 +389,7 @@ function ChaseStory({ ready }: { ready: boolean }) {
   // recovered read mounts it again. The start in flight and its key stay here, so a second
   // click replays the first request instead of starting a second chase.
   const start = useStartChase();
+  // Read only on a click, never while rendering (react-hooks/refs).
   const keys = useRef(new Map<string, string>());
   const keyFor = (complaintId: string): string => {
     const known = keys.current.get(complaintId);
@@ -424,7 +425,7 @@ function ChaseStory({ ready }: { ready: boolean }) {
             <StartChase
               key={state.complaint.id}
               complaintId={state.complaint.id}
-              idempotencyKey={keyFor(state.complaint.id)}
+              keyFor={keyFor}
               start={start}
             />
           )}
@@ -472,11 +473,12 @@ function ChaseStory({ ready }: { ready: boolean }) {
  */
 function StartChase({
   complaintId,
-  idempotencyKey: key,
+  keyFor,
   start,
 }: {
   complaintId: string;
-  idempotencyKey: string;
+  /** The complaint's idempotency key, made on its first click and kept by the S-3 row. */
+  keyFor: (complaintId: string) => string;
   start: ReturnType<typeof useStartChase>;
 }) {
   const navigate = useNavigate();
@@ -489,7 +491,7 @@ function StartChase({
         disabled={start.isPending}
         onClick={() => {
           start.mutate(
-            { complaintId, key },
+            { complaintId, key: keyFor(complaintId) },
             {
               onSuccess: (chase) => {
                 void navigate(`/chase/${encodeURIComponent(chase.id)}`);
