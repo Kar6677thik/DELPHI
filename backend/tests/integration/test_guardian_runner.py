@@ -267,6 +267,41 @@ def test_a_driver_whose_step_another_driver_took_carries_on(env: Env) -> None:
     assert decided.decision == "PROTECTIVE_HOLD"
 
 
+def test_two_drivers_overlapping_from_the_passive_phase_reach_one_decision(env: Env) -> None:
+    """#428 review: two drivers (two api processes in a rolling update's overlap) drive the
+    same session at once from CREATED. Their passive claims and applies interleave, then their
+    plans and issues do; the session still makes progress, is decided once, and its passive
+    probes are applied once."""
+    started = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False).start(
+        env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API
+    )
+
+    async def both() -> list[Any]:
+        board = AnswerBoard()  # the answer reaches both: one database, one phone
+        runners = []
+        for _ in range(2):
+            service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+            customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
+            runners.append(_runner(env, service, customer, board))
+        return await asyncio.wait_for(
+            asyncio.gather(*(r.drive(started.id, recover=True) for r in runners)), 120
+        )
+
+    ends = asyncio.run(both())
+    assert [(e.decision, e.terminal_reason) for e in ends] == [
+        ("PROTECTIVE_HOLD", ends[0].terminal_reason)
+    ] * 2
+    assert ends[0].terminal_reason is not TerminalReason.ENGINE_ERROR
+    with env.sessions() as s:
+        passive = s.execute(
+            select(probe_runs.c.probe_key).where(
+                probe_runs.c.session_id == started.id, probe_runs.c.mode == "PASSIVE"
+            )
+        ).scalars()
+        keys = list(passive)
+    assert keys and len(keys) == len(set(keys))  # one apply, not one per driver
+
+
 def test_the_answer_board_times_out_and_ignores_strays() -> None:
     async def scenario() -> tuple[bool, bool]:
         board = AnswerBoard()
