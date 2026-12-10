@@ -213,6 +213,16 @@ def _install_once_ready(flag: str) -> None:
     _install_fake()
 
 
+class _Clock:
+    """A monotonic clock the test moves: retries are paced by time, never by sleeping."""
+
+    def __init__(self) -> None:
+        self.now = 0.0
+
+    def __call__(self) -> float:
+        return self.now
+
+
 def _settle(steps: PoolSteps) -> None:
     warming = steps._warming
     if warming is not None:
@@ -234,12 +244,14 @@ def test_a_pool_whose_workers_cannot_start_is_not_ready_until_they_can(tmp_path:
     """A worker that cannot build its service breaks the pool: /ready says so, the pool is
     replaced, and the next /ready tries again, so the api becomes ready once it can."""
     flag = tmp_path / "database-up"
-    steps = PoolSteps(1, partial(_install_once_ready, str(flag)))
+    clock = _Clock()
+    steps = PoolSteps(1, partial(_install_once_ready, str(flag)), warm_retry_s=5, monotonic=clock)
     try:
         steps.start_warming(60)
         _settle(steps)
         assert steps.rebuilds == 1  # the broken pool was replaced
         flag.touch()  # the database is back
+        clock.now += 5  # the retry interval has passed
         failed = steps.readiness(60)  # reports the failure, and starts another attempt
         assert failed.status is CheckStatus.FAILED
         assert failed.detail == "Guardian step pool not started (BrokenProcessPool)"
@@ -275,17 +287,20 @@ def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again(tmp_path: 
     waits on that same step instead of queuing another, and the pool becomes ready once the
     initializer can finish. The stall is a gate the test opens, not a race with a sleep."""
     gate = tmp_path / "database-answers"
-    steps = PoolSteps(1, partial(_install_when, str(gate)))
+    clock = _Clock()
+    steps = PoolSteps(1, partial(_install_when, str(gate)), warm_retry_s=5, monotonic=clock)
     try:
         steps.start_warming(0.5)
         _settle(steps)
         first = steps._warm_future
         assert first is not None and not first.done()
+        clock.now += 5
         timed_out = steps.readiness(0.5)  # reports the timeout and tries again
         assert timed_out.detail == "Guardian step pool not started (TimeoutError)"
         _settle(steps)
         assert steps._warm_future is first  # the gate is still closed: the same step
         gate.touch()
+        clock.now += 5
         steps.readiness(60)
         _settle(steps)
         assert steps._warm_future is first
@@ -379,3 +394,25 @@ def test_a_worker_stalled_in_its_initializer_never_holds_shutdown(tmp_path: Path
     steps.shutdown()
     assert time.monotonic() - began < 30
     assert not worker.is_alive()
+
+
+def test_polling_ready_never_retries_a_failed_start_faster_than_the_interval() -> None:
+    """#431 security review: /ready is public and not rate limited. A pool whose workers fail
+    fast makes one attempt however often it is polled within ``warm_retry_s``, and another once
+    the interval has passed. The clock is the test's, so no sleeps."""
+    clock = _Clock()
+    steps = PoolSteps(1, partial(print, end=""), warm_retry_s=5, monotonic=clock)
+    try:
+        steps.start_warming(60)  # the startup's attempt; the worker installs nothing
+        _settle(steps)
+        first = steps._warming
+        for _ in range(20):
+            clock.now += 0.2  # polled every 200 ms, up to 4 s after the failure
+            assert steps.readiness(60).status is CheckStatus.FAILED
+            assert steps._warming is first  # no second attempt
+        clock.now += 1  # 5 s after the failure
+        steps.readiness(60)
+        assert steps._warming is not first  # the second attempt
+        _settle(steps)
+    finally:
+        steps.shutdown()

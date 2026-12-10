@@ -163,13 +163,21 @@ class PoolSteps:
     waits for the new one."""
 
     def __init__(
-        self, workers: int, initializer: Callable[[], None], *, shutdown_timeout_s: float = 10.0
+        self,
+        workers: int,
+        initializer: Callable[[], None],
+        *,
+        shutdown_timeout_s: float = 10.0,
+        warm_retry_s: float = 5.0,
+        monotonic: Callable[[], float] = time.monotonic,
     ) -> None:
         if workers < 1:
             raise ValueError("a step pool needs at least one worker; 0 means ThreadSteps")
         self._workers = workers
         self._initializer = initializer
         self._shutdown_timeout_s = shutdown_timeout_s
+        self._warm_retry_s = warm_retry_s
+        self._monotonic = monotonic
         self._pool = self._new_pool()
         # A thread lock, not an asyncio one: nothing awaits while holding it, and the steps
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
@@ -183,6 +191,9 @@ class PoolSteps:
         self._warm_error = "not started"
         self._warm_future: Future[bool] | None = None
         self._warm_pool: ProcessPoolExecutor | None = None  # the pool _warm_future runs on
+        # When the last attempt failed (None: none has, or the last one succeeded). /ready is
+        # public and not rate limited, so the pool, not the caller, paces the retries.
+        self._failed_at: float | None = None
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -267,11 +278,13 @@ class PoolSteps:
                         self.rebuilds += 1
             log.error("guardian.step_pool_not_ready", error=type(exc).__name__)
             self._warm_error = type(exc).__name__
+            self._failed_at = self._monotonic()
             return
         with self._replacing:
             if self._pool is not pool:  # replaced while warming: the new pool is unproven
                 return
             self._ready_pool = pool
+            self._failed_at = None
         log.info("guardian.step_pool_ready", workers=self._workers)
 
     def _is_ready(self) -> bool:
@@ -282,10 +295,15 @@ class PoolSteps:
         """The ``/ready`` check: OK once a worker has run a step. Until then it is FAILED, and
         a failed attempt is tried again in the background, so a pool that could not start
         while the database was down becomes ready once it is back. A pool replaced after a
-        broken step is not ready until one of its own workers has run a step."""
+        broken step is not ready until one of its own workers has run a step.
+
+        Another attempt starts only ``warm_retry_s`` after the last one failed: polling /ready
+        faster (it is public and not rate limited) never starts workers faster."""
         if self._is_ready():
             return CheckResult(CheckStatus.OK)
-        self.start_warming(timeout_s)
+        failed_at = self._failed_at
+        if failed_at is None or self._monotonic() - failed_at >= self._warm_retry_s:
+            self.start_warming(timeout_s)
         return CheckResult(
             CheckStatus.FAILED, f"Guardian step pool not started ({self._warm_error})"
         )

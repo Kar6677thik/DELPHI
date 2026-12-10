@@ -103,6 +103,9 @@ class Settings(BaseSettings):
     guardian_pool_workers: int = Field(default=0, ge=0, le=16)
     # How long one start of a pool worker may take before /ready reports it failed (#285).
     guardian_pool_warm_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    # The least time between a failed start of the pool and the next, however often /ready is
+    # polled (#285): /ready is public and not rate limited.
+    guardian_pool_warm_retry_s: float = Field(default=5.0, gt=0, le=300)
     # How long the api's shutdown waits for pool workers to finish their step (or a stalled
     # initializer) before it terminates them (#285).
     guardian_pool_shutdown_timeout_s: float = Field(default=10.0, gt=0, le=120)

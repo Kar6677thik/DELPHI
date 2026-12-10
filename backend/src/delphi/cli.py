@@ -329,6 +329,7 @@ def live_guardian_for(
         workers,
         partial(_init_guardian_step_worker, platform.settings),
         shutdown_timeout_s=platform.settings.guardian_pool_shutdown_timeout_s,
+        warm_retry_s=platform.settings.guardian_pool_warm_retry_s,
     )
     timeout_s = platform.settings.guardian_pool_warm_timeout_s
 

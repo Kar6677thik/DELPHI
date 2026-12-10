@@ -82,8 +82,10 @@ each with its own engine and service built from the same settings and the ACTIVE
 run on threads of the api process. Building the pool starts no worker: `delphi api` starts the
 first one in the background, and `/ready` reports `guardian_pool` FAILED until a worker has built
 its service and run a step, so a worker that cannot start (no database, no ACTIVE KB) keeps the
-pod out of service instead of failing the first LIVE payment. A failed attempt is tried again on
-the next `/ready`; each may take `guardian_pool_warm_timeout_s` (#285). A pool replaced after a
+pod out of service instead of failing the first LIVE payment. A failed attempt is tried again by
+a later `/ready`, but no sooner than `guardian_pool_warm_retry_s` (`DELPHI_GUARDIAN_POOL_WARM_RETRY_S`,
+default 5) after it failed, however often `/ready` is polled: it is public and not rate limited, so
+the pool paces its own retries. Each may take `guardian_pool_warm_timeout_s` (#285). A pool replaced after a
 broken step is FAILED again until one of its own workers has run a step. The api binds its
 metrics port before it starts that worker. On shutdown, queued steps are cancelled and the workers
 get `guardian_pool_shutdown_timeout_s` (`DELPHI_GUARDIAN_POOL_SHUTDOWN_TIMEOUT_S`, default 10) to
