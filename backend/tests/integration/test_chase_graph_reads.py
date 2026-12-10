@@ -15,6 +15,7 @@ from sqlalchemy import func, select, text, update
 from delphi.api.security import Principal
 from delphi.chase.api import chase_operations, operation_graph
 from delphi.platform.jobs import JobType, enqueue
+from delphi.platform.locks import CHASE_WRITE_LOCK_KEY
 from delphi.platform.tables import idempotency_keys
 
 from .test_cases import BROWSER, Env, env, writer  # noqa: F401 - pytest fixtures
@@ -158,3 +159,27 @@ def test_a_chase_write_waits_for_no_demo_reset(
     assert replies[0].json()["code"] == "INVALID_STATE_TRANSITION"
     with env.owner.connect() as conn:
         assert conn.execute(select(func.count()).select_from(chase_operations)).scalar_one() == 0
+
+
+def test_a_chase_write_waits_for_a_reset_that_holds_its_lock(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#393 (#437 review): the reset takes lock 66 before its table locks. A create that starts
+    meanwhile waits for it, before writing anything, and runs once the reset has committed."""
+    client, _ = writer
+    source, _internal, _external = _scam(env)
+    replies: list[Any] = []
+    with env.owner.connect() as reset, reset.begin():
+        reset.execute(select(func.pg_advisory_xact_lock(CHASE_WRITE_LOCK_KEY)))
+        create = threading.Thread(
+            target=lambda: replies.append(
+                _post(client, "/chase/operations", {"payment_ids": [str(source)]})
+            )
+        )
+        create.start()
+        create.join(timeout=2)
+        waited = create.is_alive() and not replies
+    create.join(timeout=30)
+    assert waited
+    assert replies[0].status_code == 201, replies[0].text

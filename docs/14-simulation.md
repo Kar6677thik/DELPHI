@@ -791,6 +791,11 @@ transaction, with T the job's now:
     payment or story races its deletes. So do the chase writes (start, approve, release, close;
     #393), before they write anything: one writes `chase_operations` before its candidates,
     flows, liens and tickets, the reverse of the reset's name order, so the two would deadlock.
+    The 409 alone leaves a gap, a reset queued after a write's check, so the writes also take
+    lock 66 shared before their check, and the reset takes it exclusively before its table locks
+    (after lock 53): a write in flight finishes first, and one that starts during the reset
+    waits for it (#437 review). The 409 applies to a new request; a replay answers what it
+    stored.
   - **Sessions in flight.** The api drops the LIVE sessions it is driving when the reset is
     asked for, and the job drops the worker's WORKER sessions once it holds the reset's lock,
     so no runner task is left driving a deleted session. If the reset then fails, the dropped

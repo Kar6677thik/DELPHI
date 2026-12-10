@@ -51,7 +51,7 @@ from delphi.chase.api import (
 from delphi.kb.store import StoredVersion, get_version
 from delphi.platform.errors import NotFoundError
 from delphi.platform.wiring import Platform
-from delphi.sim.api import refuse_during_reset
+from delphi.sim.api import hold_off_reset, refuse_during_reset
 
 router = APIRouter(prefix=API_PREFIX, tags=["chase"])
 
@@ -280,7 +280,8 @@ def start_chase(
     source = _source(request)
 
     def run(session: Session) -> tuple[int, Any]:
-        refuse_during_reset(session)  # before any write: the two would deadlock (#393)
+        hold_off_reset(session)  # first: a reset and a chase write would deadlock (#393)
+        refuse_during_reset(session)
         op_id = create_operation(
             session,
             platform.clock,
@@ -368,6 +369,7 @@ def approve(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        hold_off_reset(session)
         refuse_during_reset(session)
         approve_liens(
             session,
@@ -402,6 +404,7 @@ def release(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        hold_off_reset(session)
         refuse_during_reset(session)
         release_lien(
             session, platform.clock, operation_id, lien_id, by=principal.user_id, reason=body.reason
@@ -424,6 +427,7 @@ def close(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        hold_off_reset(session)
         refuse_during_reset(session)
         close_operation(session, platform.clock, operation_id, by=principal.user_id)
         return HTTPStatus.OK, _stored(session, operation_id)
