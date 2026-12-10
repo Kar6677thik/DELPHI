@@ -313,6 +313,57 @@ def test_a_replaced_pool_is_not_ready_until_its_own_worker_has_run_a_step() -> N
         steps.shutdown()
 
 
+def test_ready_answers_while_a_warm_up_is_being_submitted() -> None:
+    """#431 review: submitting the warm-up starts a worker process. /ready reads the pool's
+    state under the same lock, so the submission must not hold it."""
+    import threading
+    import time
+
+    steps = PoolSteps(1, _install_fake)
+    released = threading.Event()
+    submitting = threading.Event()
+    real_submit = steps._pool.submit
+
+    def slow_submit(fn: Any, /, *args: Any) -> Any:
+        submitting.set()
+        released.wait(60)  # a process launch that takes a while
+        return real_submit(fn, *args)
+
+    steps._pool.submit = slow_submit  # type: ignore[method-assign]
+    try:
+        steps.start_warming(60)
+        assert submitting.wait(60)
+        began = time.monotonic()
+        assert steps.readiness(60).status is CheckStatus.FAILED
+        assert time.monotonic() - began < 5  # answered without waiting for the launch
+        released.set()
+        _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        released.set()
+        steps.shutdown()
+
+
+def test_a_warm_up_that_finishes_after_its_wait_counts(tmp_path: Path) -> None:
+    """#431 review: a warm-up whose wait timed out but which then succeeded on the current pool
+    makes it ready; no second step is submitted for it."""
+    gate = tmp_path / "database-answers"
+    steps = PoolSteps(1, partial(_install_when, str(gate)))
+    try:
+        steps.start_warming(0.5)
+        _settle(steps)
+        first = steps._warm_future
+        assert first is not None and not first.done()
+        gate.touch()
+        assert first.result(120) is True  # it finished after the wait gave up
+        steps.start_warming(60)
+        _settle(steps)
+        assert steps._warm_future is first
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        steps.shutdown()
+
+
 def test_a_worker_stalled_in_its_initializer_never_holds_shutdown(tmp_path: Path) -> None:
     """#431 review: shutdown waits ``shutdown_timeout_s`` for the workers, then terminates one
     still stuck in its initializer (a database that does not answer), instead of waiting for
