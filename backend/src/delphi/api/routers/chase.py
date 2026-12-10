@@ -4,6 +4,16 @@
 freeze candidates. `POST /chase/operations/{id}/liens` is the investigator's approval: the only
 way a lien is placed or a CFCFRMS ticket sent (FR-CHS-04). `GET /chase/operations/{id}` returns
 the operation with its candidates, liens and tickets.
+
+The graph (#115) is read in a snapshot of its own, never in a write's transaction (#397): a
+write stores its idempotent reply without the graph and commits, and then the graph is read and
+added to the reply, a replay's too. So drawing the graph never lengthens a write nor rolls one
+back, and the graph is the operation's as of the reply, which a re-read on `chase.updated`
+refreshes anyway. A GET reads the whole view in one snapshot (#380).
+
+The writes answer 409 while a demo reset is queued or running, before they write anything, as a
+payment's start does (#393): the reset locks its tables in name order, and a chase write locks
+`chase_operations` before its candidates, flows, liens and tickets, so the two could deadlock.
 """
 
 from __future__ import annotations
@@ -17,10 +27,10 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
+from delphi.api.idempotency import REPLAY_HEADER, IdempotencyKey, RawBody, run_idempotent
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.chase.api import (
@@ -41,8 +51,12 @@ from delphi.chase.api import (
 from delphi.kb.store import StoredVersion, get_version
 from delphi.platform.errors import NotFoundError
 from delphi.platform.wiring import Platform
+from delphi.sim.api import refuse_during_reset
 
 router = APIRouter(prefix=API_PREFIX, tags=["chase"])
+
+# The first statement of a read: its queries see one snapshot (as ``api/routers/learning.py``).
+_SNAPSHOT = "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY"
 
 
 class StartChase(BaseModel):
@@ -164,7 +178,7 @@ def _source(request: Request) -> CandidateSource:
     return source if source is not None else TracedOnly()
 
 
-def _view(session: Session, operation_id: UUID) -> ChaseView:
+def _view(session: Session, operation_id: UUID, *, graph: bool = True) -> ChaseView:
     op = session.execute(
         select(chase_operations).where(chase_operations.c.id == operation_id)
     ).one_or_none()
@@ -191,7 +205,7 @@ def _view(session: Session, operation_id: UUID) -> ChaseView:
         reported_loss_paise=op.reported_loss_paise,
         golden_hour_ends_at=op.golden_hour_ends_at,
         last_traced_at=op.last_traced_at,
-        graph=_graph(session, op),
+        graph=_graph(session, op) if graph else GraphView(nodes=[], edges=[]),
         candidates=[
             CandidateView.model_validate({**c._mapping, "bank_code": banks[c.account_id]})
             for c in cands
@@ -211,6 +225,38 @@ def _graph(session: Session, op: Any) -> GraphView:
         nodes=[GraphNodeView.model_validate(n, from_attributes=True) for n in graph.nodes],
         edges=[GraphEdgeView.model_validate(e, from_attributes=True) for e in graph.edges],
     )
+
+
+def _stored(session: Session, operation_id: UUID) -> dict[str, Any]:
+    """A write's reply as stored for its idempotency key: the view without the graph (#397)."""
+    view = _view(session, operation_id, graph=False)
+    return view.model_dump(mode="json", exclude={"graph"})
+
+
+def _with_graph(request: Request, reply: JSONResponse, ok: int) -> JSONResponse:
+    """A write's reply with the graph, read after the commit in a snapshot of its own (#397),
+    and its ETag. A body stored before the graph existed (#384) gets its candidates' banks too.
+    Any other reply (an error) is returned as it is."""
+    if reply.status_code != ok:
+        return reply
+    body: dict[str, Any] = json.loads(bytes(reply.body))
+    with _platform(request).sessions() as session:
+        session.execute(text(_SNAPSHOT))
+        op = session.execute(
+            select(chase_operations).where(chase_operations.c.id == UUID(body["id"]))
+        ).one_or_none()
+        # Gone after the commit (a demo reset): nothing is left to draw.
+        graph = _graph(session, op) if op is not None else GraphView(nodes=[], edges=[])
+        missing = [c for c in body["candidates"] if "bank_code" not in c]
+        banks = account_banks(session, [UUID(c["account_id"]) for c in missing])
+    for candidate in missing:
+        candidate["bank_code"] = banks.get(UUID(candidate["account_id"]))
+    body["graph"] = graph.model_dump(mode="json")
+    headers = (
+        {REPLAY_HEADER: reply.headers[REPLAY_HEADER]} if REPLAY_HEADER in reply.headers else {}
+    )
+    headers["ETag"] = f'"{body["version"]}"'
+    return JSONResponse(body, status_code=reply.status_code, headers=headers)
 
 
 def _require_version(session: Session, version_id: int) -> StoredVersion:
@@ -234,6 +280,7 @@ def start_chase(
     source = _source(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        refuse_during_reset(session)  # before any write: the two would deadlock (#393)
         op_id = create_operation(
             session,
             platform.clock,
@@ -242,12 +289,11 @@ def start_chase(
             created_by=principal.user_id,
             source=source,
         )
-        return HTTPStatus.CREATED, _view(session, op_id).model_dump(mode="json")
+        return HTTPStatus.CREATED, _stored(session, op_id)
 
-    reply = run_idempotent(request, raw, principal, key, run)
-    if reply.status_code == HTTPStatus.CREATED:
-        reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
-    return reply
+    return _with_graph(
+        request, run_idempotent(request, raw, principal, key, run), HTTPStatus.CREATED
+    )
 
 
 class ComplaintView(BaseModel):
@@ -299,6 +345,8 @@ def read_chase(
     _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
 ) -> ChaseView:
     with _platform(request).sessions() as session:
+        # One snapshot (#380): a re-trace committing between the view's reads can't mix them.
+        session.execute(text(_SNAPSHOT))
         view = _view(session, operation_id)
     response.headers["ETag"] = f'"{view.version}"'
     return view
@@ -320,6 +368,7 @@ def approve(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        refuse_during_reset(session)
         approve_liens(
             session,
             platform.clock,
@@ -327,12 +376,9 @@ def approve(
             body.candidate_ids,
             approved_by=principal.user_id,
         )
-        return HTTPStatus.OK, _view(session, operation_id).model_dump(mode="json")
+        return HTTPStatus.OK, _stored(session, operation_id)
 
-    reply = run_idempotent(request, raw, principal, key, run)
-    if reply.status_code == HTTPStatus.OK:
-        reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
-    return reply
+    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
 
 
 class ReleaseLien(BaseModel):
@@ -356,15 +402,13 @@ def release(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        refuse_during_reset(session)
         release_lien(
             session, platform.clock, operation_id, lien_id, by=principal.user_id, reason=body.reason
         )
-        return HTTPStatus.OK, _view(session, operation_id).model_dump(mode="json")
+        return HTTPStatus.OK, _stored(session, operation_id)
 
-    reply = run_idempotent(request, raw, principal, key, run)
-    if reply.status_code == HTTPStatus.OK:
-        reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
-    return reply
+    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
 
 
 @router.post("/chase/operations/{operation_id}/close", response_model=ChaseView)
@@ -380,10 +424,8 @@ def close(
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
+        refuse_during_reset(session)
         close_operation(session, platform.clock, operation_id, by=principal.user_id)
-        return HTTPStatus.OK, _view(session, operation_id).model_dump(mode="json")
+        return HTTPStatus.OK, _stored(session, operation_id)
 
-    reply = run_idempotent(request, raw, principal, key, run)
-    if reply.status_code == HTTPStatus.OK:
-        reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
-    return reply
+    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)

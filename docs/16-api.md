@@ -125,7 +125,9 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 
 `ChaseView` carries `ETag: "<version>"` on create, read and lien approval, so a client can tell
 it changed. The Chase actions take no `If-Match`: lien approval is guarded by `Idempotency-Key`,
-and release and close by the lien's or the operation's state. The list, `GET /chase/operations`,
+and release and close by the lien's or the operation's state. The four writes answer 409
+`INVALID_STATE_TRANSITION` while a demo reset is queued or running (#393, doc 14 §10). Their
+`graph` is read after the write commits (#397, doc 10 §7). The list, `GET /chase/operations`,
 is not built yet.
 
 ### Scout, typologies, KB

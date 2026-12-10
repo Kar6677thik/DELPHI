@@ -788,7 +788,9 @@ transaction, with T the job's now:
     steps.
   - **Nothing new starts.** While a reset is queued or running, `POST /guardian/sessions` and
     `POST /admin/demo/scenarios/{story}/run` answer 409 `INVALID_STATE_TRANSITION`, so no new
-    payment or story races its deletes.
+    payment or story races its deletes. So do the chase writes (start, approve, release, close;
+    #393), before they write anything: one writes `chase_operations` before its candidates,
+    flows, liens and tickets, the reverse of the reset's name order, so the two would deadlock.
   - **Sessions in flight.** The api drops the LIVE sessions it is driving when the reset is
     asked for, and the job drops the worker's WORKER sessions once it holds the reset's lock,
     so no runner task is left driving a deleted session. If the reset then fails, the dropped
