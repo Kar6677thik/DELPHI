@@ -329,6 +329,20 @@ def backtest_target(session: Session, active: KnowledgeBase, draft_id: UUID) -> 
     return row
 
 
+def backtested_on(row: Any) -> int | None:
+    """The ACTIVE version the draft's backtest replayed against (its report's
+    ``kb_version_id``), if it has a report."""
+    report = row.backtest_report or {}
+    version = report.get("kb_version_id")
+    return int(version) if version is not None else None
+
+
+def backtest_is_stale(row: Any, active_id: int) -> bool:
+    """The draft's report is of its current revision but ran against a version that is no
+    longer ACTIVE: its comparison is with an old ACTIVE, so it is backtested again (#119)."""
+    return row.backtested_revision == row.revision and backtested_on(row) != active_id
+
+
 def record_backtest(
     session: Session,
     clock: Clock,
@@ -393,7 +407,8 @@ def shadow_draft(
 ) -> Any:
     """docs/11 §5: a BACKTESTED draft enters shadow. ACTIVE + the draft becomes a SHADOW KB
     version (parent: ACTIVE), and the draft is IN_SHADOW. The backtest must be of the current
-    revision; at most one version is in shadow at a time (docs/07 §1). ``expected_version`` is
+    revision and against the version that is ACTIVE now (``KB_STALE_PARENT`` otherwise); at most
+    one version is in shadow at a time (docs/07 §1). ``expected_version`` is
     the draft version the engineer reviewed: an edit or a backtest since then is a conflict, so
     a click never shadows a revision they did not see (#362)."""
     lifecycle_lock(session)
@@ -411,6 +426,12 @@ def shadow_draft(
         raise DelphiError(
             "The backtest is of an earlier revision; backtest the current one first.",
             code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if backtest_is_stale(row, active.id):
+        raise DelphiError(
+            f"The backtest ran against KB version {backtested_on(row)}, but version "
+            f"{active.id} is ACTIVE now; backtest the draft again.",
+            code=ProblemCode.KB_STALE_PARENT,
         )
     if shadow_version(session) is not None:
         raise DelphiError(
@@ -456,7 +477,7 @@ def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, d
     """docs/11 §6: the draft's SHADOW version becomes ACTIVE, approved by someone who never
     edited any revision of it (four-eyes, even for an ADMIN), once it has enough shadow
     evaluations and its parent is still ACTIVE. The draft is PROMOTED, so its cluster's items
-    leave the unexplained queue (docs/11 §1)."""
+    leave the unexplained queue while ACTIVE has its typology (docs/11 §1, §6)."""
     lifecycle_lock(session)  # before the draft is read; `promote` takes it again (re-entrant)
     row = _row(session, draft_id, lock=True)
     if DraftStatus(row.status) is not DraftStatus.IN_SHADOW or row.shadow_kb_version_id is None:

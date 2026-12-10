@@ -27,7 +27,7 @@ from delphi.sensing.features import (
     IntArray,
     PaymentView,
     build_account_features,
-    build_payment_features,
+    build_payment_feature_rows,
     payment_feature_names,
 )
 from delphi.sim import api as bank
@@ -356,7 +356,11 @@ class OfflineHistories:
     def features(self, payment_ids: Iterable[str]) -> pd.DataFrame:
         """One row of payment features per payment, columns in ``payment_feature_names``."""
         ids = list(payment_ids)
-        rows = [build_payment_features(*self.snapshot(i), self.config) for i in ids]
+        snapshots = [self.snapshot(i) for i in ids]
+        # All at once: the same features as build_payment_features row by row (#302).
+        payments = [payment for payment, _ in snapshots]
+        histories = [history for _, history in snapshots]
+        rows = build_payment_feature_rows(payments, histories, self.config)
         names = list(payment_feature_names(self.config))
         # columns= keeps the shape when there are no payments (an empty training split).
         return pd.DataFrame(rows, index=pd.Index(ids, name="payment_id"), columns=names)

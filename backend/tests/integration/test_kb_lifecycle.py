@@ -24,7 +24,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
-from delphi.scout.api import shadow_draft, typology_drafts
+from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_drafts
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -57,7 +57,9 @@ def _backtested(env: Env, client: TestClient, draft: UUID) -> None:  # noqa: F81
         conn.execute(
             text(
                 "UPDATE delphi.typology_drafts SET status = 'BACKTESTED',"
-                " backtested_revision = revision, backtest_report = '{}' WHERE id = :d"
+                " backtested_revision = revision, backtest_report = jsonb_build_object("
+                " 'kb_version_id', (SELECT id FROM delphi.kb_versions WHERE status = 'ACTIVE'))"
+                " WHERE id = :d"
             ),
             {"d": draft},
         )
@@ -83,6 +85,14 @@ def _evaluations(env: Env, version_id: int, n: int) -> None:  # noqa: F811
         )
 
 
+def _queued(env: Env) -> set[UUID]:  # noqa: F811
+    """The unexplained queue under the ACTIVE version."""
+    with env.sessions() as s:
+        version = active_version(s)
+        assert version is not None
+        return {i.subject_id for i in queue_items(s, version.kb, limit=200)}
+
+
 def _post(client: TestClient, path: str, body: dict[str, Any] | None = None) -> Any:
     return client.post(path, json=body, headers=BROWSER)
 
@@ -100,6 +110,8 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
     candidate: UUID,  # noqa: F811
 ) -> None:
     editor = as_user()
+    queued = _queued(env)  # the candidate's cluster: the collect-refund sessions
+    assert queued
     _backtested(env, editor, candidate)
     shadowed = _shadow(editor, candidate)
     assert shadowed.status_code == 200, shadowed.text
@@ -122,7 +134,8 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
 
     promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
     assert promoted.status_code == 200, promoted.text
-    assert promoted.json()["status"] == "PROMOTED"
+    assert promoted.json()["status"] == "PROMOTED" and promoted.json()["rolled_back"] is False
+    assert _queued(env) < queued  # its cluster, attributed to APP_COLLECT_REFUND, has left
     with env.sessions() as s:
         active = active_version(s)
         old = get_version(s, env.kb_version_id)
@@ -140,6 +153,11 @@ def test_a_draft_goes_through_shadow_to_active_with_four_eyes(
     assert back.status_code == 200, back.text
     assert back.json()["status"] == "ACTIVE" and back.json()["rollback_reason"] == "misattributions"
     assert approver.get(f"{KB}/{version_id}").json()["status"] == "RETIRED"
+    # KB v1 has no APP_COLLECT_REFUND: the items need triage again (docs/11 §6), and the draft,
+    # still PROMOTED, reads as rolled back.
+    assert _queued(env) == queued
+    rolled = approver.get(f"{DRAFTS}/{candidate}").json()
+    assert rolled["status"] == "PROMOTED" and rolled["rolled_back"] is True
 
 
 def test_only_a_backtested_draft_enters_shadow_and_one_at_a_time(
@@ -333,6 +351,34 @@ def test_a_draft_built_on_a_retired_active_is_stale(
         )
     stale = _post(as_user(), f"{DRAFTS}/{candidate}/promote")
     assert stale.status_code == 409 and stale.json()["code"] == "KB_STALE_PARENT"
+
+
+def test_a_backtest_against_a_retired_active_does_not_enter_shadow(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#119: the backtest compared the draft with an ACTIVE that has since been retired, so
+    entering shadow refuses until the draft is backtested again."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE id = :a"),
+            {"a": env.kb_version_id},
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    stale = _shadow(editor, candidate)
+    assert stale.status_code == 409 and stale.json()["code"] == "KB_STALE_PARENT"
+    assert editor.get(f"{DRAFTS}/{candidate}").json()["status"] == "BACKTESTED"
 
 
 def test_demo_needs_the_demo_minimum(
@@ -540,3 +586,34 @@ def test_the_report_counts_each_subject_once_and_names_shadow_only_sources(
         assert count_shadow_evaluations(s, version_id) == 2
     assert (report["evaluations"], report["agreeing"], report["disagreements"]) == (2, 2, [])
     assert report["shadow_only_sources"] == ["COLLECT_INTENT_CHECK"]
+
+
+def test_a_promotion_during_a_scout_run_never_gives_a_duplicate_candidate(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """RUN_SCOUT reads ACTIVE without the lifecycle lock. A promotion committing after that read
+    leaves the run holding the old KB, which lacks the new key, so the queue lets the promoted
+    cluster's members through. The run checks ACTIVE again before writing drafts, so it writes
+    no CANDIDATE for a typology ACTIVE already has (#119, #424 review). No sleeps: the run is
+    handed the KB it would have read before the promotion."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    assert _post(approver, f"{DRAFTS}/{candidate}/promote").status_code == 200
+    with env.sessions() as s:
+        before = get_version(s, env.kb_version_id)  # what the run read before the promotion
+        assert before is not None and "APP_COLLECT_REFUND" not in before.kb.hypotheses
+        stale = before.kb
+        # Under the old KB, the promoted cluster's members are still queued: the race is real.
+        assert _queued(env) == set() and len(queue_items(s, stale, limit=200)) > 0
+    with env.sessions.begin() as s:
+        run_scout(s, env.clock, stale, max_items=500)
+    with env.owner.connect() as conn:
+        drafts = list(conn.execute(text("SELECT status FROM delphi.typology_drafts")).scalars())
+        runs = list(conn.execute(text("SELECT n_clusters FROM delphi.scout_runs")).scalars())
+    assert drafts == ["PROMOTED"]
+    assert sorted(runs) == [0, 1]  # the fixture's run found the cluster; this one wrote none

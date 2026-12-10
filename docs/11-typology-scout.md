@@ -233,13 +233,20 @@ draft.
 - A job whose revision already has a report ends without replaying it again
   (`already_backtested`, not `skipped`), so a second attempt (a retry after the report
   committed, say) does no duplicate work, and asking again reuses that job (#300 review).
+- A report is only as fresh as the ACTIVE it compared the draft with. Once ACTIVE has moved
+  (a promotion or a rollback since), the report is stale: asking again queues a new attempt,
+  which replays against the new ACTIVE, and the job's result names the version it ran on so
+  the reuse rule above can tell (#119). Only a revision's latest attempt is ever reused, so an
+  older success is never handed back in place of a newer run.
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
 
 ## 5. Shadow (`IN_SHADOW`)
 
-- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`.
+- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`. The draft's backtest
+  must be of its current revision and against the current ACTIVE; one against an older ACTIVE
+  is `KB_STALE_PARENT` (409), and the engineer backtests again (#119).
 - For every new Guardian session and every case update, the shadow KB is evaluated **on the
   same observations** (it cannot choose its own probes). The engine also records which probe the
   shadow *would* have chosen first. The result is stored in `shadow_evaluations`
@@ -274,6 +281,17 @@ draft.
   queue.
 - Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
   version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
+- After a rollback to a version without the typology, **the draft's assignment is removed**.
+  The rule is that a promoted draft's cluster is taken out of the queue only while the
+  typology's key is a hypothesis of the ACTIVE version. So a cluster member returns to the
+  unexplained queue unless something else still keeps it out: an FDE dismissed it, or another
+  promoted draft's cluster holds it under a key ACTIVE has. A later promotion that keeps the
+  typology keeps the assignment, and rolling forward again restores it. The draft stays PROMOTED
+  (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
+- A Scout run reads ACTIVE once, without the lifecycle lock. It reads ACTIVE again just before
+  it writes its drafts, and it leaves a cluster to the next run if a promotion in between took
+  any of its members out of the queue. So a run never writes a CANDIDATE for a typology that
+  ACTIVE already has.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);

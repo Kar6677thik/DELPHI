@@ -3000,7 +3000,7 @@
           "scout"
         ],
         "summary": "Request Backtest",
-        "description": "docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16\n\"→ job\"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the\nissues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again\nreturns that job (``created: false``, with its ``status``) while it is queued, running or has\nwritten its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.",
+        "description": "docs/11 §4: backtest the draft's current revision as a `RUN_BACKTEST` job (docs/16\n\"→ job\"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the\nissues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again\nreturns that job (``created: false``, with its ``status``) while it is queued, running or has\nwritten its report; once it FAILED, was cancelled or was skipped, a new attempt is queued,\nand so it is once ACTIVE has moved since the report was written (#119).",
         "operationId": "request_backtest_api_v1_typology_drafts__draft_id__backtest_post",
         "parameters": [
           {
@@ -6333,6 +6333,10 @@
             ],
             "title": "Shadow Kb Version Id"
           },
+          "rolled_back": {
+            "type": "boolean",
+            "title": "Rolled Back"
+          },
           "approved_by": {
             "anyOf": [
               {
@@ -6390,6 +6394,7 @@
           "backtest_report",
           "backtested_revision",
           "shadow_kb_version_id",
+          "rolled_back",
           "approved_by",
           "rejected_reason",
           "created_at",
