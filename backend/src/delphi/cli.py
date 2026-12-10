@@ -73,6 +73,7 @@ from delphi.platform.db import (
 )
 from delphi.platform.errors import DelphiError
 from delphi.platform.events import EventHub
+from delphi.platform.health import ExtraCheck
 from delphi.platform.jobs import JobRegistry
 from delphi.platform.logging import configure_logging, get_logger
 from delphi.platform.metrics import SSE_CLIENTS, metrics_server
@@ -201,7 +202,8 @@ def _api(settings: Settings) -> int:
     _quiet_alembic()
     platform = build_platform(settings, process="api")
     hub = EventHub(platform.sessions, libpq_url(settings.database_url))
-    live, free_pool = live_guardian_for(platform)
+    slot = live_guardian_for(platform)
+    live, free_pool = slot.live, slot.free
     try:
         password = settings.bootstrap_admin_password
         with platform.sessions.begin() as session:
@@ -212,13 +214,16 @@ def _api(settings: Settings) -> int:
                 password=password.get_secret_value() if password else None,
             )
     except BootstrapError as exc:
+        free_pool()
         platform.close()
         raise SettingsError(str(exc)) from None
+    slot.start_pool()  # a pool's first worker starts in the background (#285)
     SSE_CLIENTS.set_function(lambda: hub.subscriber_count)
     metrics = metrics_server(settings.metrics_port)
     threading.Thread(target=metrics.serve_forever, name="metrics", daemon=True).start()
     try:
         app = create_app(platform, event_hub=hub, guardian_runner=live)
+        app.state.ready_checks = slot.ready_checks
         app.state.chase_candidates = chase_candidates_for()
         uvicorn.run(
             app,
@@ -287,25 +292,46 @@ def _guardian_service(
     return service, executor.shutdown
 
 
+@dataclass
+class GuardianSlot:
+    """``live_guardian_for``'s result: the slot, a function that frees its pools, the
+    ``/ready`` checks the slot adds and a function that starts its pool's first worker in the
+    background (the step pool's, #285; nothing to start on threads)."""
+
+    live: LiveGuardian
+    free: Callable[[], None]
+    ready_checks: dict[str, ExtraCheck]
+    start_pool: Callable[[], None] = lambda: None
+
+
 def live_guardian_for(
     platform: Platform, *, kb_source: Callable[[Platform], KnowledgeBase] = _active_kb
-) -> tuple[LiveGuardian, Callable[[], None]]:
+) -> GuardianSlot:
     """The api's Guardian runner slot (#95, docs/08 §2): an API runner for the mock phone's
-    LIVE sessions. Returns the slot and a function that frees its pools.
+    LIVE sessions.
 
     With ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0, start and plan run in that many worker processes
-    (ADR-0016), each with its own service built by ``_init_guardian_step_worker``."""
+    (ADR-0016), each with its own service built by ``_init_guardian_step_worker``. Building the
+    slot starts no worker; ``/ready`` reports the pool not ready until one has run a step, and
+    the api starts the first one in the background (``PoolSteps.start_warming``, #285)."""
     service, free_threads = _guardian_service(platform, kb_source(platform))
     workers = platform.settings.guardian_pool_workers
     if workers == 0:
-        return live_guardian(service, platform.sessions, platform.clock), free_threads
+        live = live_guardian(service, platform.sessions, platform.clock)
+        return GuardianSlot(live, free_threads, {})
     steps = PoolSteps(workers, partial(_init_guardian_step_worker, platform.settings))
+    timeout_s = platform.settings.guardian_pool_warm_timeout_s
 
     def free_pools() -> None:
         steps.shutdown()
         free_threads()
 
-    return live_guardian(service, platform.sessions, platform.clock, steps), free_pools
+    return GuardianSlot(
+        live_guardian(service, platform.sessions, platform.clock, steps),
+        free_pools,
+        {"guardian_pool": lambda _conn: steps.readiness(timeout_s)},
+        lambda: steps.start_warming(timeout_s),
+    )
 
 
 def _init_guardian_step_worker(settings: Settings) -> None:

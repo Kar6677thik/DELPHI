@@ -101,6 +101,8 @@ class Settings(BaseSettings):
     # ADR-0016 (#285): the api's Guardian steps (start, plan) run in this many worker
     # processes; 0 keeps them on threads in the api process.
     guardian_pool_workers: int = Field(default=0, ge=0, le=16)
+    # How long one start of a pool worker may take before /ready reports it failed (#285).
+    guardian_pool_warm_timeout_s: float = Field(default=60.0, gt=0, le=600)
     # Sessions and sign-in (docs/19 §2, docs/16 §1).
     session_idle_h: int = Field(default=12, ge=1, le=24 * 7)
     session_absolute_days: int = Field(default=7, ge=1, le=90)

@@ -46,7 +46,8 @@ def _platform(**settings: Any) -> Platform:
 
 
 def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
-    live, free_pool = live_guardian_for(_platform(), kb_source=_repo_kb)
+    slot = live_guardian_for(_platform(), kb_source=_repo_kb)
+    live, free_pool = slot.live, slot.free
     try:
         assert isinstance(live, LiveGuardian)
         # A demo story's payment gets its scripted prior; every other, the sensing inference.
@@ -66,9 +67,11 @@ def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
 def test_start_and_plan_stay_on_threads_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
     # The default, not whatever this machine's environment sets.
     monkeypatch.delenv("DELPHI_GUARDIAN_POOL_WORKERS", raising=False)
-    live, free_pool = live_guardian_for(_platform(), kb_source=_repo_kb)
+    slot = live_guardian_for(_platform(), kb_source=_repo_kb)
+    live, free_pool = slot.live, slot.free
     try:
         assert isinstance(live.runner._steps, ThreadSteps)
+        assert slot.ready_checks == {}  # nothing to wait for on threads
     finally:
         free_pool()
 
@@ -76,11 +79,12 @@ def test_start_and_plan_stay_on_threads_by_default(monkeypatch: pytest.MonkeyPat
 def test_a_pool_size_moves_start_and_plan_into_worker_processes() -> None:
     """ADR-0016: `DELPHI_GUARDIAN_POOL_WORKERS` > 0. The pool starts its workers on first use,
     so building the slot connects to nothing."""
-    live, free_pool = live_guardian_for(_platform(guardian_pool_workers=2), kb_source=_repo_kb)
+    slot = live_guardian_for(_platform(guardian_pool_workers=2), kb_source=_repo_kb)
     try:
-        assert isinstance(live.runner._steps, PoolSteps)
+        assert isinstance(slot.live.runner._steps, PoolSteps)
+        assert set(slot.ready_checks) == {"guardian_pool"}  # /ready waits for a worker (#285)
     finally:
-        free_pool()
+        slot.free()
 
 
 class _Runner:

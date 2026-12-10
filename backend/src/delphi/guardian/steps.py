@@ -34,7 +34,7 @@ import asyncio
 import multiprocessing
 import threading
 from collections.abc import Callable
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor
 from concurrent.futures.process import BrokenProcessPool
 from functools import partial
 from typing import Any, Protocol
@@ -42,6 +42,7 @@ from uuid import UUID
 
 from delphi.guardian.service import GuardianService, PassiveClaim, PlanOutcome
 from delphi.guardian.store import GuardianSessionRecord, Runner, SessionMode
+from delphi.platform.health import CheckResult, CheckStatus
 from delphi.platform.logging import get_logger
 from delphi.probes.api import PassiveResult
 
@@ -118,6 +119,15 @@ def _worker_service() -> GuardianService:
     return _service
 
 
+def _warm_in_worker() -> bool:
+    """The readiness step: it runs only once the worker's initializer built its service."""
+    return _worker_service() is not None
+
+
+def _succeeded(future: Future[bool]) -> bool:
+    return not future.cancelled() and future.exception() is None
+
+
 def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> GuardianSessionRecord:
     return _worker_service().start(payment_id, mode=mode, runner=runner)
 
@@ -161,6 +171,14 @@ class PoolSteps:
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
         self._replacing = threading.Lock()
         self.rebuilds = 0
+        # Readiness (#285): the pool is ready once a worker has built its service. It is the
+        # pool, not a flag: a replacement pool has to prove itself again (#431 review).
+        self._warm_lock = threading.Lock()
+        self._warming: threading.Thread | None = None
+        self._ready_pool: ProcessPoolExecutor | None = None
+        self._warm_error = "not started"
+        self._warm_future: Future[bool] | None = None
+        self._warm_pool: ProcessPoolExecutor | None = None  # the pool _warm_future runs on
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -181,6 +199,7 @@ class PoolSteps:
                     pool.shutdown(wait=False, cancel_futures=True)
                     self._pool = self._new_pool()
                     self.rebuilds += 1
+                    self._warm_error = "BrokenProcessPool"
             raise
 
     async def start(
@@ -201,6 +220,71 @@ class PoolSteps:
         self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
     ) -> GuardianSessionRecord:
         return await self._call(_apply_passive_in_worker, session_id, probing_version, results)
+
+    def start_warming(self, timeout_s: float) -> None:
+        """Start a worker in the background and run one trivial step on it, so a worker that
+        cannot build its service (no database, no ACTIVE KB) shows at ``readiness``, before
+        the first payment, not at the first LIVE start (#285). A pool the failure broke is
+        replaced, as a step's would be. Does nothing while an attempt is running."""
+        with self._warm_lock:
+            if self._is_ready() or (self._warming is not None and self._warming.is_alive()):
+                return
+            self._warming = threading.Thread(
+                target=self._warm, args=(timeout_s,), name="guardian-pool-warm", daemon=True
+            )
+            self._warming.start()
+
+    def _warm(self, timeout_s: float) -> None:
+        with self._replacing:
+            pool = self._pool
+            # A warm-up step that timed out is still queued on a worker whose initializer
+            # stalls: wait on it again rather than queue another, so retries never pile up. One
+            # that has since succeeded counts; a failed one, or one queued on a pool since
+            # replaced, proves nothing about this pool and is submitted again.
+            pending = self._warm_future if self._warm_pool is pool else None
+        try:
+            if pending is None or (pending.done() and not _succeeded(pending)):
+                # Outside the lock: submitting starts a worker process, and /ready takes the
+                # lock to read the state, so it never waits for a process to launch.
+                submitted = pool.submit(_warm_in_worker)
+                with self._replacing:
+                    if self._pool is not pool:  # replaced meanwhile: the new pool is unproven
+                        submitted.cancel()
+                        return
+                    self._warm_future, self._warm_pool = submitted, pool
+                pending = submitted
+            pending.result(timeout=timeout_s)
+        except Exception as exc:
+            if isinstance(exc, BrokenProcessPool):
+                with self._replacing:
+                    if self._pool is pool:
+                        pool.shutdown(wait=False, cancel_futures=True)
+                        self._pool = self._new_pool()
+                        self.rebuilds += 1
+            log.error("guardian.step_pool_not_ready", error=type(exc).__name__)
+            self._warm_error = type(exc).__name__
+            return
+        with self._replacing:
+            if self._pool is not pool:  # replaced while warming: the new pool is unproven
+                return
+            self._ready_pool = pool
+        log.info("guardian.step_pool_ready", workers=self._workers)
+
+    def _is_ready(self) -> bool:
+        with self._replacing:
+            return self._ready_pool is not None and self._ready_pool is self._pool
+
+    def readiness(self, timeout_s: float) -> CheckResult:
+        """The ``/ready`` check: OK once a worker has run a step. Until then it is FAILED, and
+        a failed attempt is tried again in the background, so a pool that could not start
+        while the database was down becomes ready once it is back. A pool replaced after a
+        broken step is not ready until one of its own workers has run a step."""
+        if self._is_ready():
+            return CheckResult(CheckStatus.OK)
+        self.start_warming(timeout_s)
+        return CheckResult(
+            CheckStatus.FAILED, f"Guardian step pool not started ({self._warm_error})"
+        )
 
     def shutdown(self) -> None:
         self._pool.shutdown(wait=True, cancel_futures=True)
