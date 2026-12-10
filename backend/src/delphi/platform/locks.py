@@ -35,6 +35,10 @@ LEARNING_RUN_LOCK_KEY = 61  # running RUN_LEARNING: one run reads and records at
 SIM_TICK_LOCK_KEY = 62  # SIM_TICK's transfers: one tick at a time, so they run in due order
 STORY_S3_LOCK_KEY = 63  # DEMO_STORY S3: one run at a time, so it runs once per seed (docs/14 §10)
 PROBE_YIELD_LOCK_KEY = 64  # PROBE_YIELD_DAILY: one refresh of probe_yield_daily at a time
+# 65 is the complaint-chase class (#408).
+# Chase API writes take it shared, the demo reset exclusively before its table locks, so the
+# two can't deadlock (#393): a reset waits for writes in flight, and a write for the reset.
+CHASE_WRITE_LOCK_KEY = 66
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -59,4 +63,5 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "sim_tick": SIM_TICK_LOCK_KEY,
     "story_s3": STORY_S3_LOCK_KEY,
     "probe_yield": PROBE_YIELD_LOCK_KEY,
+    "chase_write": CHASE_WRITE_LOCK_KEY,
 }
