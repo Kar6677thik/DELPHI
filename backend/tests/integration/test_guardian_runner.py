@@ -16,14 +16,26 @@ from sqlalchemy import select, text
 
 from delphi.guardian.channels import SimCustomerChannel
 from delphi.guardian.runner import AnswerBoard, SessionRunner
-from delphi.guardian.service import GuardianService, IssuedProbe, PriorPort
-from delphi.guardian.steps import PoolSteps, install_service
-from delphi.guardian.store import Runner, SessionMode, SessionStatus, TerminalReason
+from delphi.guardian.service import (
+    GuardianService,
+    IssuedProbe,
+    PassiveClaim,
+    PlanOutcome,
+    PriorPort,
+)
+from delphi.guardian.steps import GuardianSteps, PoolSteps, ThreadSteps, install_service
+from delphi.guardian.store import (
+    GuardianSessionRecord,
+    Runner,
+    SessionMode,
+    SessionStatus,
+    TerminalReason,
+)
 from delphi.guardian.tables import probe_runs
 from delphi.kb.loader import load_and_validate
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory
-from delphi.probes.api import passive_executor
+from delphi.probes.api import PassiveResult, passive_executor
 from delphi.probes.registry import CLASSIFIER_NAMES
 from delphi.sim.customer import AnswerStep, SimulatedCustomer
 from delphi.sim.response_models import load_response_models
@@ -267,38 +279,89 @@ def test_a_driver_whose_step_another_driver_took_carries_on(env: Env) -> None:
     assert decided.decision == "PROTECTIVE_HOLD"
 
 
+class _ClaimTogether:
+    """The real steps (threads or the pool), except that a driver's first passive claim waits
+    until the other driver has claimed too, so both claims are taken before either applies."""
+
+    def __init__(self, inner: GuardianSteps, barrier: asyncio.Barrier, claims: list[Any]):
+        self.inner, self.barrier, self.claims = inner, barrier, claims
+        self.waited = False
+
+    async def start(
+        self, payment_id: UUID, *, mode: SessionMode, runner: Runner
+    ) -> GuardianSessionRecord:
+        return await self.inner.start(payment_id, mode=mode, runner=runner)
+
+    async def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        return await self.inner.complete_start(session_id)
+
+    async def plan(self, session_id: UUID) -> PlanOutcome:
+        return await self.inner.plan(session_id)
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+        claimed = await self.inner.claim_passive(session_id)
+        if not self.waited:
+            self.waited = True
+            self.claims.append(claimed)
+            await asyncio.wait_for(self.barrier.wait(), 60)
+        return claimed
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        return await self.inner.apply_passive(session_id, probing_version, results)
+
+    def shutdown(self) -> None:
+        self.inner.shutdown()
+
+
 def test_two_drivers_overlapping_from_the_passive_phase_reach_one_decision(env: Env) -> None:
     """#428 review: two drivers (two api processes in a rolling update's overlap) drive the
-    same session at once from CREATED. Their passive claims and applies interleave, then their
-    plans and issues do; the session still makes progress, is decided once, and its passive
-    probes are applied once."""
+    same session at once from CREATED, and both claim its passive phase before either applies
+    (each claim bumps the version). The session still makes progress, is decided once, and its
+    passive probes are applied once."""
     started = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False).start(
         env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API
     )
+    claims: list[Any] = []
 
     async def both() -> list[Any]:
         board = AnswerBoard()  # the answer reaches both: one database, one phone
+        barrier = asyncio.Barrier(2)
         runners = []
         for _ in range(2):
             service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
             customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
-            runners.append(_runner(env, service, customer, board))
+            inner = _STEPS.get(id(env)) or ThreadSteps(service)
+            runners.append(
+                SessionRunner(
+                    service,
+                    customer,
+                    board,
+                    env.sessions,
+                    env.clock,
+                    runner=Runner.API,
+                    steps=_ClaimTogether(inner, barrier, claims),
+                )
+            )
         return await asyncio.wait_for(
             asyncio.gather(*(r.drive(started.id, recover=True) for r in runners)), 120
         )
 
     ends = asyncio.run(both())
-    assert [(e.decision, e.terminal_reason) for e in ends] == [
-        ("PROTECTIVE_HOLD", ends[0].terminal_reason)
-    ] * 2
+    assert len(claims) == 2 and all(isinstance(c, PassiveClaim) for c in claims)
+    assert claims[0].probing.version != claims[1].probing.version  # two claims, overlapping
+    assert [e.decision for e in ends] == ["PROTECTIVE_HOLD"] * 2
+    assert ends[0].terminal_reason is ends[1].terminal_reason
     assert ends[0].terminal_reason is not TerminalReason.ENGINE_ERROR
     with env.sessions() as s:
-        passive = s.execute(
-            select(probe_runs.c.probe_key).where(
-                probe_runs.c.session_id == started.id, probe_runs.c.mode == "PASSIVE"
-            )
-        ).scalars()
-        keys = list(passive)
+        keys = list(
+            s.execute(
+                select(probe_runs.c.probe_key).where(
+                    probe_runs.c.session_id == started.id, probe_runs.c.mode == "PASSIVE"
+                )
+            ).scalars()
+        )
     assert keys and len(keys) == len(set(keys))  # one apply, not one per driver
 
 
