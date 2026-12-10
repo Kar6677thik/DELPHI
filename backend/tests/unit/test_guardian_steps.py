@@ -291,3 +291,22 @@ def test_a_warm_up_that_times_out_is_waited_on_again_not_queued_again(tmp_path: 
         assert steps.readiness(60).status is CheckStatus.OK
     finally:
         steps.shutdown()
+
+
+def test_a_replaced_pool_is_not_ready_until_its_own_worker_has_run_a_step() -> None:
+    """#431 review: readiness belongs to the pool that earned it. A step that breaks the pool
+    replaces it, and /ready reports the new pool not started until one of its workers runs."""
+    steps = PoolSteps(1, _install_dying)
+    try:
+        steps.start_warming(60)
+        _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+        with pytest.raises(BrokenProcessPool):
+            asyncio.run(steps.plan(uuid4()))  # the worker dies; the pool is replaced
+        assert steps.rebuilds == 1
+        replaced = steps.readiness(60)  # reports it, and warms the new pool
+        assert replaced.detail == "Guardian step pool not started (BrokenProcessPool)"
+        _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+    finally:
+        steps.shutdown()

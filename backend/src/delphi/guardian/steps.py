@@ -167,12 +167,14 @@ class PoolSteps:
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
         self._replacing = threading.Lock()
         self.rebuilds = 0
-        # Readiness (#285): the pool is ready once a worker has built its service.
+        # Readiness (#285): the pool is ready once a worker has built its service. It is the
+        # pool, not a flag: a replacement pool has to prove itself again (#431 review).
         self._warm_lock = threading.Lock()
         self._warming: threading.Thread | None = None
-        self._ready = False
+        self._ready_pool: ProcessPoolExecutor | None = None
         self._warm_error = "not started"
         self._warm_future: Future[bool] | None = None
+        self._warm_pool: ProcessPoolExecutor | None = None  # the pool _warm_future runs on
 
     def _new_pool(self) -> ProcessPoolExecutor:
         return ProcessPoolExecutor(
@@ -193,6 +195,7 @@ class PoolSteps:
                     pool.shutdown(wait=False, cancel_futures=True)
                     self._pool = self._new_pool()
                     self.rebuilds += 1
+                    self._warm_error = "BrokenProcessPool"
             raise
 
     async def start(
@@ -220,7 +223,7 @@ class PoolSteps:
         the first payment, not at the first LIVE start (#285). A pool the failure broke is
         replaced, as a step's would be. Does nothing while an attempt is running."""
         with self._warm_lock:
-            if self._ready or (self._warming is not None and self._warming.is_alive()):
+            if self._is_ready() or (self._warming is not None and self._warming.is_alive()):
                 return
             self._warming = threading.Thread(
                 target=self._warm, args=(timeout_s,), name="guardian-pool-warm", daemon=True
@@ -234,9 +237,11 @@ class PoolSteps:
             with self._replacing:
                 # A warm-up step that timed out is still queued on a worker whose initializer
                 # stalls: wait on it again rather than queue another, so retries never pile up.
+                # A step queued on a pool since replaced proves nothing about this one.
                 pending = self._warm_future
-                if pending is None or pending.done():
+                if pending is None or pending.done() or self._warm_pool is not pool:
                     pending = self._warm_future = pool.submit(_warm_in_worker)
+                    self._warm_pool = pool
             pending.result(timeout=timeout_s)
         except Exception as exc:
             if isinstance(exc, BrokenProcessPool):
@@ -248,14 +253,22 @@ class PoolSteps:
             log.error("guardian.step_pool_not_ready", error=type(exc).__name__)
             self._warm_error = type(exc).__name__
             return
+        with self._replacing:
+            if self._pool is not pool:  # replaced while warming: the new pool is unproven
+                return
+            self._ready_pool = pool
         log.info("guardian.step_pool_ready", workers=self._workers)
-        self._ready = True
+
+    def _is_ready(self) -> bool:
+        with self._replacing:
+            return self._ready_pool is not None and self._ready_pool is self._pool
 
     def readiness(self, timeout_s: float) -> CheckResult:
         """The ``/ready`` check: OK once a worker has run a step. Until then it is FAILED, and
         a failed attempt is tried again in the background, so a pool that could not start
-        while the database was down becomes ready once it is back."""
-        if self._ready:
+        while the database was down becomes ready once it is back. A pool replaced after a
+        broken step is not ready until one of its own workers has run a step."""
+        if self._is_ready():
             return CheckResult(CheckStatus.OK)
         self.start_warming(timeout_s)
         return CheckResult(
