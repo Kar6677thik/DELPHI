@@ -5,6 +5,7 @@ worker processes (ADR-0016, #285)."""
 from __future__ import annotations
 
 import asyncio
+import threading
 from collections.abc import Callable, Iterator, Mapping
 from datetime import timedelta
 from functools import partial
@@ -378,23 +379,26 @@ def test_a_driver_that_missed_the_next_probe_being_issued_waits_for_it(env: Env)
     assert isinstance(chosen, NextProbe)
     issued = service.issue(chosen.probe_run_id)  # the other driver's probe
     assert isinstance(issued, IssuedProbe)
+    reads: list[Any] = []
+    reread = threading.Event()
 
     async def drive() -> Any:
         board = AnswerBoard()
         customer = ScriptedCustomer(env, service, board, KAMALA_ANSWERS)
         runner = _runner(env, service, customer, board)
         real_awaited = runner._awaited
-        missed = [True]
 
         def awaited(session_id: UUID) -> Any:
-            if missed and missed.pop():
-                return None  # the read that ran just before the probe was issued
-            return real_awaited(session_id)
+            found = None if not reads else real_awaited(session_id)  # the first read missed it
+            reads.append(found)
+            if len(reads) == 2:
+                reread.set()  # the driver has read again after the miss: now the answer
+            return found
 
         runner._awaited = awaited  # type: ignore[method-assign]
 
         async def answer() -> None:  # the customer answers the other driver's probe
-            await asyncio.sleep(0.2)
+            assert await asyncio.to_thread(reread.wait, 60)
             reply, latency, switches = KAMALA_ANSWERS[issued.probe_key]
             sig = signals(env, latency, switches)
             await asyncio.to_thread(service.respond, issued.probe_run_id, reply, sig)
@@ -406,6 +410,7 @@ def test_a_driver_that_missed_the_next_probe_being_issued_waits_for_it(env: Env)
         return decided
 
     decided = asyncio.run(drive())
+    assert reads[:2] == [None, (issued.probe_run_id, reads[1][1])]  # missed, then found it
     assert decided.terminal_reason is not TerminalReason.ENGINE_ERROR
     assert decided.decision == "PROTECTIVE_HOLD"
 
