@@ -26,8 +26,16 @@ from delphi.kb.question_variants import (
     approve_batch,
     canonical_variant,
     question_variants,
+    source_sha256,
 )
-from delphi.kb.store import KbStatus, active_version, ensure_kb_v1, get_version, insert_version
+from delphi.kb.store import (
+    KbStatus,
+    active_version,
+    ensure_kb_v1,
+    get_version,
+    insert_version,
+    kb_versions,
+)
 from delphi.llm.port import LlmRequest, LlmResult, LlmStatus
 from delphi.llm.schemas import QuestionVariant, QuestionVariants, VariantOption
 from delphi.llm.service import LlmService
@@ -610,3 +618,84 @@ def test_pending_and_unpromoted_variants_are_never_served(env: Env) -> None:
     # Through the API too: the ACTIVE version's question bank holds no drafted text.
     body = env.client.get(f"/api/v1/kb/versions/{active.id}").json()
     assert not any(text in str(body) for text in drafted)
+
+
+def _reword_the_active_question(env: Env) -> None:
+    """A new ACTIVE KB whose canonical question for PROBE has other wording, the same probe and
+    option keys."""
+    entry = KB_V1.question_bank[PROBE]
+    variants = tuple(
+        v.model_copy(update={"text": f"{v.text} (reworded)"})
+        if v.variant_id == SOURCE.variant_id
+        else v
+        for v in entry.variants
+    )
+    bank = {**KB_V1.question_bank, PROBE: entry.model_copy(update={"variants": variants})}
+    kb = KB_V1.model_copy(update={"question_bank": bank})
+    with env.platform.sessions.begin() as s:
+        parent = active_version(s)
+        assert parent is not None
+        s.execute(
+            kb_versions.update()
+            .where(kb_versions.c.id == parent.id)
+            .values(status=KbStatus.RETIRED.value, retired_at=T0)
+        )
+        insert_version(
+            s,
+            env.clock,
+            kb,
+            status=KbStatus.ACTIVE,
+            change_summary="the purpose question reworded",
+            parent_id=parent.id,
+        )
+
+
+def test_a_draft_records_the_question_it_was_drafted_from(env: Env) -> None:
+    """#376: each draft stores the revision of the canonical question it was drafted from."""
+    env.job(FakeLlm(), ["te", "hi"])
+    assert {r.source_sha256 for r in _rows(env)} == {source_sha256(SOURCE)}
+
+
+def test_a_batch_refuses_an_approval_given_against_older_wording(env: Env) -> None:
+    """#376, docs/07 §9: the ACTIVE KB rewords the question after a variant was drafted, with
+    the same probe and option keys. The batch is refused, naming the variant, for the FDE to
+    withdraw; nothing is made."""
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    _reword_the_active_question(env)
+    refused = env.approve_batch()
+    assert refused.status_code == 422, refused.text
+    assert refused.json()["code"] == "KB_VALIDATION_FAILED"
+    assert f"variant {te['id']} ({PROBE}, te)" in refused.json()["detail"]
+    assert "reworded" in refused.json()["detail"]
+    with env.engine.connect() as conn:
+        statuses = conn.execute(select(kb_versions.c.status)).scalars().all()
+    assert sorted(statuses) == ["ACTIVE", "RETIRED"]  # no CANDIDATE was made
+    withdrawn = env.review(te["id"], decision="WITHDRAW", reason="drafted from the old wording")
+    assert withdrawn.status_code == 200, withdrawn.text
+    assert env.approve_batch().status_code == 409  # nothing waits any more
+
+
+def test_a_replayed_batch_whose_version_a_reset_deleted_is_refused(env: Env) -> None:
+    """#376: a demo reset deletes the batch's CANDIDATE and puts its variants back in the
+    waiting pool. A replay of the batch with its key then answers 409, not 201 with a version
+    that is gone."""
+    env.job(FakeLlm(), ["te"])
+    [te] = env.pending()
+    env.review(te["id"], decision="APPROVE")
+    headers = {"Idempotency-Key": str(uuid4())}
+    made = env.client.post(f"{URL}/approve-batch", headers=headers)
+    assert made.status_code == 201, made.text
+    version_id = made.json()["kb_version_id"]
+    assert env.client.post(f"{URL}/approve-batch", headers=headers).status_code == 201
+    with env.engine.begin() as conn:  # what the reset does to a batch after the seed
+        conn.execute(
+            question_variants.update()
+            .where(question_variants.c.included_in_kb_version == version_id)
+            .values(included_in_kb_version=None)
+        )
+        conn.execute(kb_versions.delete().where(kb_versions.c.id == version_id))
+    replay = env.client.post(f"{URL}/approve-batch", headers=headers)
+    assert replay.status_code == 409, replay.text
+    assert f"v{version_id}" in replay.json()["detail"]
