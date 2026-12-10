@@ -708,9 +708,10 @@ def test_a_batch_refuses_an_approval_given_against_older_wording(env: Env) -> No
 
 
 def test_a_replayed_batch_whose_version_a_reset_deleted_is_refused(env: Env) -> None:
-    """#376: a demo reset deletes the batch's CANDIDATE and puts its variants back in the
-    waiting pool. A replay of the batch with its key then answers 409, not 201 with a version
-    that is gone."""
+    """#376: a demo reset deletes the batch's CANDIDATE. It puts the batch's variants from
+    before the seed back in the waiting pool and deletes those drafted since. A replay of the
+    batch with its key then answers 409, not 201 with a version that is gone, and says what to
+    do with each kind (#443 review)."""
     env.job(FakeLlm(), ["te"])
     [te] = env.pending()
     env.review(te["id"], decision="APPROVE")
@@ -728,4 +729,7 @@ def test_a_replayed_batch_whose_version_a_reset_deleted_is_refused(env: Env) -> 
         conn.execute(kb_versions.delete().where(kb_versions.c.id == version_id))
     replay = env.client.post(f"{URL}/approve-batch", headers=headers)
     assert replay.status_code == 409, replay.text
-    assert f"v{version_id}" in replay.json()["detail"]
+    detail = replay.json()["detail"]
+    assert f"v{version_id}" in detail
+    assert "drafted before the seed wait for the next batch" in detail
+    assert "draft and review them again" in detail

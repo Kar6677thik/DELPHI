@@ -451,7 +451,9 @@ KB v1 ships three approved English variants per probe.
   revision and is not checked.
 - **A batch a reset undid.** A replay of approve batch (same `Idempotency-Key`) whose CANDIDATE
   a demo reset has deleted answers `409 INVALID_STATE_TRANSITION` instead of replaying 201 with
-  a version that is gone: its variants wait for the next batch again, which takes a new key.
+  a version that is gone. The reset keeps the batch's variants drafted before the seed, which
+  wait for the next batch again (it takes a new key), and deletes those drafted since, which
+  are drafted and reviewed again (#443 review).
 - **Promotion.** `POST /kb/versions/{id}/promote` refuses a batch's CANDIDATE
   (`409 INVALID_STATE_TRANSITION`). §1 allows it straight to ACTIVE; that promotion comes as a
   separate change, on `kb.lifecycle.activate_candidate`, with a question-bank guard.

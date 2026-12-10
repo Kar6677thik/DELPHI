@@ -307,8 +307,9 @@ def approve_variants(
 
 
 def _refuse_a_deleted_batch(platform: Platform, version_id: int) -> None:
-    """A replayed batch whose version a demo reset has since deleted (#376): its variants wait
-    for the next batch again, so replaying 201 would report a version that is gone. 409."""
+    """A replayed batch whose version a demo reset has since deleted (#376): replaying 201 would
+    report a version that is gone. 409. The reset kept the batch's variants from before the seed
+    (they wait for the next batch again) and deleted those drafted since (#443 review)."""
     with platform.sessions() as session:
         found = session.execute(
             select(kb_versions.c.id).where(kb_versions.c.id == version_id)
@@ -316,8 +317,9 @@ def _refuse_a_deleted_batch(platform: Platform, version_id: int) -> None:
     if found is None:
         raise InvalidStateTransitionError(
             f"The KB version this batch made (v{version_id}) no longer exists: a demo reset"
-            " deleted it, and its variants wait for the next batch again. Approve the batch"
-            " again with a new Idempotency-Key."
+            " deleted it. Its variants drafted before the seed wait for the next batch again"
+            " (approve it with a new Idempotency-Key); those drafted since were deleted with"
+            " it, so draft and review them again."
         )
 
 
