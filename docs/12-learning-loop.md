@@ -206,8 +206,9 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
   `recent_days + baseline_days` (35-day) windows of UTC days up to today, 70 days. That is the
   window `drift_alerts` reads for today, and the one before it, which holds the baselines of the
   window's earlier days. It replaces those `probe_yield_daily` rows in one transaction, so a
-  re-run changes nothing and a deleted run leaves no row behind. Older rows stay as the last run
-  left them.
+  re-run changes nothing and a deleted run leaves no row behind. It deletes the rows older than
+  those 70 days too: nothing reads them, so the table holds at most one row per source and day
+  of the range, and its reads by `day` stay small without an index (#406).
   - It reads the runs already aggregated by source and day in SQL: at most one row per source
     and day, however many runs a backlog holds.
   - One refresh runs at a time. It tries `PROBE_YIELD_LOCK_KEY` and, if another refresh holds
@@ -216,7 +217,13 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
   - Then, still holding the lock, it sets `delphi_probe_yield_degraded{source_key}` (doc 20) to
     1 for each source degraded today, and to 0 for the other sources with rows in today's
     window. So refreshes set the gauge in the order they write, and an earlier one can't
-    overwrite a later one's.
+    overwrite a later one's. Each source's series is set in place and only the sources that are
+    gone are removed, so a scrape never finds the series missing (#406).
+  - The gauge is the worker process's own. When a worker starts, it sets it from the stored
+    rows, under the same lock (a refresh holding the lock sets it itself), so a restart doesn't
+    leave it empty until the next day's run (#406).
+  - Runs completed after the day's refresh reach the rows at the next one: the Overview's alert
+    reads the stored rows, so it lags the runs by up to a day.
 - **Alerts are not stored.** `drift_alerts` recomputes them from the rows when they are read:
   - the Overview raises `PROBE_YIELD_DEGRADED` for the sources degraded today (doc 20 §4);
   - `GET /learning/probe-yield` (doc 16) returns the window's rows and every alert day in it.
@@ -224,8 +231,9 @@ The simulator can inject coaching adaptation (doc 14 §5.3), so the detector can
     since that day's 7 days may still hold enough.
   A re-run or a demo reset can't leave a stale alert behind.
 - **The demo reset** deletes the rows from its marker's UTC day on. In the same transaction it
-  queues a `PROBE_YIELD_DAILY` run, which rebuilds them from the runs the reset kept and resets
-  the gauge once the reset has committed. Before its table locks, the reset waits on
+  queues a `PROBE_YIELD_DAILY` run, which rebuilds the range from the runs the reset kept (a
+  deleted day older than the range stays deleted, as the refresh would delete it anyway) and
+  resets the gauge once the reset has committed. Before its table locks, the reset waits on
   `PROBE_YIELD_LOCK_KEY` (within its statement timeout): a refresh in flight finishes first, and
   none starts until the reset commits, so no refresh writes aggregates of runs the reset
   deleted. The queued run can only skip on a refresh that started after the commit, which reads
@@ -237,13 +245,19 @@ Doc 09 §5 metrics are computed on page load (cached 60 s). The `RUN_LEARNING` j
 not compute them yet. Page load is `GET /learning/trace-analytics` (doc 16, #122): `trace_analytics` in the
 Navigator's facade, which owns the trace tables, cached per api process. One refresh runs at a
 time per process, whatever its window. A request that finds no fresh view waits for the refresh
-in progress in the event loop, holding neither a worker thread nor a database connection, and then
-reuses its view (or runs the next refresh). After `DELPHI_TRACE_ANALYTICS_WAIT_S` (10 s) it gets
+in progress in the event loop, holding neither a worker thread nor a database connection. It
+takes the view for its window as soon as a refresh has cached one, checked on each attempt at the
+lock (#358), or else runs the next refresh. After `DELPHI_TRACE_ANALYTICS_WAIT_S` (10 s) it gets
 429 `RATE_LIMITED` with `Retry-After`. Refreshes run on one dedicated thread, which releases the
 refresh lock when the refresh ends, even if its client has gone; a refresh cancelled before it
 starts releases the lock too. Each of a refresh's statements is cut off after
-`DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000) and sorts in at most 16 MB of `work_mem`, and
-a refresh cut off fails its request. So the analytics can't tie up the workers or the connections
+`DELPHI_TRACE_ANALYTICS_STATEMENT_TIMEOUT_MS` (5000) and sorts in at most 16 MB of `work_mem`. A
+refresh that fails (cut off, or the database away) serves the window's last view, with its own
+`as_of`, and keeps it another 60 s, so the next attempt waits that long; with no view yet, the
+request fails (#358). The window is any of 1 to 365 days and the cache is per window, so a viewer
+cycling the window refreshes on each request: one refresh at a time per process, each statement
+cut off, is what bounds that. A figure that is not a finite number (a source whose
+`expected_minutes` is near zero) is null (#358). So the analytics can't tie up the workers or the connections
 that sign-in and cases need. The timeout bounds each statement, not the whole refresh: the
 uncertainty figure streams the window's requested evidence records 500 at a time, so its time
 grows with the number of records in the window (up to 365 days). A refresh reads one snapshot (a

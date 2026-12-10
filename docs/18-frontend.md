@@ -35,7 +35,7 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/scout` | Typology Scout | all (write: `fde`) | queue size, run button, clusters with distinguishing features |
 | `/scout/drafts/:id` | Typology draft editor | all (write: `fde`) | metadata form, likelihood row editor with live normalisation and ESS picker, source enablement, backtest report, shadow progress, promote/reject |
 | `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, rollback (promotion is on the draft page) |
-| `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject |
+| `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject; withdraw an approval no batch holds yet |
 | `/learning` | Learning | all | learning runs and diff reports, OPE table, probe yield chart with alerts, trace analytics |
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
 | `/admin` | Admin | `admin` | users, datasets, sensing training, demo story runner, demo reset, jobs |
@@ -54,7 +54,8 @@ the one chosen, the first one is chosen) and languages and starts
 can't be read), says when it ends (a failed one with its error, since an FDE can't open Admin →
 Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review). Draft stays
 disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
-(`status=APPROVED&included=false`, "more than N" when there's a next page) and makes the
+(`status=APPROVED&included=false`, "more than N" when there's a next page), lists those
+variants (probe, language, text), and makes the
 CANDIDATE, named in its result (the KB page lists it; promoting it is #119's, with the shadow
 evaluations). Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
@@ -64,7 +65,11 @@ sends the same key, so the server replays the first result instead of starting a
 candidate; a success or a different request takes a new key. For "Approve batch" the request is
 the set of variants the page counted as waiting: once that set changes, pressing again is a new
 batch. A failed batch that leaves nothing waiting may have gone through, and the page says to look
-for a new CANDIDATE on the KB page. The question probes come from the
+for a new CANDIDATE on the KB page. Each waiting variant has "Withdraw" (#374, docs/07 §9): it
+asks why, and "Withdraw the approval" stays disabled until there is a reason (the API requires
+one), then sends `POST …/review` `{decision: WITHDRAW, reason}`. The variant becomes REJECTED and
+leaves the batch. A refusal (409: a batch holds it now, or it was withdrawn already) shows on its
+row with "Refresh the list". The question probes come from the
 ACTIVE version, found by reading `GET /kb/versions` page by page until it turns up.
 Everyone with `view` reads the queue; the controls render only with `fde`.
 
