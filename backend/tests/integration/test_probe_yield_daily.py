@@ -24,7 +24,11 @@ from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.model import KnowledgeBase
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import ALERT, DriftConfig
-from delphi.learning.jobs import register_learning_jobs
+from delphi.learning.jobs import (
+    publish_gauge,
+    register_learning_jobs,
+    restore_probe_yield_gauge,
+)
 from delphi.learning.probe_yield import (
     STATEMENT_TIMEOUT,
     WORK_MEM,
@@ -36,6 +40,7 @@ from delphi.learning.probe_yield import (
 from delphi.platform.db import current_revision, migration_head
 from delphi.platform.jobs import JobQueue, JobRegistry, JobType, jobs
 from delphi.platform.locks import PROBE_YIELD_LOCK_KEY
+from delphi.platform.metrics import PROBE_YIELD_DEGRADED
 from delphi.platform.scheduler import Scheduler
 from delphi.platform.settings import Settings
 from delphi.platform.wiring import Platform
@@ -410,7 +415,7 @@ def test_the_gauge_is_set_while_the_refresh_holds_its_lock(
     held: list[bool] = []
 
     class Spy:
-        def clear(self) -> None:
+        def collect(self) -> list[Any]:  # publish_gauge's first step
             with env.owner.connect() as conn:
                 held.append(
                     conn.execute(
@@ -421,6 +426,7 @@ def test_the_gauge_is_set_while_the_refresh_holds_its_lock(
                         {"k": PROBE_YIELD_LOCK_KEY},
                     ).scalar_one()
                 )
+            return []
 
         def labels(self, **_: str) -> Spy:
             return self
@@ -441,3 +447,85 @@ def test_the_refresh_bounds_its_statements(env: Env) -> None:  # noqa: F811
         timeout = session.execute(text("SHOW statement_timeout")).scalar_one()
         work_mem = session.execute(text("SHOW work_mem")).scalar_one()
     assert (timeout, work_mem) == (STATEMENT_TIMEOUT, WORK_MEM)
+
+
+def _gauge(source: str) -> float | None:
+    return REGISTRY.get_sample_value("delphi_probe_yield_degraded", {"source_key": source})
+
+
+def test_the_gauge_is_set_in_place(monkeypatch: pytest.MonkeyPatch) -> None:
+    """#406: each source's series is set where it stands and only a source that is gone is
+    removed. Clearing first would leave a scrape a moment with no series at all."""
+    publish_gauge({"CALL_STATUS": 0, "GONE_SOURCE": 1})
+
+    def no_clear() -> None:
+        raise AssertionError("the gauge was cleared")
+
+    monkeypatch.setattr(PROBE_YIELD_DEGRADED, "clear", no_clear)
+    publish_gauge({"CALL_STATUS": 1})
+    assert (_gauge("CALL_STATUS"), _gauge("GONE_SOURCE")) == (1.0, None)
+
+
+def test_rows_older_than_the_range_are_deleted(env: Env) -> None:  # noqa: F811
+    """#406: nothing reads a day before the range, so the job deletes it, and the table stays at
+    most one row per source and day of the range."""
+    d1 = T0.date() + timedelta(days=1)
+    _runs(env, [("CALL_STATUS", _at(d1), 0.5, "COMPLETED")])
+    _to(env, d1)
+    _job(env)
+    assert _rows(env) == [("CALL_STATUS", d1, 1, 0.5)]
+    later = d1 + timedelta(days=2 * (CONFIG.recent_days + CONFIG.baseline_days))
+    assert range_start(later, CONFIG) > d1
+    _to(env, later)
+    _job(env)
+    assert _rows(env) == []
+
+
+def test_a_backlog_gives_one_row_per_source_and_day(env: Env) -> None:  # noqa: F811
+    """#406: a day with a large backlog of runs is one row, aggregated in SQL."""
+    d1 = T0.date() + timedelta(days=1)
+    _runs(env, [("CALL_STATUS", _at(d1), 0.25, "COMPLETED")] * 2_000)
+    _to(env, d1)
+    assert _job(env)["rows"] == 1
+    assert _rows(env) == [("CALL_STATUS", d1, 2_000, 0.25)]
+
+
+def test_the_summary_alert_lags_runs_completed_after_the_refresh(
+    env: Env,  # noqa: F811
+    client: TestClient,
+) -> None:
+    """#406, docs/12 §5: the Overview reads the stored rows, so weak runs that complete after the
+    day's refresh raise the alert at the next one."""
+    today = T0.date() + timedelta(days=40)
+    _runs(env, [("CALL_STATUS", _at(today - timedelta(days=10)), 1.0, "COMPLETED")] * 30)
+    _to(env, today)
+    assert _job(env)["degraded"] == []
+    _runs(env, [("CALL_STATUS", _at(today), 0.1, "COMPLETED")] * CONFIG.min_recent_count)
+
+    def summary_alerts() -> set[str]:
+        return {a["code"] for a in client.get("/api/v1/metrics/summary").json()["alerts"]}
+
+    assert ALERT not in summary_alerts()
+    _to(env, today + timedelta(days=1))
+    assert _job(env)["degraded"] == ["CALL_STATUS"]
+    assert ALERT in summary_alerts()
+
+
+def test_a_starting_worker_restores_the_gauge_from_the_rows(env: Env) -> None:  # noqa: F811
+    """#406: the gauge is process-local. A worker that starts after the day's refresh sets it
+    from the stored rows, under the refresh's lock, and leaves it to a refresh holding the lock."""
+    today = T0.date() + timedelta(days=40)
+    _runs(
+        env,
+        [("CALL_STATUS", _at(today - timedelta(days=7)), 1.0, "COMPLETED")] * 30
+        + [("CALL_STATUS", _at(today - timedelta(days=1)), 0.1, "COMPLETED")] * 30,
+    )
+    _to(env, today)
+    _job(env)
+    PROBE_YIELD_DEGRADED.clear()  # a new worker process
+    with env.owner.connect() as other, other.begin():
+        other.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+        assert restore_probe_yield_gauge(env.sessions, env.clock, CONFIG) is False
+    assert _gauge("CALL_STATUS") is None
+    assert restore_probe_yield_gauge(env.sessions, env.clock, CONFIG) is True
+    assert _gauge("CALL_STATUS") == 1.0

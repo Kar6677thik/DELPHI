@@ -230,7 +230,7 @@ learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (
                -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
        -- migration 0030 (#356); day is a UTC date; n > 0; PROBE_YIELD_DAILY rebuilds the
-       -- 70 days the endpoint reads; no alert is stored (doc 12 §5)
+       -- 70 days the endpoint reads and deletes older days (#406); no alert is stored (doc 12 §5)
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
                   llm_call_id null, job_id null, reviewed_by null, reviewed_at null,

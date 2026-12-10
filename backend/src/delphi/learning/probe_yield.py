@@ -5,9 +5,10 @@ probe runs, aggregated by source and UTC day in SQL. The range is what the endpo
 ``recent_days + baseline_days`` windows up to today, the window ``drift_alerts`` reads for today
 and one more before it, so an earlier day's alert has its whole baseline. The job replaces those
 rows in one transaction, so a re-run changes nothing, and runs that were deleted (the demo
-reset) leave no row behind. Older rows stay as the last run left them. One refresh runs at a
-time (``PROBE_YIELD_LOCK_KEY``, tried, not waited for); its statements are bounded like the
-other recurring jobs' (#263).
+reset) leave no row behind. Rows older than the range are deleted with them: nothing reads them,
+so the table holds at most one row per source and day of the range, and the reads by ``day``
+stay small without an index (#406). One refresh runs at a time (``PROBE_YIELD_LOCK_KEY``, tried,
+not waited for); its statements are bounded like the other recurring jobs' (#263).
 
 Alerts are not stored: ``drift_alerts`` recomputes them from the rows whenever they are read
 (owner decision on #356). A day is the UTC calendar day of a run's ``completed_at``, which the
@@ -16,6 +17,7 @@ platform clock stamps (the sim clock in DEMO time mode), and "today" comes from 
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, time, timedelta
 
@@ -91,11 +93,17 @@ def _midnight(day: date) -> datetime:
     return datetime.combine(day, time(), tzinfo=UTC)
 
 
-def refresh(session: Session, today: date, config: DriftConfig) -> list[DailyYield] | None:
-    """Rebuild the range's rows from the completed runs; returns them. ``None`` when another
-    refresh holds the lock: that one rebuilds the same rows, so this one has nothing to add."""
+def try_lock(session: Session) -> bool:
+    """Take ``PROBE_YIELD_LOCK_KEY`` for the transaction, without waiting."""
     got = session.execute(select(func.pg_try_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
-    if not got.scalar_one():
+    return bool(got.scalar_one())
+
+
+def refresh(session: Session, today: date, config: DriftConfig) -> list[DailyYield] | None:
+    """Rebuild the range's rows from the completed runs, delete the older ones, and return the
+    range's. ``None`` when another refresh holds the lock: that one rebuilds the same rows, so
+    this one has nothing to add."""
+    if not try_lock(session):
         return None
     # After the lock: the timeout bounds the refresh's statements.
     session.execute(text(f"SET LOCAL statement_timeout = '{STATEMENT_TIMEOUT}'"))
@@ -106,7 +114,8 @@ def refresh(session: Session, today: date, config: DriftConfig) -> list[DailyYie
     )
     rows = [DailyYield(r.probe_key, r.day, r.n, r.mean_info_yield_bits) for r in found]
     t = probe_yield_daily.c
-    session.execute(delete(probe_yield_daily).where(t.day >= first, t.day <= today))
+    # The range's rows and every older one (#406): nothing reads a day before the range.
+    session.execute(delete(probe_yield_daily).where(t.day <= today))
     if rows:
         session.execute(
             insert(probe_yield_daily),
@@ -133,9 +142,23 @@ def _rows(session: Session, first: date, last: date) -> list[DailyYield]:
     return [DailyYield(r.source_key, r.day, r.n, r.mean_info_yield_bits) for r in found]
 
 
+def window_rows(session: Session, today: date, config: DriftConfig) -> list[DailyYield]:
+    """The rows ``drift_alerts`` reads for today."""
+    return _rows(session, window_start(today, config), today)
+
+
 def degraded(session: Session, today: date, config: DriftConfig) -> list[DriftAlert]:
     """The sources whose yield is degraded today, by source key."""
-    return drift_alerts(_rows(session, window_start(today, config), today), config, on=today)
+    return drift_alerts(window_rows(session, today, config), config, on=today)
+
+
+def gauge_values(rows: Sequence[DailyYield], today: date, config: DriftConfig) -> dict[str, int]:
+    """``PROBE_YIELD_DEGRADED`` per source with rows in today's window: 1 if the source is
+    degraded today, else 0. A source with no rows in the window has no series."""
+    first = window_start(today, config)
+    window = [r for r in rows if first <= r.day <= today]
+    down = {a.source_key for a in drift_alerts(window, config, on=today)}
+    return {source: int(source in down) for source in sorted({r.source_key for r in window})}
 
 
 def probe_yield(session: Session, today: date, config: DriftConfig) -> ProbeYield:
