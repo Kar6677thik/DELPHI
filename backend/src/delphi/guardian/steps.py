@@ -326,21 +326,22 @@ class PoolSteps:
         )
 
     def shutdown(self) -> None:
-        """Stop the pool within ``shutdown_timeout_s``: queued steps are cancelled, running ones
-        get until then to finish, and a worker still busy after it is terminated. Waiting
-        unbounded would let a worker stalled in its initializer (a database that does not
-        answer) hold the api's shutdown (#431 review)."""
+        """Stop the pool within ``shutdown_timeout_s``: queued steps are cancelled, and a
+        warm-up submit in flight and the running steps share that one deadline to finish. A
+        worker still busy then is terminated, and its exit is waited for at most as long
+        again. Waiting unbounded would let a worker stalled in its initializer (a database
+        that does not answer) hold the api's shutdown (#431, #435 reviews)."""
+        deadline = time.monotonic() + self._shutdown_timeout_s
         with self._replacing:
             self._closing = True  # no warm-up submits from now on
             self._submits_done.wait_for(
-                lambda: self._submitting == 0, timeout=self._shutdown_timeout_s
+                lambda: self._submitting == 0, timeout=max(0.0, deadline - time.monotonic())
             )
             pool = self._pool
             # The live worker processes (CPython's own map; it starts them as work arrives).
             # Read now: shutdown sets it to None.
             workers = list((pool._processes or {}).values())
         pool.shutdown(wait=False, cancel_futures=True)
-        deadline = time.monotonic() + self._shutdown_timeout_s
         for worker in workers:
             worker.join(max(0.0, deadline - time.monotonic()))
         stuck = [w for w in workers if w.is_alive()]

@@ -445,6 +445,7 @@ def test_shutdown_during_a_warm_up_submit_still_terminates_the_late_worker(
     steps.start_warming(60)
     assert submitting.wait(60)
     stopping = threading.Thread(target=steps.shutdown)
+    began = time.monotonic()
     stopping.start()
     deadline = time.monotonic() + 60
     while not steps._closing and time.monotonic() < deadline:  # shutdown has begun
@@ -452,5 +453,7 @@ def test_shutdown_during_a_warm_up_submit_still_terminates_the_late_worker(
     released.set()  # the submit finishes and starts its worker, after shutdown began
     stopping.join(60)
     assert not stopping.is_alive()
+    # One deadline for the submit and the workers, plus the wait for a terminated one to exit.
+    assert time.monotonic() - began < 2 * 2 + 5
     assert late and not any(w.is_alive() for w in late)
     _settle(steps)
