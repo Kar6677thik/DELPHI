@@ -53,7 +53,7 @@ from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, ensure_kb_v1
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import DriftConfig
-from delphi.learning.jobs import register_learning_jobs
+from delphi.learning.jobs import register_learning_jobs, restore_probe_yield_gauge
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
@@ -524,6 +524,10 @@ def _worker(settings: Settings) -> int:
     platform = build_platform(settings, process="worker")
     parts = worker_registry(platform)
     try:
+        # The probe-yield gauge is process-local: set it from the stored rows (#406).
+        restore_probe_yield_gauge(
+            platform.sessions, platform.clock, DriftConfig.of(platform.settings)
+        )
         if parts.guardian is not None:
             parts.guardian.start()
             # Stop the session tasks when asked to stop, before the platform's pool closes.
