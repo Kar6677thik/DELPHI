@@ -307,10 +307,13 @@ def _refresh(platform: Platform, state: _Analytics, days: int) -> TraceAnalytics
         stale = state.cache.get(days)
         if stale is None:
             raise
-        # The last view, kept for another period: the next attempt waits that long (#358).
+        # The last view, kept for another period counted from the failure, not from the start
+        # of the refresh, so a slow failure still gets its full pause (#358, #440 review). The
+        # view keeps its own as_of.
         log.warning("learning.trace_analytics_stale", days=days, as_of=stale.view.as_of)
         state.cache[days] = _Cached(
-            now + timedelta(seconds=settings.trace_analytics_cache_s), stale.view
+            platform.clock.now() + timedelta(seconds=settings.trace_analytics_cache_s),
+            stale.view,
         )
         return stale.view
     expires_at = now + timedelta(seconds=settings.trace_analytics_cache_s)
