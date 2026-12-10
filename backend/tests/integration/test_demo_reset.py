@@ -38,7 +38,7 @@ from delphi.sim.reset import CASCADED_TABLES, KEPT_TABLES, RESET_TABLES, registe
 from delphi.sim.tick import advance_transfers
 from delphi.sim.truth import label_schedule
 
-from ._db import engine_as, upgrade
+from ._db import engine_as, pending_on_advisory_lock, upgrade
 from .test_demo_story import (
     WORKER,
     Bank,
@@ -492,8 +492,8 @@ def test_a_chase_write_in_flight_finishes_before_the_reset(seeded: Bank) -> None
     reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
     reset.start()
     try:
-        reset.join(timeout=2)
-        assert reset.is_alive()  # waiting on the write's lock
+        # Waiting on the write's lock, not merely not done yet.
+        assert pending_on_advisory_lock(seeded.owner, CHASE_WRITE_LOCK_KEY, "ExclusiveLock")
         with seeded.owner.connect() as conn:
             taken = conn.execute(
                 text(

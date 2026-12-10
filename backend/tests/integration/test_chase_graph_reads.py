@@ -18,6 +18,7 @@ from delphi.platform.jobs import JobType, enqueue
 from delphi.platform.locks import CHASE_WRITE_LOCK_KEY
 from delphi.platform.tables import idempotency_keys
 
+from ._db import pending_on_advisory_lock
 from .test_cases import BROWSER, Env, env, writer  # noqa: F401 - pytest fixtures
 from .test_chase_liens import _post, _scam
 
@@ -178,8 +179,9 @@ def test_a_chase_write_waits_for_a_reset_that_holds_its_lock(
             )
         )
         create.start()
-        create.join(timeout=2)
-        waited = create.is_alive() and not replies
+        # Waiting on lock 66 itself, not merely not done yet.
+        waited = pending_on_advisory_lock(env.owner, CHASE_WRITE_LOCK_KEY, "ShareLock")
+        waited = waited and not replies
     create.join(timeout=30)
     assert waited
     assert replies[0].status_code == 201, replies[0].text
