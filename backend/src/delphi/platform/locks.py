@@ -25,6 +25,9 @@ MULE_SWEEP_LOCK_KEY = 54  # rescoring accounts into account_scores (docs/13 §6)
 # approvals or acknowledgements cannot both use the same headroom (FR-CHS-05). The class is a
 # separate namespace from the one-key locks above (their high half is 0).
 LIEN_ACCOUNT_LOCK_CLASS = 52
+# One per complaint while a chase is started from it, so two starts can't both find it without
+# an open chase (#408).
+COMPLAINT_CHASE_LOCK_CLASS = 65
 SCOUT_RUN_LOCK_KEY = 55  # one RUN_SCOUT at a time (docs/11 §2)
 CHASE_RETRACE_LOCK_KEY = 56  # one CHASE_RETRACE re-trace batch at a time (docs/10 §5 step 5)
 BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)

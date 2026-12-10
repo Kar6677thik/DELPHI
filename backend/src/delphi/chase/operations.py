@@ -38,10 +38,15 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version, get_version
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.errors import (
+    DelphiError,
+    InvalidStateTransitionError,
+    NotFoundError,
+    ProblemCode,
+)
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
-from delphi.platform.locks import LIEN_ACCOUNT_LOCK_CLASS
+from delphi.platform.locks import COMPLAINT_CHASE_LOCK_CLASS, LIEN_ACCOUNT_LOCK_CLASS
 from delphi.sim import api as bank
 
 PAISE_PER_INR = 100
@@ -220,6 +225,27 @@ def visibility_lag(session: Session, kb: KnowledgeBase) -> float:
     return lags.eval if dataset is not None and dataset.profile == EVAL_PROFILE else lags.demo
 
 
+def _refuse_a_second_open_chase(session: Session, complaint_id: UUID) -> None:
+    """409 when the complaint already has an OPEN chase (#408, docs/10 §1). Under the
+    complaint's lock, held until the transaction ends: two starts at once see each other."""
+    session.execute(
+        select(
+            func.pg_advisory_xact_lock(
+                COMPLAINT_CHASE_LOCK_CLASS, func.hashtext(cast(literal(complaint_id), Text))
+            )
+        )
+    )
+    o = chase_operations.c
+    found = session.execute(
+        select(o.id).where(o.complaint_id == complaint_id, o.status == "OPEN").limit(1)
+    ).scalar_one_or_none()
+    if found is not None:
+        raise InvalidStateTransitionError(
+            f"Complaint {complaint_id} already has an open chase (operation {found}): close it"
+            " before starting another."
+        )
+
+
 def create_operation(
     session: Session,
     clock: Clock,
@@ -241,6 +267,8 @@ def create_operation(
         raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
     kb = version.kb
     now = clock.now()
+    if complaint_id is not None:
+        _refuse_a_second_open_chase(session, complaint_id)
     ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
     sources, moves = load_trace_inputs(

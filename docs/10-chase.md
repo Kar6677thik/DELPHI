@@ -12,6 +12,12 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
 `POST /api/v1/chase/operations {complaint_id | payment_ids[]}` creates the operation with
 `reported_at` = the complaint time (or now), and returns the traced view.
 
+A complaint has at most one OPEN chase (#408). A start from a complaint that already has one is
+refused with `409 INVALID_STATE_TRANSITION`, naming that operation, whatever the client or its
+`Idempotency-Key`; once it is CLOSED, the complaint can be chased again. The start takes a lock
+on the complaint (`COMPLAINT_CHASE_LOCK_CLASS`, held until its transaction ends) before it
+looks, so two starts at once make one chase. A start from payment ids has no such limit.
+
 ## 2. Network visibility
 
 Per A-06, Chase reads the full simulated payment graph (all banks) up to `now − visibility_lag`.
@@ -156,7 +162,10 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
    chase yet, "Start chase", which sends `POST /chase/operations` `{complaint_id}` (with an
    idempotency key per complaint) and opens `/chase/:id`; with a chase, "Open the chase". It
    reads the bank, not the job history, so it holds after leaving the page, after a reset from
-   anywhere, and after a retried job.
+   anywhere, and after a retried job. A read that fails shows its error with "Try again",
+   whatever the page last read (#408). The start in flight and its key are held by complaint
+   above that error, so the row mounted again by a recovered read replays the first request.
+   A 409 for a complaint already chased reads the complaints again, and offers "Open the chase".
 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores
