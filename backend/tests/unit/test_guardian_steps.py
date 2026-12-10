@@ -416,3 +416,41 @@ def test_polling_ready_never_retries_a_failed_start_faster_than_the_interval() -
         _settle(steps)
     finally:
         steps.shutdown()
+
+
+def test_shutdown_during_a_warm_up_submit_still_terminates_the_late_worker(
+    tmp_path: Path,
+) -> None:
+    """#435 review: the warm-up submits outside the lock, and submitting starts the worker.
+    A shutdown that overlaps it waits for the submit before reading the workers, so the late
+    worker, stalled in its initializer, is terminated too, not left running."""
+    import threading
+
+    steps = PoolSteps(
+        1, partial(_install_when, str(tmp_path / "never-answers")), shutdown_timeout_s=2
+    )
+    pool = steps._pool
+    real_submit = pool.submit
+    submitting, released = threading.Event(), threading.Event()
+    late: list[Any] = []
+
+    def slow_submit(fn: Any, /, *args: Any) -> Any:
+        submitting.set()
+        released.wait(60)  # a process launch that takes a while
+        future = real_submit(fn, *args)
+        late.extend((pool._processes or {}).values())
+        return future
+
+    pool.submit = slow_submit  # type: ignore[method-assign]
+    steps.start_warming(60)
+    assert submitting.wait(60)
+    stopping = threading.Thread(target=steps.shutdown)
+    stopping.start()
+    deadline = time.monotonic() + 60
+    while not steps._closing and time.monotonic() < deadline:  # shutdown has begun
+        time.sleep(0.01)
+    released.set()  # the submit finishes and starts its worker, after shutdown began
+    stopping.join(60)
+    assert not stopping.is_alive()
+    assert late and not any(w.is_alive() for w in late)
+    _settle(steps)

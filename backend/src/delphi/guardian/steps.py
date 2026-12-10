@@ -182,6 +182,12 @@ class PoolSteps:
         # A thread lock, not an asyncio one: nothing awaits while holding it, and the steps
         # outlive any one event loop (a restart's resume, the tests' asyncio.run calls).
         self._replacing = threading.Lock()
+        # Shutdown reads the workers only once nothing can add one: a warm-up submit (which
+        # starts a worker) runs outside the lock, so shutdown waits for any in flight, and no
+        # new one starts once it is closing (#435 review).
+        self._submits_done = threading.Condition(self._replacing)
+        self._submitting = 0
+        self._closing = False
         self.rebuilds = 0
         # Readiness (#285): the pool is ready once a worker has built its service. It is the
         # pool, not a flag: a replacement pool has to prove itself again (#431 review).
@@ -257,17 +263,28 @@ class PoolSteps:
             # that has since succeeded counts; a failed one, or one queued on a pool since
             # replaced, proves nothing about this pool and is submitted again.
             pending = self._warm_future if self._warm_pool is pool else None
+            if self._closing:
+                return
+            submit = pending is None or (pending.done() and not _succeeded(pending))
+            if submit:
+                self._submitting += 1
         try:
-            if pending is None or (pending.done() and not _succeeded(pending)):
+            if submit:
                 # Outside the lock: submitting starts a worker process, and /ready takes the
                 # lock to read the state, so it never waits for a process to launch.
-                submitted = pool.submit(_warm_in_worker)
+                try:
+                    submitted = pool.submit(_warm_in_worker)
+                finally:
+                    with self._replacing:
+                        self._submitting -= 1
+                        self._submits_done.notify_all()
                 with self._replacing:
                     if self._pool is not pool:  # replaced meanwhile: the new pool is unproven
                         submitted.cancel()
                         return
                     self._warm_future, self._warm_pool = submitted, pool
                 pending = submitted
+            assert pending is not None
             pending.result(timeout=timeout_s)
         except Exception as exc:
             if isinstance(exc, BrokenProcessPool):
@@ -314,9 +331,14 @@ class PoolSteps:
         unbounded would let a worker stalled in its initializer (a database that does not
         answer) hold the api's shutdown (#431 review)."""
         with self._replacing:
+            self._closing = True  # no warm-up submits from now on
+            self._submits_done.wait_for(
+                lambda: self._submitting == 0, timeout=self._shutdown_timeout_s
+            )
             pool = self._pool
-        # The live worker processes (CPython's own map; it starts them as work arrives).
-        workers = list((pool._processes or {}).values())
+            # The live worker processes (CPython's own map; it starts them as work arrives).
+            # Read now: shutdown sets it to None.
+            workers = list((pool._processes or {}).values())
         pool.shutdown(wait=False, cancel_futures=True)
         deadline = time.monotonic() + self._shutdown_timeout_s
         for worker in workers:
