@@ -124,6 +124,10 @@ def _warm_in_worker() -> bool:
     return _worker_service() is not None
 
 
+def _succeeded(future: Future[bool]) -> bool:
+    return not future.cancelled() and future.exception() is None
+
+
 def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> GuardianSessionRecord:
     return _worker_service().start(payment_id, mode=mode, runner=runner)
 
@@ -233,15 +237,22 @@ class PoolSteps:
     def _warm(self, timeout_s: float) -> None:
         with self._replacing:
             pool = self._pool
+            # A warm-up step that timed out is still queued on a worker whose initializer
+            # stalls: wait on it again rather than queue another, so retries never pile up. One
+            # that has since succeeded counts; a failed one, or one queued on a pool since
+            # replaced, proves nothing about this pool and is submitted again.
+            pending = self._warm_future if self._warm_pool is pool else None
         try:
-            with self._replacing:
-                # A warm-up step that timed out is still queued on a worker whose initializer
-                # stalls: wait on it again rather than queue another, so retries never pile up.
-                # A step queued on a pool since replaced proves nothing about this one.
-                pending = self._warm_future
-                if pending is None or pending.done() or self._warm_pool is not pool:
-                    pending = self._warm_future = pool.submit(_warm_in_worker)
-                    self._warm_pool = pool
+            if pending is None or (pending.done() and not _succeeded(pending)):
+                # Outside the lock: submitting starts a worker process, and /ready takes the
+                # lock to read the state, so it never waits for a process to launch.
+                submitted = pool.submit(_warm_in_worker)
+                with self._replacing:
+                    if self._pool is not pool:  # replaced meanwhile: the new pool is unproven
+                        submitted.cancel()
+                        return
+                    self._warm_future, self._warm_pool = submitted, pool
+                pending = submitted
             pending.result(timeout=timeout_s)
         except Exception as exc:
             if isinstance(exc, BrokenProcessPool):
