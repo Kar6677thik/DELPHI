@@ -44,6 +44,8 @@ def test_a_metrics_port_in_use_starts_no_worker_and_frees_the_slot(
     monkeypatch.setattr(cli, "live_guardian_for", lambda _p: slot)
     monkeypatch.setattr(cli, "ensure_bootstrap_admin", lambda *_a, **_k: None)
     monkeypatch.setattr(cli, "metrics_server", port_in_use)
+    # Not the process-wide gauge: setting its function would leak into the metrics tests.
+    monkeypatch.setattr(cli, "SSE_CLIENTS", SimpleNamespace(set_function=lambda _f: None))
     settings = Settings(database_url="postgresql+psycopg://u:p@localhost:5432/db")
     with pytest.raises(OSError):
         cli._api(settings)
