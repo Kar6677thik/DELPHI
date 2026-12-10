@@ -53,7 +53,7 @@ fails → `TemplateLlm`. The stored record says which provider produced the text
 | Refusals | check `stop_reason == "refusal"` before reading content → status REFUSED → template fallback. Enable the server-side fallback (`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`) |
 | Timeout / retries | client `timeout=20.0` s, `max_retries=2` (the SDK retries 408/409/429/5xx). Worst case ≈ 60 s, which is acceptable for async jobs |
 | max_tokens | 1,024 (narratives, descriptions), 4,096 (question variants) |
-| Budget guard | `DELPHI_LLM_DAILY_TOKEN_BUDGET` (default 2,000,000 input+output tokens per UTC day), tracked in `llm_calls`. Above it → BUDGET_EXCEEDED → template. Every purpose draws on this one allowance: question-variant drafting (`POST /question-bank/generate`) too, so enough drafting in a day puts that day's evidence narratives and case summaries on their templates (#372). Drafting is an FDE's action, a few calls a day, so it has no allowance of its own |
+| Budget guard | `DELPHI_LLM_DAILY_TOKEN_BUDGET` (default 2,000,000 input+output tokens per UTC day), tracked in `llm_calls`. Above it → BUDGET_EXCEEDED → template. Every purpose draws on this one allowance: question-variant drafting (`POST /question-bank/generate`) too, so once enough drafting in a day reaches the budget, the calls whose budget check comes after that use their templates, evidence narratives and case summaries included (#372). What the model wrote before, and a call already past its check, keep the model's text. Drafting is an FDE's action, a few calls a day, so it has no allowance of its own |
 | Kill switch | `DELPHI_LLM_PROVIDER=template` |
 | Secret | `ANTHROPIC_API_KEY` from the k8s Secret `delphi-app`. Never logged |
 

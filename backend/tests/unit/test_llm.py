@@ -305,6 +305,9 @@ def test_question_variants_reject_any_phone_number(text: str) -> None:
         "Scheduled for (29.11.2026 10:30). Was it (29/11/2026)?",
         "Scheduled for 29.11.2026 10:30 (2 attempts), or 2026-11-29T10:30+05:30 3 times?",
         "Scheduled for 2026-11-29 (12 attempts), or 29.11.2026 12 times, from 29.11.2026 10:30-12?",
+        # A day/month/year date that starts in an ISO date's clock suffix is a date after a
+        # time, not a second date sharing a digit group (#438 review).
+        "Was it on 2026-01-02 10:30-12-2027?",
         "ఈ ₹4,80,000 చెల్లింపు మీ కుటుంబం కోసమా? 5.30 pm",
         "क्या ₹1,250.50 का यह भुगतान 29.11.2026 को खरीदारी के लिए था?",
         "இந்த ₹4,80,000 பணம் குடும்பத்திற்காகவா? 10:30 மணிக்கு",

@@ -45,7 +45,8 @@ triggers and the console come with M5 (#103, #109).
   when its query runs, so an account whose complaint arrives mid-batch is left to the complaint
   trigger, and the next batch or run opens it with the complaint (#307 review). A complaint that
   commits after that query (while the batch is still opening the account's review, or later) is
-  not added to that review (#372).
+  not attached to that review by the sweep (#372); an investigator who requests
+  `LINKED_COMPLAINTS` on the open review still fetches it.
   The complaint trigger opens a new review for it only if it was reported after that review
   opened (`reported_at` later than `opened_at`), once that review is disposed and while the
   complaint is within the lookback. A complaint reported earlier is not attached to that review,
