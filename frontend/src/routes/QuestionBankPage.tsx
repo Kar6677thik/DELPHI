@@ -421,63 +421,62 @@ function WaitingVariant({ variant }: { variant: QuestionVariantView }) {
       <p lang={variant.language} className="mt-1 text-[14px]">
         {variant.text}
       </p>
-      <RoleGate permission="fde">
-        {asking ? (
-          <div className="mt-2">
-            <label className="text-[12px] text-muted" htmlFor={reasonId}>
-              Why is the approval taken back?
-            </label>
-            <textarea
-              id={reasonId}
-              disabled={withdraw.isPending}
-              className="mt-1 w-full rounded-md border border-control bg-raised p-2 text-[14px]"
-              rows={2}
-              maxLength={MAX_REASON_CHARS}
-              value={reason}
-              onChange={(e) => {
-                setReason(e.target.value);
-              }}
-            />
-            <div className="mt-2 flex flex-wrap gap-3">
-              <button
-                type="button"
-                className={PRIMARY}
-                disabled={withdraw.isPending || reason.trim() === ''}
-                onClick={() => {
-                  withdraw.mutate({
-                    id: variant.id,
-                    decision: 'WITHDRAW',
-                    edited_text: null,
-                    reason: reason.trim(),
-                  });
-                }}
-              >
-                Withdraw the approval
-              </button>
-              <button
-                type="button"
-                className={SECONDARY}
-                disabled={withdraw.isPending}
-                onClick={() => {
-                  setAsking(false);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          </div>
-        ) : (
-          <button
-            type="button"
-            className={`mt-2 ${SECONDARY}`}
-            onClick={() => {
-              setAsking(true);
+      {/* Batch, and so this row, renders only with `fde`. */}
+      {asking ? (
+        <div className="mt-2">
+          <label className="text-[12px] text-muted" htmlFor={reasonId}>
+            Why is the approval taken back?
+          </label>
+          <textarea
+            id={reasonId}
+            disabled={withdraw.isPending}
+            className="mt-1 w-full rounded-md border border-control bg-raised p-2 text-[14px]"
+            rows={2}
+            maxLength={MAX_REASON_CHARS}
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
             }}
-          >
-            Withdraw
-          </button>
-        )}
-      </RoleGate>
+          />
+          <div className="mt-2 flex flex-wrap gap-3">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={withdraw.isPending || reason.trim() === ''}
+              onClick={() => {
+                withdraw.mutate({
+                  id: variant.id,
+                  decision: 'WITHDRAW',
+                  edited_text: null,
+                  reason: reason.trim(),
+                });
+              }}
+            >
+              Withdraw the approval
+            </button>
+            <button
+              type="button"
+              className={SECONDARY}
+              disabled={withdraw.isPending}
+              onClick={() => {
+                setAsking(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`mt-2 ${SECONDARY}`}
+          onClick={() => {
+            setAsking(true);
+          }}
+        >
+          Withdraw
+        </button>
+      )}
       {withdraw.isError && (
         <div className="mt-2">
           <ProblemAlert error={withdraw.error} title="Could not withdraw the approval" />

@@ -689,8 +689,9 @@ describe('the question bank review', () => {
     setMockSession('viewer');
     serve([], [variant({ status: 'APPROVED' })]);
     renderApp('/kb/questions');
-    const waiting = await screen.findByRole('list', { name: 'Approved, waiting for a batch' });
-    expect(within(waiting).queryByRole('button')).toBeNull();
+    expect(await screen.findByText('No draft is waiting for review.')).toBeVisible();
+    expect(screen.queryByRole('list', { name: 'Approved, waiting for a batch' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'Withdraw' })).toBeNull();
   });
 
   it('lets a viewer read the queue but not act on it', async () => {
