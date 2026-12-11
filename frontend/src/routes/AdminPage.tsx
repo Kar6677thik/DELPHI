@@ -11,7 +11,7 @@ import {
   useTrainSensing,
   useVerifyAudit,
 } from '../api/admin';
-import { useStartChase } from '../api/chase';
+import { refusingChaseId, useStartChase } from '../api/chase';
 import {
   CHASE_STORY,
   isFinished,
@@ -398,6 +398,15 @@ function ChaseStory({ ready }: { ready: boolean }) {
     keys.current.set(complaintId, made);
     return made;
   };
+  // The chase to open. After a refused start, the one the refusal names (#448): the complaint's
+  // newest chase can be a CLOSED one while an older one is still OPEN (from before #442). The
+  // list's chase only when the refusal names none.
+  const chaseToOpen =
+    state.kind === 'chased'
+      ? ((start.variables?.complaintId === state.complaint.id
+          ? refusingChaseId(start.error)
+          : null) ?? state.operationId)
+      : null;
   const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
   // A finished job that staged nothing: it failed (or was cancelled).
   const failed =
@@ -429,8 +438,8 @@ function ChaseStory({ ready }: { ready: boolean }) {
               start={start}
             />
           )}
-          {state.kind === 'chased' && (
-            <Link to={`/chase/${encodeURIComponent(state.operationId)}`} className={PRIMARY}>
+          {chaseToOpen !== null && (
+            <Link to={`/chase/${encodeURIComponent(chaseToOpen)}`} className={PRIMARY}>
               Open the chase
             </Link>
           )}
@@ -469,7 +478,7 @@ function ChaseStory({ ready }: { ready: boolean }) {
 /**
  * One key per staged complaint, so a retried click starts one chase, not two (docs/16 §1). The
  * server also refuses a second OPEN chase for a complaint (409, docs/10 §1): the row then reads
- * the complaints again, and offers "Open the chase".
+ * the complaints again, and offers "Open the chase": the chase the refusal names (#448).
  */
 function StartChase({
   complaintId,
