@@ -1054,6 +1054,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/rebase": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rebase Typology Draft
+         * @description docs/07 §1 "Recreate on current ACTIVE" for a draft IN_SHADOW on a stale parent (#352):
+         *     its revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED
+         *     (`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the
+         *     draft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the
+         *     draft breaks a KB rule against the current ACTIVE.
+         */
+        post: operations["rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/typology-drafts/{draft_id}/promote": {
         parameters: {
             query?: never;
@@ -5577,6 +5601,37 @@ export interface operations {
             header?: {
                 "If-Match"?: string | null;
             };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post: {
+        parameters: {
+            query?: never;
+            header?: never;
             path: {
                 draft_id: string;
             };

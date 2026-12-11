@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.lifecycle import count_shadow_evaluations, promote, shadow_report
@@ -617,3 +617,128 @@ def test_a_promotion_during_a_scout_run_never_gives_a_duplicate_candidate(
         runs = list(conn.execute(text("SELECT n_clusters FROM delphi.scout_runs")).scalars())
     assert drafts == ["PROMOTED"]
     assert sorted(runs) == [0, 1]  # the fixture's run found the cluster; this one wrote none
+
+
+def _active_moves_on(env: Env) -> int:  # noqa: F811
+    """Another version becomes ACTIVE (as a rollback or promotion would): its id."""
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE status = 'ACTIVE'")
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    return newer
+
+
+def test_a_stale_shadow_is_recreated_on_the_current_active(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#352, docs/07 §1 "Recreate on current ACTIVE": the draft's revision becomes a new SHADOW
+    version on ACTIVE, the stale one is REJECTED (`superseded by rebase`), and the draft, still
+    IN_SHADOW, is promoted from the new one."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    stale = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, stale, MINIMUM)
+    # Nothing to recreate while the parent is ACTIVE.
+    current = _post(editor, f"{DRAFTS}/{candidate}/rebase")
+    assert current.status_code == 409 and current.json()["code"] == "INVALID_STATE_TRANSITION"
+    newer = _active_moves_on(env)
+    approver = as_user()
+    refused = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert refused.status_code == 409 and refused.json()["code"] == "KB_STALE_PARENT"
+
+    rebased = _post(approver, f"{DRAFTS}/{candidate}/rebase")
+    assert rebased.status_code == 200, rebased.text
+    body = rebased.json()
+    fresh = body["shadow_kb_version_id"]
+    assert body["status"] == "IN_SHADOW" and fresh != stale
+    assert rebased.headers["ETag"] == f'"{body["version"]}"'
+    with env.sessions() as s:
+        new_version = get_version(s, fresh)
+        old_version = get_version(s, stale)
+        assert new_version is not None and old_version is not None
+        assert new_version.status is KbStatus.SHADOW and new_version.parent_id == newer
+        assert old_version.status is KbStatus.REJECTED
+        assert count_shadow_evaluations(s, fresh) == 0  # its shadow starts from none
+        reasons = s.execute(
+            select(audit_log.c.payload["reason"].astext).where(
+                audit_log.c.action == "kb.version.rejected",
+                audit_log.c.entity_id == str(stale),
+            )
+        ).scalars()
+        assert list(reasons) == ["superseded by rebase"]
+        assert (
+            s.execute(
+                select(func.count()).where(
+                    audit_log.c.action == "scout.draft.rebased",
+                    audit_log.c.entity_id == str(candidate),
+                )
+            ).scalar_one()
+            == 1
+        )
+    # A rebase did not make the approver an editor: four-eyes still lets them promote it.
+    _evaluations(env, fresh, MINIMUM)
+    promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["status"] == "PROMOTED"
+    assert approver.get(f"{KB}/{fresh}").json()["status"] == "ACTIVE"
+
+
+def test_only_a_draft_in_shadow_is_rebased(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    answer = _post(editor, f"{DRAFTS}/{candidate}/rebase")
+    assert answer.status_code == 409 and answer.json()["code"] == "INVALID_STATE_TRANSITION"
+    assert _post(editor, f"{DRAFTS}/{uuid4()}/rebase").status_code == 404
+
+
+def test_a_draft_reject_takes_the_lifecycle_lock_first(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#352: rejecting a draft in shadow locks its row, then writes kb_versions. It takes the
+    lifecycle lock before the row, as the demo reset does before its table locks, so the two
+    queue instead of deadlocking."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    results: list[Any] = []
+    holder = env.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
+    racer = threading.Thread(
+        target=lambda: results.append(
+            _post(editor, f"{DRAFTS}/{candidate}/reject", {"reason": "too broad"})
+        )
+    )
+    racer.start()
+    try:
+        assert _waiting_on_lifecycle_lock(env), "the reject did not wait for the lock"
+        with env.owner.connect() as conn:  # nor does it hold the draft's row yet
+            locked = conn.execute(
+                text("SELECT id FROM delphi.typology_drafts WHERE id = :d FOR UPDATE NOWAIT"),
+                {"d": candidate},
+            ).first()
+        assert locked is not None
+        tx.commit()
+    finally:
+        holder.close()
+        racer.join(10)
+    [answer] = results
+    assert answer.status_code == 200, answer.text
+    assert editor.get(f"{KB}/{version_id}").json()["status"] == "REJECTED"
