@@ -353,6 +353,29 @@ describe('/admin demo stories', () => {
     expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
   });
 
+  it('shows the refusal of a second S-3 run before a reset (#401)', async () => {
+    setMockSession('admin');
+    const DETAIL =
+      'Story S3 runs once per seed and has run already (job 01930000-0000-7000-8000-000000000053); reset the demo to run it again.';
+    server.use(
+      // Staged from another tab a moment ago: this page has not seen the complaint yet.
+      http.post('/api/v1/admin/demo/scenarios/S3/run', ({ request }) =>
+        problem(409, 'Conflict', 'INVALID_STATE_TRANSITION', DETAIL, request.url),
+      ),
+    );
+    const { user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeEnabled();
+    });
+    await user.click(within(ravi).getByRole('button', { name: 'Stage the story' }));
+    const alert = await within(ravi).findByRole('alert');
+    expect(within(alert).getByText('Could not stage the story')).toBeVisible();
+    expect(within(alert).getByText(DETAIL)).toBeVisible();
+    // Nothing was staged: no chase to start.
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+  });
+
   it('offers S-3 again once a reset has deleted its complaint', async () => {
     setMockSession('admin');
     renderApp('/admin');

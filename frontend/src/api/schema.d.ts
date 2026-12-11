@@ -270,7 +270,9 @@ export interface paths {
          *     story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
          *     `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
          *     payments released 10 minutes earlier and the complaint filed now; no chase starts until an
-         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 503
+         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 409
+         *     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
+         *     earlier S3 run is in flight or its payments are still in the bank (once per seed); 503
          *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
          *     and S2 interactive) while this process has no Guardian runner.
          */
