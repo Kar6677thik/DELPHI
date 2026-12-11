@@ -289,6 +289,7 @@ def start_chase(
             payment_ids=body.payment_ids,
             created_by=principal.user_id,
             source=source,
+            lock_timeout_ms=platform.settings.chase_start_lock_timeout_ms,
         )
         return HTTPStatus.CREATED, _stored(session, op_id)
 

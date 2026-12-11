@@ -1,4 +1,5 @@
-import { useState } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
 import { Link, useNavigate } from 'react-router';
 
 import {
@@ -16,6 +17,7 @@ import {
   isFinished,
   resetOutcome,
   STORIES,
+  STORY_STATE_KEY,
   useJob,
   useResetDemo,
   useChaseStoryState,
@@ -383,6 +385,19 @@ function ChaseStory({ ready }: { ready: boolean }) {
   // The bank's complaints, not this page's state (#403): right after leaving and coming back,
   // after a reset from anywhere, and after a retried job.
   const state = useChaseStoryState();
+  // Above the error branch (#408): a failed read swaps "Start chase" for "Try again", and the
+  // recovered read mounts it again. The start in flight and its key stay here, so a second
+  // click replays the first request instead of starting a second chase.
+  const start = useStartChase();
+  // Read only on a click, never while rendering (react-hooks/refs).
+  const keys = useRef(new Map<string, string>());
+  const keyFor = (complaintId: string): string => {
+    const known = keys.current.get(complaintId);
+    if (known !== undefined) return known;
+    const made = crypto.randomUUID();
+    keys.current.set(complaintId, made);
+    return made;
+  };
   const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
   // A finished job that staged nothing: it failed (or was cancelled).
   const failed =
@@ -407,7 +422,12 @@ function ChaseStory({ ready }: { ready: boolean }) {
             {staging ? 'Staging…' : 'Stage the story'}
           </button>
           {state.kind === 'staged' && (
-            <StartChase key={state.complaint.id} complaintId={state.complaint.id} />
+            <StartChase
+              key={state.complaint.id}
+              complaintId={state.complaint.id}
+              keyFor={keyFor}
+              start={start}
+            />
           )}
           {state.kind === 'chased' && (
             <Link to={`/chase/${encodeURIComponent(state.operationId)}`} className={PRIMARY}>
@@ -446,11 +466,23 @@ function ChaseStory({ ready }: { ready: boolean }) {
   );
 }
 
-/** One key per staged complaint, so a retried click starts one chase, not two (docs/16 §1). */
-function StartChase({ complaintId }: { complaintId: string }) {
-  const start = useStartChase();
+/**
+ * One key per staged complaint, so a retried click starts one chase, not two (docs/16 §1). The
+ * server also refuses a second OPEN chase for a complaint (409, docs/10 §1): the row then reads
+ * the complaints again, and offers "Open the chase".
+ */
+function StartChase({
+  complaintId,
+  keyFor,
+  start,
+}: {
+  complaintId: string;
+  /** The complaint's idempotency key, made on its first click and kept by the S-3 row. */
+  keyFor: (complaintId: string) => string;
+  start: ReturnType<typeof useStartChase>;
+}) {
   const navigate = useNavigate();
-  const [key] = useState(() => crypto.randomUUID());
+  const client = useQueryClient();
   return (
     <>
       <button
@@ -459,10 +491,13 @@ function StartChase({ complaintId }: { complaintId: string }) {
         disabled={start.isPending}
         onClick={() => {
           start.mutate(
-            { complaintId, key },
+            { complaintId, key: keyFor(complaintId) },
             {
               onSuccess: (chase) => {
                 void navigate(`/chase/${encodeURIComponent(chase.id)}`);
+              },
+              onError: () => {
+                void client.invalidateQueries({ queryKey: STORY_STATE_KEY });
               },
             },
           );
