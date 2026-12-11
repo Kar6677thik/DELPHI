@@ -21,6 +21,8 @@ policies' tails run while DELPHI's replay is still going, not one after another 
 The step runs here in the parent, one policy at a time, not in the workers: in the workers
 each one built its own evidence index and Chase ledger alongside the replay's pages, which put
 about 8 GiB on the `eval` run's peak. The step must not depend on the order policies finish.
+For a policy that reads the bank's money (``Policy.reads_money``: B1), the step is also handed
+``again``, which replays that policy here with its queue's releases (docs/22 §3, #124).
 
 The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
 """
@@ -34,7 +36,7 @@ from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 
 from delphi.evaluation.outcomes import PaymentOutcome
-from delphi.evaluation.replay import Policy, ReplayBase, replay
+from delphi.evaluation.replay import Policy, Releases, ReplayBase, replay
 from delphi.sim.dataset import Dataset
 from delphi.sim.response_models import ResponseModels
 
@@ -44,6 +46,8 @@ WORKERS = 4  # docs/22 §1; a deployment sets DELPHI_EVAL_WORKERS (``Settings.ev
 _SHARED: dict[str, object] = {}
 
 Outcomes = tuple[PaymentOutcome, ...]
+Again = Callable[[Releases], Outcomes]
+"""Replay the policy again, in this process, with its queue's releases."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -85,34 +89,49 @@ def run_policies(
     )
 
 
-def _keep(name: str, outcomes: Outcomes) -> Outcomes:
+def _keep(name: str, outcomes: Outcomes, again: Again | None) -> Outcomes:
     return outcomes
 
 
 def run_and_finish[T](
     dataset: Dataset,
     policies: Sequence[Policy],
-    finish: Callable[[str, Outcomes], T],
+    finish: Callable[[str, Outcomes, Again | None], T],
     *,
     seed: int,
     models: ResponseModels,
     workers: int = WORKERS,
 ) -> dict[str, T]:
-    """Replay every policy and run ``finish(name, outcomes)`` on each in this process, as soon
-    as its replay ends, one at a time; the finished results by policy name, in ``policies``'
-    order."""
+    """Replay every policy and run ``finish(name, outcomes, again)`` on each in this process, as
+    soon as its replay ends, one at a time; the finished results by policy name, in
+    ``policies``' order. ``again`` replays a policy that reads the bank's money with releases
+    (None for any other policy: its decisions cannot change). B1 and B2 keep no state across
+    payments, so a replay again starts from the same policy."""
     names = [p.name for p in policies]
     if len(set(names)) != len(names):
         raise ValueError("policy names must be unique")
+    base = ReplayBase.of(dataset)
+    by_name = {p.name: p for p in policies}
+
+    def again_for(name: str) -> Again | None:
+        policy = by_name[name]
+        if not policy.reads_money:
+            return None
+
+        def again(releases: Releases) -> Outcomes:
+            return replay(base, policy, seed=seed, models=models, releases=releases)
+
+        return again
+
     finished = {
-        name: finish(name, outcomes)
-        for name, outcomes in _replays(dataset, policies, seed=seed, models=models, workers=workers)
+        name: finish(name, outcomes, again_for(name))
+        for name, outcomes in _replays(base, policies, seed=seed, models=models, workers=workers)
     }
     return {name: finished[name] for name in names}
 
 
 def _replays(
-    dataset: Dataset,
+    base: ReplayBase,
     policies: Sequence[Policy],
     *,
     seed: int,
@@ -120,8 +139,8 @@ def _replays(
     workers: int,
 ) -> Iterator[tuple[str, Outcomes]]:
     """Each policy's outcomes, in the order the replays end."""
-    # Built here, once, before any worker forks: each worker reads it and copies none of it.
-    shared = (ReplayBase.of(dataset), list(policies), models, seed)
+    # Built once, before any worker forks: each worker reads it and copies none of it.
+    shared = (base, list(policies), models, seed)
     try:
         if workers <= 1:
             _share(*shared)

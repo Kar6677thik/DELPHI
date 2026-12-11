@@ -61,6 +61,7 @@ def test_schedule_matches_the_spec_table() -> None:
     assert by_type[JobType.SCOUT_AUTO_TRIGGER].every == timedelta(minutes=5)
     assert by_type[JobType.PROBE_YIELD_DAILY].daily_at == clock_time(0, 15)
     assert by_type[JobType.RETENTION_SWEEP].daily_at == clock_time(1, 0)
+    assert by_type[JobType.BACKGROUND_PRUNE].every == timedelta(hours=1)
     assert by_type[JobType.AUDIT_VERIFY].daily_at == clock_time(2, 0)
 
 

@@ -74,6 +74,18 @@ def test_the_db_pool_holds_a_backtest_and_its_heartbeat() -> None:
         Settings(database_url=PG, db_pool_size=1)
 
 
+def test_background_retention_keeps_the_probe_yield_range() -> None:
+    """#379: BACKGROUND_PRUNE must not delete probe runs PROBE_YIELD_DAILY still rebuilds its
+    range from: 2 × (recent + baseline) days, 70 by default."""
+    settings = Settings(database_url=PG)
+    assert settings.background_retention == timedelta(days=90)
+    assert Settings(database_url=PG, background_retention_days=70).background_retention_days == 70
+    with pytest.raises(ValidationError, match="at least 70"):
+        Settings(database_url=PG, background_retention_days=69)
+    with pytest.raises(ValidationError, match="at least 94"):
+        Settings(database_url=PG, yield_baseline_days=40)
+
+
 def test_migrate_url_overrides_app_url() -> None:
     other = "postgresql://owner:x@db/delphi"
     settings = Settings(database_url=PG, migrate_database_url=other)

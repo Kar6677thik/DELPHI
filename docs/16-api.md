@@ -193,7 +193,7 @@ is not built yet.
 | POST `/admin/demo/reset` | `admin` | `Idempotency-Key` → 202 with the `DEMO_RESET` job (doc 14 §10). This process first drops the LIVE sessions it is driving. The job's result has `deleted` (rows per table), `accounts_restored`, `schedule_rows_due_again`, `labels_undelivered`, `worker_sessions_dropped`, `story_jobs_cancelled` (the `DEMO_STORY` jobs still queued or running, now CANCELLED), `kb_v1_reactivated` and `restart_needed`, or `skipped` when another reset held the lock. 409 `INVALID_STATE_TRANSITION` without a dataset, 409 `JOB_ALREADY_RUNNING` while a reset is queued or running; 503 `NOT_INITIALISED` while `DELPHI_SIMULATION_ENABLED` is off |
 | GET `/jobs/{id}` | `view` | `{id, type, status, progress (0–1), result, error, attempts, created_at, finished_at}` |
 | GET `/jobs` | `admin` | list, newest first, keyset-paged; filters `type, status` |
-| POST `/jobs/{id}/retry` | `admin` | FAILED → QUEUED |
+| POST `/jobs/{id}/retry` | `admin` | FAILED → QUEUED; 409 `INVALID_STATE_TRANSITION` if the job is not FAILED. A `RUN_EVALUATION` passes `POST /evaluations`'s checks with its own params (doc 22 §1, #341): 422 for a profile outside `DELPHI_DATASET_PROFILES`, 409 `JOB_ALREADY_RUNNING` while another evaluation is queued or running |
 | GET `/admin/audit/verify?from=&to=` | `admin` | recompute the hash chain; `{ok, checked, first_bad_id?}` |
 
 ## 3. Server-Sent Events

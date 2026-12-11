@@ -261,3 +261,82 @@ def test_a_run_whose_lease_was_lost_stores_nothing(
     handler = RunEvaluationJob(env.platform.sessions, env.platform.clock, git_sha="abc1234")
     assert handler(SimpleNamespace(job=job, report=report)) is None  # type: ignore[arg-type]
     assert len(reports) == lost_at and env.count() == 0
+
+
+def _failed_run(env: Env, profile: str = "test", key: str = "failed") -> UUID:
+    """A RUN_EVALUATION that FAILED, as the worker leaves one."""
+    with env.platform.sessions.begin() as s:
+        job = enqueue(
+            s,
+            env.platform.clock,
+            JobType.RUN_EVALUATION,
+            idempotency_key=key,
+            params={"profile": profile, "policies": ["B1"], "seed": 7},
+            max_attempts=1,
+        )
+        s.execute(
+            jobs.update()
+            .where(jobs.c.id == job.job_id)
+            .values(status=JobStatus.FAILED.value, attempts=1, error="boom", finished_at=T0)
+        )
+    return job.job_id
+
+
+def _status(env: Env, job_id: UUID) -> str:
+    with env.platform.sessions() as s:
+        return str(s.execute(select(jobs.c.status).where(jobs.c.id == job_id)).scalar_one())
+
+
+def test_a_retried_run_passes_the_same_checks_as_a_new_one(env: Env) -> None:
+    """#341: POST /jobs/{id}/retry on a FAILED RUN_EVALUATION is refused while another
+    evaluation is queued (409 JOB_ALREADY_RUNNING), then queued again once none is."""
+    failed = _failed_run(env)
+    other = env.post({"profile": "test", "policies": ["B1"]})
+    assert other.status_code == 202, other.text
+    refused = env.client.post(f"/api/v1/jobs/{failed}/retry")
+    assert refused.status_code == 409 and refused.json()["code"] == "JOB_ALREADY_RUNNING"
+    assert _status(env, failed) == JobStatus.FAILED.value
+
+    with env.platform.sessions.begin() as s:  # the other run ends
+        s.execute(
+            jobs.update()
+            .where(jobs.c.id == UUID(other.json()["id"]))
+            .values(status=JobStatus.CANCELLED.value)
+        )
+    retried = env.client.post(f"/api/v1/jobs/{failed}/retry")
+    assert retried.status_code == 200, retried.text
+    assert retried.json()["status"] == "QUEUED" and _status(env, failed) == "QUEUED"
+    again = env.client.post(f"/api/v1/jobs/{failed}/retry")  # no longer FAILED
+    assert again.status_code == 409 and again.json()["code"] == "INVALID_STATE_TRANSITION"
+
+
+def test_a_run_is_not_retried_onto_a_deployment_without_its_profile(env: Env) -> None:
+    """#341: an `eval` run that failed is not queued again where DELPHI_DATASET_PROFILES leaves
+    `eval` out (422, as POST /evaluations)."""
+    failed = _failed_run(env, profile="eval")
+    settings = env.platform.settings.model_copy(update={"dataset_profiles": "test,demo"})
+    env.client.app.state.platform = replace(env.platform, settings=settings)  # type: ignore[attr-defined]
+    refused = env.client.post(f"/api/v1/jobs/{failed}/retry")
+    assert refused.status_code == 422 and "DELPHI_DATASET_PROFILES" in refused.json()["detail"]
+    assert _status(env, failed) == JobStatus.FAILED.value
+
+
+def test_a_run_another_release_queued_fails_clearly(env: Env) -> None:
+    """#341, docs/22 §1: a run carrying a param this release does not know (queued by a newer
+    one, then rolled back) fails at once, naming the release and the param, and stores
+    nothing."""
+    with env.platform.sessions.begin() as s:
+        enqueue(
+            s,
+            env.platform.clock,
+            JobType.RUN_EVALUATION,
+            idempotency_key="newer",
+            params={"profile": "test", "policies": ["B1"], "seed": 7, "window_days": 10},
+            max_attempts=1,
+        )
+    job_id = env.run_next()
+    with env.platform.sessions() as s:
+        job = s.execute(select(jobs).where(jobs.c.id == job_id)).mappings().one()
+    assert job["status"] == JobStatus.FAILED.value
+    assert "abc1234" in job["error"] and "unknown params: window_days" in job["error"]
+    assert env.count() == 0

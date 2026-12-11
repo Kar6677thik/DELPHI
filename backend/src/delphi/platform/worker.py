@@ -82,17 +82,41 @@ class Heartbeats:
         return started and not self.stale()
 
 
-def run_job(queue: JobQueue, registry: JobRegistry, job: Job, worker_id: str) -> None:
-    """Run one claimed job to completion, renewing its lease in the background."""
+def run_job(
+    queue: JobQueue,
+    registry: JobRegistry,
+    job: Job,
+    worker_id: str,
+    *,
+    alive: Callable[[], None] | None = None,
+    alive_every_s: float | None = None,
+) -> None:
+    """Run one claimed job to completion, renewing its lease in the background.
+
+    ``alive`` is the slot's liveness beat (``Heartbeats.beat``). A handler runs synchronously in
+    its slot's thread, so the slot's loop cannot beat while a long job (an `eval` replay, #341)
+    runs: the background thread beats for it, at least every ``alive_every_s``, until the
+    handler returns. The slot is busy, not stuck; without the beat ``/health`` would go 503 and
+    the liveness probe would restart the worker in the middle of the job."""
     handler = registry.handlers[job.type]
     ctx = JobContext(job=job, queue=queue, worker_id=worker_id)
     done = threading.Event()
     period_s = queue.config.lease.total_seconds() / LEASE_RENEWALS_PER_PERIOD
+    tick_s = min(period_s, alive_every_s) if alive is not None and alive_every_s else period_s
 
     def renew() -> None:
-        while not done.wait(period_s):
-            if not queue.heartbeat(job, worker_id):
-                return  # lease lost: the job's outcome is no longer ours to write
+        owned, last_renewal = True, time.monotonic()
+        while not done.wait(tick_s):
+            if alive is not None:
+                alive()
+            if not owned or time.monotonic() - last_renewal < period_s - tick_s / 2:
+                continue
+            try:
+                # False: lease lost, the job's outcome is no longer ours to write.
+                owned = queue.heartbeat(job, worker_id)
+                last_renewal = time.monotonic()
+            except Exception as exc:  # a database blip: try again on the next tick
+                log.warning("job.lease_renewal_failed", job_id=str(job.id), exc_info=exc)
 
     renewer = threading.Thread(target=renew, name=f"lease-{job.id}", daemon=True)
     renewer.start()
@@ -184,12 +208,19 @@ def run_worker(
     heartbeats = Heartbeats(max_age_s=s.worker_heartbeat_max_age_s)
     worker = f"{socket.gethostname()}:{os.getpid()}"
 
-    def slot_step(lane: Lane, worker_id: str) -> Callable[[], bool]:
+    def slot_step(lane: Lane, name: str, worker_id: str) -> Callable[[], bool]:
         def step() -> bool:
             job = queue.claim(worker_id, registry.types(lane))
             if job is None:
                 return False
-            run_job(queue, registry, job, worker_id)
+            run_job(
+                queue,
+                registry,
+                job,
+                worker_id,
+                alive=lambda: heartbeats.beat(name),
+                alive_every_s=heartbeats.max_age_s / 3,
+            )
             return True
 
         return step
@@ -207,7 +238,7 @@ def run_worker(
     ):
         for i in range(count):
             name = f"{lane.value.lower()}-{i}"
-            loops.append((name, slot_step(lane, f"{worker}:{name}")))
+            loops.append((name, slot_step(lane, name, f"{worker}:{name}")))
 
     threads = [
         threading.Thread(

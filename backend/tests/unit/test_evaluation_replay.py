@@ -5,12 +5,14 @@ the customer, and identical outcomes for identical seeds."""
 from __future__ import annotations
 
 import dataclasses
+from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import pytest
 
-from delphi.evaluation.outcomes import Decision, FinalStatus
+from delphi.evaluation.chase import policy_ledger
+from delphi.evaluation.outcomes import Decision, FinalStatus, PaymentOutcome
 from delphi.evaluation.replay import B1, BankState, Inflow, PolicyDecision, PolicyView, replay
 from delphi.evaluation.stream import eval_stream, otp_would_pass, stream_truth
 from delphi.kb.model import KnowledgeBase
@@ -18,6 +20,7 @@ from delphi.platform.clock import VirtualClock
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.response_models import ResponseModels, load_response_models
+from delphi.sim.scenarios import ground_truth_key
 
 SEED = 7
 
@@ -185,3 +188,141 @@ def test_each_view_counts_a_payees_earlier_payments_as_a_full_scan_does(
         if n % 2 == 0:  # record half, as a policy that releases some would
             bank.record_payment(view)
             scan.setdefault(view.payee_account_id, []).append((view.initiated_at, view.customer_id))
+
+
+class _HoldOne:
+    """Holds one payment, releases every other, and keeps the views it was shown. It reads the
+    bank's money, as B1 does."""
+
+    name = "HOLD_ONE"
+    reads_money = True
+
+    def __init__(self, held: UUID) -> None:
+        self.held = held
+        self.views: dict[UUID, PolicyView] = {}
+
+    def decide(self, view: PolicyView, ask: object = None) -> PolicyDecision:
+        self.views[view.payment_id] = view
+        hold = view.payment_id == self.held
+        decision = Decision.HOLD_FOR_REVIEW if hold else Decision.RELEASE
+        return PolicyDecision(decision, view.initiated_at)
+
+
+def _release(
+    outcomes: Sequence[PaymentOutcome], held: UUID, at: datetime | None
+) -> list[PaymentOutcome]:
+    """The outcomes with ``held``'s case released at ``at`` (None: still held), as ``settle``
+    leaves them."""
+    return [
+        dataclasses.replace(
+            o, held_at=o.decided_at, resolved_at=at, final_status=FinalStatus.EXECUTED
+        )
+        if o.payment_id == held and at is not None
+        else o
+        for o in outcomes
+    ]
+
+
+def _a_released_hold_then_a_fraud(
+    dataset: Dataset, models: ResponseModels
+) -> tuple[Dataset, UUID, UUID, datetime]:
+    """A payer with a payment, then a fraud at least as large, the payer's opening balance set
+    so that its balance just before the fraud is exactly the fraud's amount while the earlier
+    payment stays held (the opening can be overdrawn: the payer's salary arrives before the
+    fraud). Released a second before the fraud, the earlier payment then leaves the
+    fraud unfunded. Returns that dataset, the earlier payment, the fraud and the release."""
+    stream = [i.payment for i in eval_stream(dataset)]
+    truth = stream_truth(dataset)
+    for fraud in stream:
+        if ground_truth_key(truth[fraud.id].scenario) == "GENUINE":
+            continue
+        release = fraud.initiated_at - timedelta(seconds=1)
+        earlier = [
+            p
+            for p in stream
+            if p.payer_account_id == fraud.payer_account_id
+            and p.initiated_at < release
+            and 0 < p.amount_paise <= fraud.amount_paise
+        ]
+        if not earlier:
+            continue
+        first, payer = earlier[-1].id, fraud.payer_account_id
+        # The payer's balance before the fraud, with the earlier payment held, shifted to the
+        # fraud's amount by the opening balance; kept if nothing else of the payer's changes.
+        policy = _HoldOne(first)
+        replay(dataset, policy, seed=SEED, models=models)
+        balances = dict(dataset.history.balances)
+        balances[payer] = balances.get(payer, 0) + fraud.amount_paise
+        balances[payer] -= policy.views[fraud.id].payer_balance_paise
+        shifted = _with_balances(dataset, balances)
+        check = _HoldOne(first)
+        replay(shifted, check, seed=SEED, models=models)
+        if check.views[fraud.id].payer_balance_paise == fraud.amount_paise:
+            return shifted, first, fraud.id, release
+    raise AssertionError("the test profile has no payer with a payment before a fraud")
+
+
+def _with_balances(dataset: Dataset, balances: dict[UUID, int]) -> Dataset:
+    history = dataclasses.replace(dataset.history, balances=balances)
+    return dataclasses.replace(dataset, history=history)
+
+
+def test_a_released_hold_debits_its_payer_when_its_case_releases_it(
+    dataset: Dataset, models: ResponseModels
+) -> None:
+    """#124 (the #430 review): a payer's held payment is released by its case, then the payer
+    makes a fraud its balance can no longer fund. Replayed with the release, the replay finds
+    the payer short, as the Chase ledger does, and both move no money for the fraud."""
+    shifted, held, fraud, release = _a_released_hold_then_a_fraud(dataset, models)
+    payments = {i.payment.id: i.payment for i in eval_stream(shifted)}
+    amount = payments[fraud].amount_paise
+
+    # Without the release (the replay before #124), the fraud looks funded to the replay.
+    unreleased = _HoldOne(held)
+    replay(shifted, unreleased, seed=SEED, models=models)
+    assert unreleased.views[fraud].payer_balance_paise == amount
+
+    policy = _HoldOne(held)
+    outcomes = replay(shifted, policy, seed=SEED, models=models, releases={held: release})
+    settled = _release(outcomes, held, release)
+    ledger, executed = policy_ledger(shifted, settled, payments, ())
+    assert str(held) in executed and executed[str(held)] == release
+    assert str(fraud) not in executed  # the Chase ledger finds the payer short
+    assert ledger.credit(str(fraud)) is None
+    # Both find the same balance just before the fraud: the fraud's amount less the release.
+    short = amount - payments[held].amount_paise
+    assert policy.views[fraud].payer_balance_paise == short
+    debit = next(
+        m
+        for m in ledger.moves(str(payments[held].payer_account_id), 0, 2**62)
+        if m.payment_id == str(held)
+    )
+    assert debit.balance_after_paise == short
+
+
+def test_a_release_applies_only_to_a_payment_the_run_held(
+    dataset: Dataset, kb: KnowledgeBase, models: ResponseModels
+) -> None:
+    """A release from an earlier pass for a payment this run released itself, or declined,
+    moves nothing more: the run's outcomes are the ones without it."""
+    plain = replay(dataset, _b1(kb), seed=SEED, models=models)
+    released = next(o for o in plain if o.decision is Decision.RELEASE)
+    late = {released.payment_id: released.decided_at + timedelta(hours=1)}
+    assert replay(dataset, _b1(kb), seed=SEED, models=models, releases=late) == plain
+
+
+def test_a_release_before_its_payment_or_outside_the_stream_is_refused(
+    dataset: Dataset, kb: KnowledgeBase, models: ResponseModels
+) -> None:
+    item = eval_stream(dataset)[0]
+    early = {item.payment.id: item.payment.initiated_at - timedelta(seconds=1)}
+    with pytest.raises(ValueError, match="before it was initiated"):
+        replay(dataset, _b1(kb), seed=SEED, models=models, releases=early)
+    with pytest.raises(ValueError, match="not in the stream"):
+        replay(
+            dataset,
+            _b1(kb),
+            seed=SEED,
+            models=models,
+            releases={uuid4(): item.payment.initiated_at},
+        )

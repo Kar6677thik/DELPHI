@@ -421,7 +421,7 @@
           "jobs"
         ],
         "summary": "Retry Job",
-        "description": "FAILED → QUEUED with fresh attempts. Retrying is naturally idempotent: a second call\nfinds the job no longer FAILED and gets 409.",
+        "description": "FAILED → QUEUED with fresh attempts. Retrying is naturally idempotent: a second call\nfinds the job no longer FAILED and gets 409. A `RUN_EVALUATION` passes the same admission\nas `POST /evaluations` (#341): 422 for a profile this deployment does not generate, 409\n`JOB_ALREADY_RUNNING` while another evaluation is queued or running.",
         "operationId": "retry_job_api_v1_jobs__job_id__retry_post",
         "parameters": [
           {
@@ -7693,6 +7693,7 @@
           "ACCOUNT_REVIEW_SWEEP",
           "PROBE_YIELD_DAILY",
           "RETENTION_SWEEP",
+          "BACKGROUND_PRUNE",
           "AUDIT_VERIFY"
         ],
         "title": "JobType",

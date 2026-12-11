@@ -67,6 +67,9 @@ class EvaluationConfig(BaseModel):
 
     bootstrap: BootstrapConfig
     replay_seed: int
+    # docs/22 §3: how many times a policy that reads the bank's money may be replayed before its
+    # queue's releases must stop changing.
+    max_replay_passes: int = Field(gt=0)
     label_coverage_days: float = Field(gt=0)
     queue: QueueConfig
     chase: ChaseConfig

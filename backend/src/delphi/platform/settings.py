@@ -12,7 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from delphi.platform.auth_sessions import SessionPolicy
@@ -199,6 +199,15 @@ class Settings(BaseSettings):
     # Retention (docs/17 §6).
     outbox_retention_h: int = Field(default=24, ge=1, le=24 * 30)
     idempotency_retention_h: int = Field(default=24, ge=1, le=24 * 30)
+    # BACKGROUND_PRUNE (docs/14 §8, docs/17 §6, #379): how long a background live session keeps
+    # its Guardian session, probe runs, shadow evaluations, telemetry and ground truth. At least
+    # the probe-yield range (2 × (recent + baseline) days, checked below), so the drift detector
+    # keeps every run it reads. Sessions pruned per transaction and per hourly run, and each
+    # statement's timeout.
+    background_retention_days: int = Field(default=90, ge=1, le=3_650)
+    background_prune_batch: int = Field(default=500, ge=1, le=5_000)
+    background_prune_max_per_run: int = Field(default=10_000, ge=1, le=200_000)
+    background_prune_statement_timeout_ms: int = Field(default=30_000, ge=100, le=600_000)
     # Probe-yield drift, PROBE_YIELD_DEGRADED (docs/12 §5).
     yield_recent_days: int = Field(default=7, ge=1, le=90)
     yield_baseline_days: int = Field(default=28, ge=1, le=365)
@@ -239,6 +248,23 @@ class Settings(BaseSettings):
             msg = "must be a PostgreSQL URL (postgresql://user:password@host:port/db)"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _retention_covers_probe_yield(self) -> Settings:
+        # PROBE_YIELD_DAILY rebuilds its range from the probe runs (docs/12 §5): a shorter
+        # retention would delete runs it still reads.
+        needed = 2 * (self.yield_recent_days + self.yield_baseline_days)
+        if self.background_retention_days < needed:
+            msg = (
+                f"background_retention_days must be at least {needed}: the probe-yield range,"
+                " 2 × (yield_recent_days + yield_baseline_days)"
+            )
+            raise ValueError(msg)
+        return self
+
+    @property
+    def background_retention(self) -> timedelta:
+        return timedelta(days=self.background_retention_days)
 
     @property
     def queue_config(self) -> QueueConfig:

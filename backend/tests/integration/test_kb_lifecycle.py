@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -25,11 +26,14 @@ from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
 from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_drafts
+from delphi.scout.run import new_items_since_last_run
+from delphi.scout.tables import scout_runs
 from delphi.sensing.api import model_hypotheses
 from delphi.sensing.artifacts import ArtifactKind, TrainedModel, store_artifact
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
+from .test_scout_queue import _decided
 
 KB = "/api/v1/kb/versions"
 MINIMUM = 200  # kb/engine.yaml scout.shadow_min_sessions (not DEMO)
@@ -696,6 +700,48 @@ def test_a_promotion_during_a_scout_run_never_gives_a_duplicate_candidate(
         runs = list(conn.execute(text("SELECT n_clusters FROM delphi.scout_runs")).scalars())
     assert drafts == ["PROMOTED"]
     assert sorted(runs) == [0, 1]  # the fixture's run found the cluster; this one wrote none
+
+
+def test_a_run_that_saw_a_promotion_mid_run_is_no_auto_trigger_checkpoint(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """A run whose re-check finds ACTIVE changed may leave a cluster to the next run. Its items
+    entered before it started, so counting from its start would never count them toward an
+    automatic run (#119, #432 review). Such a run records `active_changed` and the trigger then
+    counts in the lookback; the next run that sees no change is the checkpoint again."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    assert _post(as_user(), f"{DRAFTS}/{candidate}/promote").status_code == 200
+    with env.sessions() as s:
+        before = get_version(s, env.kb_version_id)  # what the run read before the promotion
+        assert before is not None
+        stale = before.kb
+        current = active_version(s)
+        assert current is not None
+        threshold = current.kb.config.scout.auto_trigger_new_items
+    for minute in range(threshold):  # waiting in the queue before the run starts
+        _decided(env, unexplained=True, minutes=10 + minute)
+    env.clock.advance(timedelta(hours=1))
+    with env.sessions.begin() as s:
+        changed = run_scout(s, env.clock, stale, max_items=500)
+    with env.sessions() as s:
+        assert new_items_since_last_run(s, current.kb, env.clock.now()) == threshold
+    env.clock.advance(timedelta(minutes=1))
+    with env.sessions.begin() as s:
+        settled = run_scout(s, env.clock, current.kb, max_items=500)
+    with env.sessions() as s:
+        assert new_items_since_last_run(s, current.kb, env.clock.now()) == 0
+    with env.owner.connect() as conn:
+        flags = dict(
+            conn.execute(
+                select(scout_runs.c.id, scout_runs.c.params["active_changed"].as_boolean())
+            ).all()
+        )
+    assert flags[changed] is True and flags[settled] is False
 
 
 def _active_moves_on(env: Env) -> int:  # noqa: F811

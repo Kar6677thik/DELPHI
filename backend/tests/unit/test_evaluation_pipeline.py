@@ -4,9 +4,10 @@ its holds worked through the queue (§3), and the report states every target (§
 from __future__ import annotations
 
 import math
-from datetime import date
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -15,13 +16,22 @@ from delphi.cli import main
 from delphi.engine import compile_profile
 from delphi.evaluation import pipeline as pipeline_module
 from delphi.evaluation.config import load_evaluation_config
-from delphi.evaluation.outcomes import FinalStatus
-from delphi.evaluation.pipeline import CASE, Evaluation, evaluate, evaluate_dataset, investigation
+from delphi.evaluation.outcomes import Decision, FinalStatus, LabelRecord, PaymentOutcome
+from delphi.evaluation.pipeline import (
+    CASE,
+    Evaluation,
+    evaluate,
+    evaluate_dataset,
+    investigation,
+    released,
+    settle_to_fixed_point,
+)
 from delphi.evaluation.queue import DISPOSITION_LABEL, QUEUED_DECISIONS, evidence_keys
 from delphi.kb.model import KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.response_models import load_response_models
+from delphi.sim.scenarios import ScenarioType
 
 SEED = 7
 POLICIES = {"B1", "B2", "DELPHI", "DELPHI-myopic", "DELPHI-no-active"}
@@ -228,3 +238,68 @@ def test_a_failed_run_leaves_the_earlier_report_whole(
         main(["evaluate", "--profile", "test", "--workers", "1", "--out", str(out)])
     assert out.read_text(encoding="utf-8") == "# The earlier report"
     assert [p.name for p in out.parent.iterdir()] == ["evaluation.md"]  # no temporary left
+
+
+def _held_outcome(n: int, resolved: datetime | None) -> PaymentOutcome:
+    at = datetime(2026, 7, 1, tzinfo=UTC)
+    return PaymentOutcome(
+        payment_id=UUID(int=n),
+        customer_id=UUID(int=100 + n),
+        vulnerable=False,
+        amount_paise=1000,
+        scenario=ScenarioType.GENUINE_ROUTINE,
+        otp_would_pass=True,
+        decision=Decision.HOLD_FOR_REVIEW,
+        decided_at=at,
+        final_status=FinalStatus.EXECUTED if resolved else FinalStatus.HELD,
+        held_at=at,
+        resolved_at=resolved,
+    )
+
+
+class _Passes:
+    """A fake queue and replay: pass ``k`` releases the holds ``releases[k]`` (by payment
+    number), each an hour in; the replays seen are kept."""
+
+    def __init__(self, releases: list[set[int]]) -> None:
+        self.releases = releases
+        self.passes = 0
+        self.replayed: list[dict[UUID, datetime]] = []
+
+    def settle(self, name: str, outcomes: Any) -> tuple[list[PaymentOutcome], list[LabelRecord]]:
+        out = self.releases[min(self.passes, len(self.releases) - 1)]
+        self.passes += 1
+        hour = datetime(2026, 7, 1, 1, tzinfo=UTC)
+        return [_held_outcome(n, hour if n in out else None) for n in range(3)], []
+
+    def again(self, releases: Any) -> tuple[PaymentOutcome, ...]:
+        self.replayed.append(dict(releases))
+        return ()
+
+
+def test_a_policy_that_reads_no_money_settles_once() -> None:
+    fake = _Passes([{0}])
+    done, _ = settle_to_fixed_point("B2", (), fake.settle, None, max_passes=5)
+    assert fake.passes == 1 and released(done).keys() == {UUID(int=0)}
+
+
+def test_a_policy_that_reads_money_is_replayed_until_its_releases_stop_changing() -> None:
+    """docs/22 §3, #124: replayed with releases R, its queue must release R."""
+    fake = _Passes([{0}, {0, 1}, {0, 1}])
+    done, _ = settle_to_fixed_point("B1", (), fake.settle, fake.again, max_passes=5)
+    assert [set(r) for r in fake.replayed] == [{UUID(int=0)}, {UUID(int=0), UUID(int=1)}]
+    assert released(done) == fake.replayed[-1]
+    assert fake.passes == 3
+
+
+def test_a_policy_with_no_release_is_not_replayed() -> None:
+    fake = _Passes([set()])
+    settle_to_fixed_point("B1", (), fake.settle, fake.again, max_passes=5)
+    assert fake.replayed == [] and fake.passes == 1
+
+
+def test_releases_that_never_settle_fail_the_run() -> None:
+    fake = _Passes([{0}, {1}, {0}, {1}])
+    with pytest.raises(RuntimeError, match="still changed after 3 replays"):
+        settle_to_fixed_point("B1", (), fake.settle, fake.again, max_passes=3)
+    assert len(fake.replayed) == 2

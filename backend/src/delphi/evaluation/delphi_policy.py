@@ -126,6 +126,7 @@ class Delphi:
     active: bool = True
     explore: bool = True
     _active_sessions: dict[UUID, list[datetime]] = field(default_factory=dict)
+    reads_money = False  # no probe reads a balance or the pairs paid (docs/22 §2)
 
     @staticmethod
     def myopic(kb: KnowledgeBase, profile: CompiledProfile, **kw: Any) -> Delphi:

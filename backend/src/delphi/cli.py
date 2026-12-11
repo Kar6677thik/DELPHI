@@ -99,6 +99,7 @@ from delphi.sim.customer import LiveCustomer
 from delphi.sim.dataset import generate_dataset
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.jobs import register_sim_jobs
+from delphi.sim.prune import register_prune_job
 from delphi.sim.reset import register_reset_job
 from delphi.sim.response_models import (
     GENERATED_FILE,
@@ -411,6 +412,7 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         git_sha=settings.version,
+        allowed_profiles=settings.allowed_dataset_profiles,
     )
     register_learning_jobs(
         registry,
@@ -501,6 +503,16 @@ def worker_registry(
     )
     orphans = None
     if settings.simulation_enabled:
+        # with the background payments it prunes (#379)
+        register_prune_job(
+            registry,
+            sim_engine=sim_engine,
+            clock=platform.clock,
+            retention=settings.background_retention,
+            batch=settings.background_prune_batch,
+            max_per_run=settings.background_prune_max_per_run,
+            statement_timeout_ms=settings.background_prune_statement_timeout_ms,
+        )
         orphans = partial(
             submit_orphans,
             sim_engine,
