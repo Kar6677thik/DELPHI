@@ -133,7 +133,11 @@ memory (doc 23 §4), runs only `test`.
   - A policy is shown a `PolicyView` of bank-visible fields only, and returns its decision.
   - A release executes when the payer can fund it. An unfunded release moves no money but still
     counts as not stopped.
-  - A hold is HELD from the decision time until the queue (§3, #124) settles it.
+  - A hold is HELD from the decision time until the queue (§3, #124) settles it. A hold the
+    queue releases executes at its `resolved_at`, if its payer can fund it then, as the
+    policy's ledger books it (§4). The replay learns the releases from the queue, so they are
+    handed back to it (`replay(…, releases=…)`): a release executes only if that run held the
+    payment too, ordered among same-instant payments by its place in the stream.
 - **Output:** one `PaymentOutcome` per stream payment (`delphi.evaluation.outcomes`).
 - **Sensing** (`delphi.evaluation.sensing`, step 2): the prior and anomaly models are trained
   in memory through `TRAIN_SENSING`'s own `prior_data` core.
@@ -225,9 +229,27 @@ in `evaluation/config.yaml`:
 - **The investigator's decision:** DELPHI's investigator overrules the recommendation from the
   payment's own stream, `keyed_rng(seed, "eval", payment_id, "investigator")`.
 - **Outcomes:**
-  - a RELEASE disposition executes the payment;
+  - a RELEASE disposition executes the payment at `resolved_at`: it debits the payer then, if
+    the payer can fund it, in the policy's replay and in its ledger alike (#124);
   - CONFIRM_FRAUD declines it;
   - a case not finished when the run ends stays HELD and unresolved.
+- **Releases and the replay** (#124): the queue runs after a policy's replay, but a released
+  hold's debit changes the payer's money from `resolved_at` on, and so what the replay meets
+  later. How that is closed, from the options:
+  - *the queue inside the replay* (each case worked as the replay reaches it): exact, but the
+    evidence oracle would move into the replay workers, which #302 moved out for memory;
+  - *replaying to a fixed point* (chosen): the releases are handed back to the replay, and the
+    queue run again, until a replay with releases R gives a queue that releases R. Only a
+    policy whose decisions read the bank's money (`Policy.reads_money`: B1, through the pairs
+    already paid) can decide differently, so only it is replayed again, in the parent
+    (`pipeline.settle_to_fixed_point`). B2 and DELPHI read neither a balance nor the pairs
+    paid, so their first replay is final, and their ledger books the releases. More than
+    `max_replay_passes` (`evaluation/config.yaml`) passes is an error, not a result;
+  - *one feedback pass*: cheaper, but its decisions would not match its releases.
+
+  Then a payer with a released hold and a later payment the balance can no longer fund is short
+  in the replay and in the ledger alike. A released hold still adds nothing to the payee's
+  earlier payments in later views (`payee_earlier_payments`); that is a separate gap.
 - **Labels:** every disposition gives an `INVESTIGATOR_DISPOSITION` label, and a coercion or
   denial answer gives an `OUTREACH_CONFIRMED` label. Both are known when the case is disposed,
   in every policy: the baselines' coverage is limited by their backlog.

@@ -13,7 +13,11 @@ The steps are the modules' own; this joins them in the docs/22 §1 order:
    - DELPHI and its ablations follow the planner, in SLA-then-expected-loss order, from the
      session's posterior;
 5. ``settle``: released holds execute, confirmed frauds are declined, and each disposition
-   gives its labels;
+   gives its labels. A released hold debits its payer when its case releases it. For a policy
+   whose decisions read the bank's money (B1), that changes what it decides later, so it is
+   replayed again with its releases, and steps 4–5 run again, until the releases stop changing
+   (``settle_to_fixed_point``). The other policies read no money: their first pass is final;
+   their ledger books the releases in step 6;
 6. ``chase_policy``: Chase and the manual baseline on every executed fraud with a complaint
    (``delphi.evaluation.chase``), on the policy's ledger;
 7. ``evaluate_policy``: the §4 metrics with cluster-bootstrap CIs;
@@ -42,9 +46,9 @@ from delphi.evaluation.chase import chase_policy, chase_world, history_tail
 from delphi.evaluation.config import EvaluationConfig
 from delphi.evaluation.delphi_policy import Delphi
 from delphi.evaluation.evidence import build_oracle
-from delphi.evaluation.harness import WORKERS, run_and_finish
+from delphi.evaluation.harness import WORKERS, Again, run_and_finish
 from delphi.evaluation.metrics import Estimate, evaluate_policy
-from delphi.evaluation.outcomes import LabelRecord, PaymentOutcome
+from delphi.evaluation.outcomes import FinalStatus, LabelRecord, PaymentOutcome
 from delphi.evaluation.queue import (
     QUEUED_DECISIONS,
     EvidenceOracle,
@@ -58,7 +62,7 @@ from delphi.evaluation.queue import (
     run_queue,
     settle,
 )
-from delphi.evaluation.replay import B1, B2, Policy
+from delphi.evaluation.replay import B1, B2, Policy, Releases
 from delphi.evaluation.report import Reproducibility, render_report
 from delphi.evaluation.sensing import HarnessSensing, train_and_score
 from delphi.evaluation.stream import eval_stream
@@ -163,7 +167,10 @@ class _Finish:
     tail: tuple[LedgerMove, ...]  # the history's last ledger entries (``history_tail``)
     labels: LabelConfig
 
-    def __call__(self, name: str, outcomes: tuple[PaymentOutcome, ...]) -> _Finished:
+    def settle(
+        self, name: str, outcomes: tuple[PaymentOutcome, ...]
+    ) -> tuple[list[PaymentOutcome], list[LabelRecord]]:
+        """Steps 4–5: the policy's holds worked through its queue, and settled."""
         held = {o.payment_id for o in outcomes if o.decision in QUEUED_DECISIONS}
         oracle = build_oracle(self.dataset, self.kb, self.models, seed=self.seed, payments=held)
         prior = sensing_prior(self.guardian, self.sensing)
@@ -173,7 +180,18 @@ class _Finish:
         resolutions = run_queue(
             held_payments(outcomes, prior), investigate, order, self.config.queue, until=self.until
         )
-        done, given = settle(outcomes, resolutions)
+        return settle(outcomes, resolutions)
+
+    def __call__(
+        self, name: str, outcomes: tuple[PaymentOutcome, ...], again: Again | None
+    ) -> _Finished:
+        done, given = settle_to_fixed_point(
+            name,
+            outcomes,
+            self.settle,
+            again,
+            max_passes=self.config.max_replay_passes,
+        )
         settled = tuple(done)
         chases = chase_policy(
             self.dataset,
@@ -195,6 +213,51 @@ class _Finish:
             chases=chases,
         )
         return _Finished(settled, tuple(given), results)
+
+
+def released(settled: Collection[PaymentOutcome]) -> dict[UUID, datetime]:
+    """The holds a policy's queue released, and when (docs/22 §3)."""
+    return {
+        o.payment_id: o.resolved_at
+        for o in settled
+        if o.held_at is not None
+        and o.resolved_at is not None
+        and o.final_status is FinalStatus.EXECUTED
+    }
+
+
+Settle = Callable[[str, tuple[PaymentOutcome, ...]], tuple[list[PaymentOutcome], list[LabelRecord]]]
+
+
+def settle_to_fixed_point(
+    name: str,
+    outcomes: tuple[PaymentOutcome, ...],
+    settle: Settle,
+    again: Again | None,
+    *,
+    max_passes: int,
+) -> tuple[list[PaymentOutcome], list[LabelRecord]]:
+    """Steps 4–5 until the replay and the queue agree (docs/22 §3, #124). A released hold debits
+    its payer when its case releases it; for a policy whose decisions read the bank's money
+    (``again`` is given), that can change its later decisions, so it is replayed with the
+    releases, and its queue run again, until a replay with releases ``R`` gives a queue that
+    releases ``R``. Then the money the replay moved is the money the policy's ledger books."""
+    done, given = settle(name, outcomes)
+    if again is None:
+        return done, given
+    replayed_with: Releases = {}
+    for _ in range(max_passes - 1):
+        now = released(done)
+        if now == replayed_with:
+            return done, given
+        outcomes = again(now)
+        replayed_with = now
+        done, given = settle(name, outcomes)
+    if released(done) == replayed_with:
+        return done, given
+    raise RuntimeError(
+        f"{name}: the queue's releases still changed after {max_passes} replays (docs/22 §3)"
+    )
 
 
 def evaluate_dataset(
