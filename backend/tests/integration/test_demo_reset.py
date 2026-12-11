@@ -28,9 +28,10 @@ from delphi.platform.locks import (
     DEMO_RESET_LOCK_KEY,
     PROBE_YIELD_LOCK_KEY,
 )
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
-from delphi.sim.bank import accounts, ledger_entries, sim_schedule
+from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
 from delphi.sim.delivery import deliver_labels
 from delphi.sim.jobs import register_sim_jobs
@@ -40,6 +41,7 @@ from delphi.sim.truth import label_schedule
 
 from ._db import engine_as, pending_on_advisory_lock, upgrade
 from .test_demo_story import (
+    MAX_TICKS,
     WORKER,
     Bank,
     _client,
@@ -687,3 +689,53 @@ def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None
     assert kept == [day - timedelta(days=1)]
     assert refresh.status == JobStatus.QUEUED
     assert job["result"]["probe_yield_refresh_job"] == str(refresh.id)
+
+
+def test_a_tick_redone_after_a_reset_makes_no_payments(seeded: Bank, kb: KnowledgeBase) -> None:
+    """#385: a reset deletes what a tick made but not its job. Redone after the reset, the tick
+    makes nothing, instead of replaying traffic from before the reset into the reset bank; a
+    tick queued after the reset makes its payments as usual."""
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=lambda payment_id: payment_id,
+    )
+    traffic = registry.handlers[JobType.SIM_TICK].background
+    assert traffic is not None
+
+    def tick() -> tuple[UUID, list[UUID]]:
+        for _ in range(MAX_TICKS):
+            seeded.clock.advance(SIM_TICK_EVERY)
+            with seeded.sessions.begin() as s:
+                job = enqueue(s, seeded.clock, JobType.SIM_TICK, idempotency_key=str(uuid4()))
+            with seeded.sim.begin() as conn:
+                made = traffic.make(conn, job.job_id, seeded.clock)
+            if made:
+                return job.job_id, made
+        raise AssertionError(f"no tick in {MAX_TICKS} made a background payment")
+
+    def in_bank(ids: list[UUID]) -> int:
+        with seeded.sim.connect() as conn:
+            return int(
+                conn.execute(
+                    select(func.count()).select_from(payments).where(payments.c.id.in_(ids))
+                ).scalar_one()
+            )
+
+    def redo(job_id: UUID) -> list[UUID]:
+        with seeded.sim.begin() as conn:
+            return traffic.make(conn, job_id, seeded.clock)
+
+    job_id, made = tick()
+    assert redo(job_id) == made  # redone after it committed: the same payments, found
+    seeded.clock.advance(timedelta(seconds=1))
+    assert _reset(seeded)["status"] == JobStatus.SUCCEEDED
+    assert in_bank(made) == 0
+    assert redo(job_id) == []
+    assert in_bank(made) == 0
+    _, after = tick()  # queued after the reset
+    assert in_bank(after) == len(after) > 0

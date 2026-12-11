@@ -94,6 +94,7 @@ from delphi.sensing.config import load_sensing_config
 from delphi.sensing.jobs import register_sensing_jobs
 from delphi.sensing.mule_scores import MuleSweepLimits
 from delphi.sim.api import PROFILES, dataset_exists, request_dataset, scripted_priors
+from delphi.sim.background import submit_orphans
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.dataset import generate_dataset
 from delphi.sim.generator_config import load_generator_config
@@ -363,6 +364,9 @@ class WorkerParts:
     sim_engine: Engine | None = None
     guardian: WorkerGuardian | None = None
     free_pool: Callable[[], None] | None = None
+    # With the background payments: submit those a tick left without a session (#385). Called
+    # once the Guardian runner has started.
+    submit_orphans: Callable[[], list[UUID]] | None = None
 
     def close(self) -> None:
         if self.guardian is not None:
@@ -495,7 +499,16 @@ def worker_registry(
         timeout_s=settings.demo_reset_timeout_s,
         drop_sessions=guardian.abandon,
     )
-    return WorkerParts(registry, sim_engine, guardian, free_pool)
+    orphans = None
+    if settings.simulation_enabled:
+        orphans = partial(
+            submit_orphans,
+            sim_engine,
+            guardian.submit,
+            batch=settings.sim_orphan_submit_batch,
+            limit=settings.sim_orphan_submit_max,
+        )
+    return WorkerParts(registry, sim_engine, guardian, free_pool, orphans)
 
 
 def _outreach_recorder(platform: Platform) -> Callable[[UUID, str], None]:
@@ -530,6 +543,8 @@ def _worker(settings: Settings) -> int:
         )
         if parts.guardian is not None:
             parts.guardian.start()
+            if parts.submit_orphans is not None:
+                parts.submit_orphans()  # after the resumed sessions: none of theirs is an orphan
             # Stop the session tasks when asked to stop, before the platform's pool closes.
             threading.Thread(
                 target=_on_stop, args=(stop, parts.guardian.stop), name="guardian-stop", daemon=True

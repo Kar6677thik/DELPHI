@@ -575,6 +575,22 @@ to the worker's Guardian runner (runner `WORKER`, mode `AUTOPLAY`, doc 08 §2), 
 customer answers from the payment's ground truth. A tick redone after it committed finds its
 payments and submits them again; the runner keeps one session per payment. The worker wires
 step 2 only when the simulator is enabled. Before a dataset is seeded, a tick makes none.
+Two follow-ups (#385):
+- **A redo after a demo reset makes none.** The reset (§10) deletes what the tick's first
+  attempt made, but not its job, so a retry would make the same payments again, replaying
+  traffic from before the reset into the reset bank. When a reset's audit row (`DEMO_RESET`,
+  written in the reset's transaction) is later than the tick's job was queued, and none of the
+  tick's payments is in the bank, step 2 makes nothing. It checks after looking for the
+  payments, so a reset that committed before the lookup is seen. One that commits later
+  either waits for the tick's transaction (and a redo of the tick then sees it), or locks its
+  tables first, and the tick's writes wait for it and land after it.
+- **Orphaned payments.** A tick that commits its payments and then fails before it submits
+  them all (its retries spent, or the worker stopped in between) leaves them
+  `PENDING_GUARDIAN` with no session, and the runner resumes sessions, not payments. So at
+  its start, once its runner has resumed its sessions, the worker submits the `SIM_LIVE`
+  payments still `PENDING_GUARDIAN` with no session, in id order:
+  `DELPHI_SIM_ORPHAN_SUBMIT_BATCH` (50) per read, at most `DELPHI_SIM_ORPHAN_SUBMIT_MAX`
+  (200) in all. One another runner starts meanwhile is left to it.
 - **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
   `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
   `rate_per_10k` (§4).
@@ -598,7 +614,9 @@ step 2 only when the simulator is enabled. Before a dataset is seeded, a tick ma
   check runs before the first write, so it writes nothing.
 - **What it writes.** The payment is written `PENDING_GUARDIAN` with origin `SIM_LIVE`. Its
   telemetry comes from the scenario's targets (§5.1), and its scenario instance and
-  `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
+  `payment_truth` are written alongside. Every row is created at the tick's clock read, so a
+  seed that commits during the tick is before all of them (#385). Every id is keyed by the
+  payment id, and every draw
   comes from the caller's stream, so a redone tick makes the same payments.
 
 The CFCFRMS tickets (§9) are settled by `CHASE_RETRACE`, not here: it acknowledges the tickets

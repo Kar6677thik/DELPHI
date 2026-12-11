@@ -57,7 +57,7 @@ from delphi.probes.api import (
     passive_fetchers,
 )
 from delphi.sim import api as bank
-from delphi.sim.background import LIVE_ORIGIN
+from delphi.sim.background import LIVE_ORIGIN, submit_orphans
 from delphi.sim.bank import payments
 from delphi.sim.catalog import datasets
 from delphi.sim.customer import LiveCustomer
@@ -319,6 +319,54 @@ def test_sim_tick_makes_background_payments_the_worker_decides(
             conn.execute(select(payments.c.origin).where(payments.c.id.in_(made))).scalars()
         )
     assert origins == {LIVE_ORIGIN}
+
+
+def test_the_worker_submits_the_payments_a_tick_left_without_a_session(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """#385: ticks that committed their payments and died before submitting them leave them
+    PENDING_GUARDIAN with no session; the worker's start submits them, in id order, in
+    reads of ``batch``, at most ``limit``, and each is decided as any background payment."""
+    guardian, _ = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=guardian.submit,
+    )
+    traffic = registry.handlers[JobType.SIM_TICK].background
+    assert traffic is not None
+    made: list[UUID] = []
+    for _ in range(MAX_TICKS):
+        seeded.clock.advance(SIM_TICK_EVERY)
+        with seeded.sim.begin() as conn:  # committed, then the tick died: never submitted
+            made += traffic.make(conn, uuid4(), seeded.clock)
+        if len(made) >= 2:
+            break
+    assert len(made) >= 2, "the ticks made too few background payments"
+    orphans = sorted(made, key=str)  # PostgreSQL orders uuids as their text does
+    guardian.start()
+    try:
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=1) == orphans[:1]
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=100) == orphans[1:]
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=100) == []
+        with seeded.sessions() as s:
+            started = dict(
+                s.execute(
+                    select(guardian_sessions.c.payment_id, guardian_sessions.c.id).where(
+                        guardian_sessions.c.payment_id.in_(made)
+                    )
+                ).all()
+            )
+        assert set(started) == set(made)
+        decided = [_decided(seeded, session_id) for session_id in started.values()]
+    finally:
+        guardian.stop()
+    for d in decided:
+        assert d["runner"] == Runner.WORKER and d["mode"] == SessionMode.AUTOPLAY
 
 
 def test_s1_autoplay_reaches_the_protective_hold(seeded: Bank, kb: KnowledgeBase) -> None:

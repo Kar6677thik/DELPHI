@@ -56,6 +56,7 @@ from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
 from delphi.sim.truth import label_schedule
 
+RESET_ACTION = "DEMO_RESET"  # the reset's audit action, written in its transaction
 KB_V1_ID = 1  # `delphi migrate` inserts KB v1 first (docs/07 §1)
 _MS_PER_S = 1000
 
@@ -360,7 +361,7 @@ class DemoResetJob:
                 self.clock,
                 actor_type=ActorType.JOB,
                 actor_id=str(ctx.job.id),
-                action="DEMO_RESET",
+                action=RESET_ACTION,
                 entity_type="dataset",
                 entity_id=str(marker.dataset_id),
                 payload=result,
