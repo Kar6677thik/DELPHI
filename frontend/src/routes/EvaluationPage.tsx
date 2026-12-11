@@ -332,7 +332,9 @@ export function EvaluationPage() {
               <button
                 type="button"
                 className="rounded-full border border-control px-4 py-1.5 text-[13px] text-soft transition-colors hover:border-soft hover:text-ink disabled:opacity-50"
-                disabled={runs.isFetchingNextPage}
+                // Not while the list refetches: fetching the next page would cancel the refetch
+                // and append to a stale first page, missing a newer run (#453 review).
+                disabled={runs.isFetching}
                 onClick={() => {
                   void runs.fetchNextPage();
                 }}

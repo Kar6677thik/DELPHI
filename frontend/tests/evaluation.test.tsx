@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it, vi } from 'vitest';
 
-import type { EvaluationView } from '../src/api/evaluation';
+import { EVALUATION_QUERY_KEY, type EvaluationView } from '../src/api/evaluation';
 import type { JobView } from '../src/api/types';
 import { cell, figure } from '../src/routes/EvaluationPage';
 import { problem, setMockSession } from './mocks/handlers';
@@ -12,6 +12,7 @@ import { renderApp } from './renderApp';
 const RUN = '01930000-0000-7000-8000-0000000e0001';
 const NEW_RUN = '01930000-0000-7000-8000-0000000e0002';
 const OLD_RUN = '01930000-0000-7000-8000-0000000e0000';
+const LATEST_RUN = '01930000-0000-7000-8000-0000000e0003';
 const JOB = '01930000-0000-7000-8000-0000000j0001';
 
 function estimate(value: number | 'inf' | null, low = value, high = value) {
@@ -271,6 +272,65 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
     });
     expect(picker).toHaveValue(RUN);
     expect(screen.queryByText('Could not load older runs')).toBeNull();
+  });
+
+  it('does not load older runs over a refetch of the list (#453 review)', async () => {
+    setMockSession('viewer');
+    let refetched = false;
+    let refetching = false;
+    let release: () => void = () => undefined;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    server.use(
+      http.get('/api/v1/evaluations', async ({ request }) => {
+        if (new URL(request.url).searchParams.get('cursor') === 'older') {
+          return HttpResponse.json({
+            items: [summary(run(OLD_RUN, ['B1', 'B2', 'DELPHI']))],
+            next_cursor: null,
+          });
+        }
+        if (!refetched) {
+          return HttpResponse.json({
+            items: [summary(run(NEW_RUN)), summary(run())],
+            next_cursor: 'older',
+          });
+        }
+        refetching = true;
+        await held; // the refetch is still going when Load older runs is clicked
+        return HttpResponse.json({
+          items: [summary(run(LATEST_RUN)), summary(run(NEW_RUN)), summary(run())],
+          next_cursor: 'older',
+        });
+      }),
+      http.get('/api/v1/evaluations/:id', ({ params }) =>
+        HttpResponse.json(run(String(params.id))),
+      ),
+    );
+    const { user, queryClient } = renderApp('/evaluation');
+    const picker = await screen.findByRole('combobox', { name: 'Run' });
+    expect(within(picker).getAllByRole('option')).toHaveLength(2);
+    // A run finishes elsewhere: the list is refetched, and a newer run is on its first page.
+    refetched = true;
+    void queryClient.invalidateQueries({ queryKey: EVALUATION_QUERY_KEY });
+    await vi.waitFor(() => {
+      expect(refetching).toBe(true);
+    });
+    // Clicked mid-refetch, the button must not cancel it and append to the stale first page.
+    await user.click(screen.getByRole('button', { name: 'Load older runs' }));
+    release();
+    await vi.waitFor(() => {
+      const ids = within(picker)
+        .getAllByRole('option')
+        .map((option) => option.getAttribute('value'));
+      expect(ids).toContain(LATEST_RUN);
+    });
+    expect(picker).toHaveValue(LATEST_RUN);
+    await user.click(screen.getByRole('button', { name: 'Load older runs' }));
+    await vi.waitFor(() => {
+      expect(within(picker).getAllByRole('option')).toHaveLength(4);
+    });
+    expect(picker).toHaveValue(LATEST_RUN);
   });
 
   it('says when the run’s job cannot be read, and reads it again on request (#331)', async () => {
