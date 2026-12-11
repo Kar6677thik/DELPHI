@@ -125,7 +125,10 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 
 `ChaseView` carries `ETag: "<version>"` on create, read and lien approval, so a client can tell
 it changed. The Chase actions take no `If-Match`: lien approval is guarded by `Idempotency-Key`,
-and release and close by the lien's or the operation's state. While a demo reset is queued or
+and release and close by the lien's or the operation's state. A start from a complaint that
+already has an OPEN chase answers 409 `INVALID_STATE_TRANSITION` (#408, doc 10 §1); so does one
+that waits longer than `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000) behind another start for the
+same complaint, with `Retry-After`. While a demo reset is queued or
 running, the four writes answer 409 `INVALID_STATE_TRANSITION` to a new request (#393, doc 14
 §10). One that arrives while the reset holds its locks waits for it first (lock 66, doc 17 §4),
 then checks: 409 if the job is still marked running, or it runs as usual if the job has
