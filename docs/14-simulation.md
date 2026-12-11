@@ -601,6 +601,26 @@ step 2 only when the simulator is enabled. Before a dataset is seeded, a tick ma
   `payment_truth` are written alongside. Every id is keyed by the payment id, and every draw
   comes from the caller's stream, so a redone tick makes the same payments.
 
+**Retention (#379).** The background sessions would otherwise grow with the demo's uptime:
+about 4,300 a day at the default rate. The hourly `BACKGROUND_PRUNE` job
+(`delphi.sim.prune`, as `delphi_sim`) deletes the detail of those decided more than
+`DELPHI_BACKGROUND_RETENTION_DAYS` (90) ago: the session's shadow evaluations, the Guardian
+session with its probe runs, then the payment's telemetry, `payment_truth` and scenario
+instance. The payment and its ledger entries, the login, and a fraud's payee and phone stay,
+so the demo reset and the sensing features see the same books (doc 17 §6 says why 90 days).
+- **Which sessions.** Only a background one (its scenario instance carries
+  `{"background": true}`, which only step 2 writes, so the stories' and the personas' payments
+  are never touched), `AUTOPLAY` on the worker's runner, decided or cancelled, with no case, no
+  label and no complaint naming its payment.
+- **Bounded.** One transaction per batch of `DELPHI_BACKGROUND_PRUNE_BATCH` sessions, oldest
+  decision first, under `SET LOCAL statement_timeout`
+  (`DELPHI_BACKGROUND_PRUNE_STATEMENT_TIMEOUT_MS`), at most
+  `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` a run; the next run carries on. One run at a time
+  (`BACKGROUND_PRUNE_LOCK_KEY`, tried: a run that finds it taken does nothing). Each batch takes
+  the chase-write lock shared, as a chase write does, so it and a demo reset wait for each
+  other instead of deadlocking (§10). Migration 0035's partial indexes find the sessions and
+  their shadow evaluations (doc 17 §3).
+
 The CFCFRMS tickets (§9) are settled by `CHASE_RETRACE`, not here: it acknowledges the tickets
 whose simulated latency has elapsed and expires overdue ones (doc 10 §5, #113).
 
