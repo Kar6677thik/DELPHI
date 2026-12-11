@@ -20,7 +20,8 @@ from datetime import datetime, timedelta
 from typing import Any, Literal, get_args
 from uuid import UUID
 
-from sqlalchemy import Connection, exists, func, select
+from sqlalchemy import Connection, and_, cast, exists, func, or_, select
+from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
@@ -34,7 +35,11 @@ from delphi.platform.jobs import (
     requeue_failed,
 )
 from delphi.platform.labels import labels  # the labels the bank has observed (#159)
-from delphi.platform.locks import CHASE_WRITE_LOCK_KEY, DATASET_REQUEST_LOCK_KEY
+from delphi.platform.locks import (
+    CHASE_WRITE_LOCK_KEY,
+    DATASET_REQUEST_LOCK_KEY,
+    STORY_S3_LOCK_KEY,
+)
 from delphi.platform.tables import jobs
 from delphi.sim.bank import (
     account_scores,
@@ -82,6 +87,7 @@ from delphi.sim.population import HOME_BANK
 __all__ = [
     "DATASET_REQUEST_LOCK_KEY",
     "HOME_BANK",
+    "ONCE_PER_SEED_STORIES",
     "PHONE_CHANNELS",
     "PHONE_STORIES",
     "PROFILES",
@@ -148,6 +154,8 @@ STORIES: tuple[str, ...] = get_args(StoryName)
 RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2", "S3")
 # The stories the presenter's phone pays in `interactive` mode (S-3's payment was made earlier).
 PHONE_STORIES: tuple[str, ...] = ("S1", "S2")
+# The stories that run once per seed (docs/14 §10): S-3's payments were released before T.
+ONCE_PER_SEED_STORIES: tuple[str, ...] = ("S3",)
 StoryMode = Literal["interactive", "autoplay"]
 
 
@@ -340,13 +348,16 @@ def request_story(
     """Queue a `DEMO_STORY` job for the worker, which holds the persona manifest (docs/14
     §10). The caller checks the story is one of ``RUNNABLE_STORIES`` (the job refuses the
     others). A key already used returns its job; otherwise 409 INVALID_STATE_TRANSITION while
-    a demo reset is queued or running."""
+    a demo reset is queued or running, and for S3 while an earlier run is in flight or its
+    payments are still in the bank (once per seed)."""
     known = session.execute(
         select(jobs.c.id).where(jobs.c.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
     if known is not None:
         return Enqueued(known, created=False)
     refuse_during_reset(session)
+    if story in ONCE_PER_SEED_STORIES:
+        _refuse_a_second_run(session, story)
     return enqueue(
         session,
         clock,
@@ -355,6 +366,38 @@ def request_story(
         params={"story": story, "mode": mode},
         created_by=created_by,
     )
+
+
+def _refuse_a_second_run(session: Session, story: str) -> None:
+    """409 INVALID_STATE_TRANSITION while an earlier run of ``story`` is queued or running, or
+    its payments are still in the bank (docs/14 §10, #401): a second S-3 run would date its
+    credits before the first run's onward debits. A demo reset deletes the payments and cancels
+    the jobs still in flight, so the story runs again after it. Under ``STORY_S3_LOCK_KEY``, as
+    the run itself, so two requests at once cannot both pass."""
+    session.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
+    j = jobs.c
+    first_payment = cast(j.result["payment_ids"][0].astext, PG_UUID(as_uuid=True))
+    earlier = session.execute(
+        select(j.id)
+        .where(
+            j.type == JobType.DEMO_STORY.value,
+            j.params["story"].astext == story,
+            or_(
+                j.status.in_(_ACTIVE),
+                and_(
+                    j.status == JobStatus.SUCCEEDED.value,
+                    exists().where(payments.c.id == first_payment),
+                ),
+            ),
+        )
+        .order_by(j.created_at.desc())
+        .limit(1)
+    ).scalar_one_or_none()
+    if earlier is not None:
+        raise InvalidStateTransitionError(
+            f"Story {story} runs once per seed and has run already (job {earlier}); "
+            "reset the demo to run it again."
+        )
 
 
 def request_reset(
