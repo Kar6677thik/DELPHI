@@ -153,7 +153,7 @@ def stratified_split(
     at = np.asarray(first_at_us, dtype=np.int64)
     y = np.asarray(labels, dtype=np.int64)
     if at.shape != y.shape:
-        raise ValueError("stratified_split needs one label per account")
+        raise PriorInputError("stratified_split needs one label per account")
     inside = (
         matured_split(
             at,

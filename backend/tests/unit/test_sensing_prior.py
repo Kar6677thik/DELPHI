@@ -121,7 +121,7 @@ def test_the_stratified_split_has_no_random_draw() -> None:
     order = rng.permutation(60)
     again = _stratified([at[i] for i in order], [labels[i] for i in order], start)
     assert [again[k] for k in np.argsort(order)] == first
-    with pytest.raises(ValueError, match="one label per account"):
+    with pytest.raises(PriorInputError, match="one label per account"):
         stratified_split(
             np.array([start]),
             np.array([1, 0]),
