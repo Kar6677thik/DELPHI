@@ -1,4 +1,4 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
 import { apiFetch, getJson } from './client';
 import { isFinished, JOB_POLL_MS } from './demo';
@@ -19,11 +19,23 @@ export type EstimateNumber = Estimate['value'];
 /** Every evaluation query sits under this key: a request, and a finished run, refresh them all. */
 export const EVALUATION_QUERY_KEY = ['evaluations'] as const;
 
-/** The runs, newest first. */
+/** Runs a page of `GET /evaluations` holds. */
+export const EVALUATION_PAGE = 20;
+
+/**
+ * The runs, newest first, a page at a time: the page's "Load older runs" follows `next_cursor`
+ * (docs/16), so every stored run can be chosen (#342).
+ */
 export function useEvaluations() {
-  return useQuery({
+  return useInfiniteQuery({
     queryKey: [...EVALUATION_QUERY_KEY, 'list'],
-    queryFn: () => getJson<EvaluationPage>('/evaluations?limit=20'),
+    queryFn: ({ pageParam }) => {
+      const params = new URLSearchParams({ limit: String(EVALUATION_PAGE) });
+      if (pageParam) params.set('cursor', pageParam);
+      return getJson<EvaluationPage>(`/evaluations?${params.toString()}`);
+    },
+    initialPageParam: undefined as string | undefined,
+    getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
 }
 
