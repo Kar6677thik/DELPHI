@@ -35,6 +35,7 @@ from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     CHASE_WRITE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
+    KB_LIFECYCLE_LOCK_KEY,
     PROBE_YIELD_LOCK_KEY,
 )
 from delphi.platform.tables import jobs
@@ -697,6 +698,86 @@ def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None
     assert kept == [day - timedelta(days=1)]
     assert refresh.status == JobStatus.QUEUED
     assert job["result"]["probe_yield_refresh_job"] == str(refresh.id)
+
+
+@pytest.mark.parametrize("version_kept", [False, True])
+def test_a_kept_draft_in_shadow_goes_back_to_backtested(
+    seeded: Bank, kb: KnowledgeBase, version_kept: bool
+) -> None:
+    """#352: the reset deletes or retires every version but v1, so a kept draft IN_SHADOW goes
+    back to BACKTESTED without its shadow version: it is never left in shadow on a version that
+    is not SHADOW, and a deleted version does not break its foreign key."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    seeded.clock.advance(timedelta(minutes=1))
+    with seeded.sessions.begin() as s:
+        version = insert_version(
+            s, seeded.clock, kb, status=KbStatus.SHADOW, change_summary="a draft's shadow"
+        )
+    draft = uuid4()
+    before = marker - timedelta(hours=1)
+    with seeded.owner.begin() as conn:
+        if version_kept:  # shadowed before the seed: the reset keeps the version and retires it
+            conn.execute(
+                update(kb_versions).where(kb_versions.c.id == version).values(created_at=before)
+            )
+        conn.execute(
+            text(
+                "INSERT INTO delphi.typology_drafts (id, status, revision, spec,"
+                " backtest_report, backtested_revision, shadow_kb_version_id, created_at,"
+                " updated_at, version) VALUES (:id, 'IN_SHADOW', 1, '{\"name\": \"x\"}'::jsonb,"
+                " '{\"kb_version_id\": 1}'::jsonb, 1, :v, :at, :at, 3)"
+            ),
+            {"id": draft, "v": version, "at": before},
+        )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    assert job["result"]["drafts_returned_from_shadow"] == 1
+    with seeded.owner.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT status, shadow_kb_version_id, version FROM delphi.typology_drafts"
+                " WHERE id = :id"
+            ),
+            {"id": draft},
+        ).one()
+        status = conn.execute(
+            select(kb_versions.c.status).where(kb_versions.c.id == version)
+        ).scalar_one_or_none()
+    assert tuple(row) == ("BACKTESTED", None, 4)
+    assert status == (KbStatus.RETIRED.value if version_kept else None)
+
+
+def test_a_draft_lifecycle_change_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#352: a draft's shadow, rebase, promotion or rejection locks the draft row, then writes
+    kb_versions; the reset takes its table locks in name order, kb_versions first. A reset that
+    starts between the two waits on the lifecycle lock instead, holding no table lock, so the
+    change finishes and no deadlock aborts either."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
+    holder.execute(text("LOCK TABLE delphi.typology_drafts IN ROW EXCLUSIVE MODE"))  # its row
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        assert pending_on_advisory_lock(seeded.owner, KB_LIFECYCLE_LOCK_KEY, "ExclusiveLock")
+        with seeded.owner.connect() as conn:
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock' AND relation = 'delphi.kb_versions'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        # The change's KB write: it gets kb_versions, which the reset hasn't taken.
+        holder.execute(text("LOCK TABLE delphi.kb_versions IN ROW EXCLUSIVE MODE"))
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
 
 
 def test_s3_is_refused_until_a_reset_then_runs_again(
