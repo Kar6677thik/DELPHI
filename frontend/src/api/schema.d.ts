@@ -173,7 +173,9 @@ export interface paths {
         /**
          * Retry Job
          * @description FAILED → QUEUED with fresh attempts. Retrying is naturally idempotent: a second call
-         *     finds the job no longer FAILED and gets 409.
+         *     finds the job no longer FAILED and gets 409. A `RUN_EVALUATION` passes the same admission
+         *     as `POST /evaluations` (#341): 422 for a profile this deployment does not generate, 409
+         *     `JOB_ALREADY_RUNNING` while another evaluation is queued or running.
          */
         post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
         delete?: never;

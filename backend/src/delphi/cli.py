@@ -408,6 +408,7 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         git_sha=settings.version,
+        allowed_profiles=settings.allowed_dataset_profiles,
     )
     register_learning_jobs(
         registry,
