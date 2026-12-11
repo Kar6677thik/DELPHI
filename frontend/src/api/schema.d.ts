@@ -270,7 +270,9 @@ export interface paths {
          *     story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
          *     `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
          *     payments released 10 minutes earlier and the complaint filed now; no chase starts until an
-         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 503
+         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 409
+         *     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
+         *     earlier S3 run is in flight or its payments are still in the bank (once per seed); 503
          *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
          *     and S2 interactive) while this process has no Guardian runner.
          */
@@ -359,7 +361,9 @@ export interface paths {
          *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
          *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
          *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE, which can't be shadowed either).
+         *     other status (any other CANDIDATE, which can't be shadowed either). 422
+         *     `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
+         *     more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -1093,7 +1097,9 @@ export interface paths {
          *     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
          *     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
          *     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
-         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW.
+         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its
+         *     KB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing
+         *     models ACTIVE now (docs/06 §11).
          */
         post: operations["promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post"];
         delete?: never;

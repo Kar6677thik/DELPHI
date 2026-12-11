@@ -8,6 +8,11 @@
   ``scout.shadow_min_sessions``, ``…_demo`` in DEMO), and an approver the caller allows
   (``FOUR_EYES_REQUIRED``; the typology draft's editors for a draft, docs/11 §6).
   ``promote`` refuses a CANDIDATE: nothing moves a CANDIDATE to SHADOW.
+- **Open mass:** every promotion (``promote``, ``activate_candidate``) checks, before the old
+  ACTIVE is retired, that the version's KB-only typologies keep their open_mass_share sum at most
+  0.9 under the sensing models ACTIVE now (docs/06 §11): 422 ``KB_VALIDATION_FAILED``. The caller
+  passes which hypotheses each profile's ``p_model`` covers (``sensing.api.model_hypotheses``):
+  ``kb`` cannot read the sensing models itself.
 - **Activate a candidate:** CANDIDATE → ACTIVE directly (``activate_candidate``), which
   docs/07 §1 allows for learning runs, question-bank approvals and sensing-class updates, each
   behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
@@ -22,7 +27,7 @@ Every function runs in the caller's transaction and locks the rows it changes fi
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime
 from typing import Any
 from uuid import UUID
@@ -49,6 +54,7 @@ from sqlalchemy.sql import Subquery
 
 from delphi.kb.question_variants import release_rejected
 from delphi.kb.store import KbStatus, StoredVersion, get_version, kb_versions
+from delphi.kb.validate import open_mass_sum_issues
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
@@ -123,6 +129,43 @@ def _active(session: Session) -> Any:
     return row
 
 
+def _stale(version_id: int, parent_id: int | None, active_id: int) -> DelphiError:
+    return DelphiError(
+        f"KB version {version_id} was built on version {parent_id}, but version "
+        f"{active_id} is ACTIVE now; recreate it on the current ACTIVE.",
+        code=ProblemCode.KB_STALE_PARENT,
+    )
+
+
+def require_active_parent(session: Session, version_id: int) -> None:
+    """409 ``KB_STALE_PARENT`` unless the version's parent is ACTIVE. Call it holding the
+    lifecycle lock, so a producer's own guard is not asked of a version that cannot be promoted
+    anyway."""
+    target = _locked(session, version_id)
+    active = _active(session)
+    if target.parent_id != active.id:
+        raise _stale(version_id, target.parent_id, active.id)
+
+
+ModelHypotheses = Mapping[str, Collection[str]]
+
+
+def _check_open_mass(session: Session, version_id: int, model_hypotheses: ModelHypotheses) -> None:
+    """docs/06 §11, before the old ACTIVE is retired: 422 ``KB_VALIDATION_FAILED`` when the
+    version's KB-only typologies would share more than 0.9 of the open mass."""
+    version = get_version(session, version_id)
+    assert version is not None
+    issues = open_mass_sum_issues(version.kb, model_hypotheses)
+    if issues:
+        raise DelphiError(
+            f"KB version {version_id} cannot be promoted: "
+            + "; ".join(f"{i.path}: {i.message}" for i in issues)
+            + " (docs/06 §11). Lower an open_mass_share, or train a sensing model that covers "
+            "one of them.",
+            code=ProblemCode.KB_VALIDATION_FAILED,
+        )
+
+
 def _wrong_state(version_id: int, status: str, wanted: str) -> DelphiError:
     return DelphiError(
         f"KB version {version_id} is {status}; this needs {wanted}.",
@@ -145,9 +188,12 @@ def promote(
     *,
     by: UUID,
     demo: bool,
+    model_hypotheses: ModelHypotheses,
     not_by: Collection[UUID] = (),
 ) -> StoredVersion:
-    """SHADOW → ACTIVE (docs/11 §6). ``not_by`` are the users who may not approve it."""
+    """SHADOW → ACTIVE (docs/11 §6). ``not_by`` are the users who may not approve it;
+    ``model_hypotheses`` are what each profile's ``p_model`` covers now, for the open-mass
+    check."""
     lifecycle_lock(session)
     target = _locked(session, version_id)
     status = KbStatus(target.status)
@@ -168,11 +214,7 @@ def promote(
         )
     active = _active(session)
     if target.parent_id != active.id:
-        raise DelphiError(
-            f"KB version {version_id} was built on version {target.parent_id}, but version "
-            f"{active.id} is ACTIVE now; recreate it on the current ACTIVE.",
-            code=ProblemCode.KB_STALE_PARENT,
-        )
+        raise _stale(version_id, target.parent_id, active.id)
     stored_active = get_version(session, active.id)
     assert stored_active is not None
     needed = shadow_minimum(stored_active, demo=demo)
@@ -182,6 +224,7 @@ def promote(
             f"KB version {version_id} has {have} shadow evaluations; promotion needs {needed}.",
             code=ProblemCode.SHADOW_INSUFFICIENT,
         )
+    _check_open_mass(session, version_id, model_hypotheses)
     now = clock.now()
     _retire(session, active, now)  # first: exactly one ACTIVE (a partial unique index)
     session.execute(
@@ -216,21 +259,20 @@ def activate_candidate(
     *,
     by: UUID,
     audit: dict[str, Any],
+    model_hypotheses: ModelHypotheses,
 ) -> StoredVersion:
     """CANDIDATE → ACTIVE directly (docs/07 §1), for the producers allowed to skip shadow. The
     caller checks that the version is one of theirs, and its guard; ``audit`` goes in the audit
-    entry. 409 ``KB_STALE_PARENT`` once its parent is no longer ACTIVE."""
+    entry. 409 ``KB_STALE_PARENT`` once its parent is no longer ACTIVE, 422
+    ``KB_VALIDATION_FAILED`` when it breaks the open-mass sum under ``model_hypotheses``."""
     lifecycle_lock(session)
     target = _locked(session, version_id)
     if KbStatus(target.status) is not KbStatus.CANDIDATE:
         raise _wrong_state(version_id, target.status, "CANDIDATE")
     active = _active(session)
     if target.parent_id != active.id:
-        raise DelphiError(
-            f"KB version {version_id} was built on version {target.parent_id}, but version "
-            f"{active.id} is ACTIVE now; recreate it on the current ACTIVE.",
-            code=ProblemCode.KB_STALE_PARENT,
-        )
+        raise _stale(version_id, target.parent_id, active.id)
+    _check_open_mass(session, version_id, model_hypotheses)
     now = clock.now()
     _retire(session, active, now)  # first: exactly one ACTIVE (a partial unique index)
     session.execute(

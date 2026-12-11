@@ -15,13 +15,22 @@ import pytest
 from sqlalchemy import Engine, column, func, select, table, text, update
 
 from delphi.api.routers import demo as demo_router
+from delphi.chase.api import placed_lien_totals
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import KbStatus, ensure_kb_v1, insert_version, kb_versions
 from delphi.platform.accounts import Role
 from delphi.platform.audit import audit_log
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory
-from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
+from delphi.platform.jobs import (
+    JobContext,
+    JobQueue,
+    JobRegistry,
+    JobStatus,
+    JobType,
+    QueueConfig,
+    enqueue,
+)
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     CHASE_WRITE_LOCK_KEY,
@@ -36,6 +45,7 @@ from delphi.sim.catalog import datasets
 from delphi.sim.delivery import deliver_labels
 from delphi.sim.jobs import register_sim_jobs
 from delphi.sim.reset import CASCADED_TABLES, KEPT_TABLES, RESET_TABLES, register_reset_job
+from delphi.sim.stories import DemoStoryJob, StoryCancelledError
 from delphi.sim.tick import advance_transfers
 from delphi.sim.truth import label_schedule
 
@@ -49,7 +59,7 @@ from .test_demo_story import (
     _run_story,
     _worker,
 )
-from .test_demo_story_s3 import run_s3
+from .test_demo_story_s3 import UNUSED, run_s3
 from .test_guardian_active import ARJUN_PRIOR, story_prior
 
 
@@ -768,3 +778,72 @@ def test_a_draft_lifecycle_change_in_flight_finishes_before_the_reset(seeded: Ba
         reset.join(timeout=TIMEOUT_S)
     job = done[0]
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_s3_is_refused_until_a_reset_then_runs_again(
+    seeded: Bank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#401: once per seed, at the api. A second S3 is 409 while the first's payments are in
+    the bank or its job is still in flight; the reset lifts it."""
+    monkeypatch.setattr(demo_router, "require_initialised", lambda _request: None)
+    seeded.clock.advance(timedelta(minutes=5))
+    first = run_s3(seeded)
+    assert first["status"] == JobStatus.SUCCEEDED, first["error"]
+    with _client(seeded, Role.ADMIN, live=FakeLive(), simulation_enabled=True) as client:
+        again = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert again.status_code == 409, again.text
+        assert again.json()["code"] == "INVALID_STATE_TRANSITION"
+        assert "once per seed" in again.json()["detail"]
+        # Other stories are not once per seed.
+        s2 = client.post(f"{STORIES}/S2/run", json={"mode": "autoplay"}, headers=_key())
+        assert s2.status_code == 202, s2.text
+    seeded.clock.advance(timedelta(minutes=1))
+    reset = _reset(seeded)
+    assert reset["status"] == JobStatus.SUCCEEDED, reset["error"]
+    with _client(seeded, Role.ADMIN, live=FakeLive(), simulation_enabled=True) as client:
+        queued = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert queued.status_code == 202, queued.text
+        # Still queued: a second request is refused before the worker ever sees it.
+        busy = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert busy.status_code == 409, busy.text
+        assert queued.json()["id"] in busy.json()["detail"]
+
+
+def test_the_reset_cancels_story_jobs_so_no_retry_replays_s3(seeded: Bank) -> None:
+    """#401: S-3 committed but its worker stopped before acknowledging, so the job is still in
+    flight. The reset deletes its rows and cancels the job: the retry writes nothing."""
+    handler = DemoStoryJob(
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    before = _state(seeded)
+    seeded.clock.advance(timedelta(minutes=5))
+    with seeded.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            seeded.clock,
+            JobType.DEMO_STORY,
+            idempotency_key=str(uuid4()),
+            params={"story": "S3", "mode": "autoplay"},
+        )
+    job = seeded.queue.claim(WORKER, frozenset({JobType.DEMO_STORY}))
+    assert job is not None and job.id == queued.job_id
+    ctx = JobContext(job=job, queue=seeded.queue, worker_id=WORKER)
+    handler(ctx)  # committed; the acknowledgement never comes
+
+    seeded.clock.advance(timedelta(minutes=1))
+    reset = _reset(seeded)
+    assert reset["status"] == JobStatus.SUCCEEDED, reset["error"]
+    assert reset["result"]["story_jobs_cancelled"] == [str(job.id)]
+    assert _state(seeded) == before
+    with seeded.sessions() as s:
+        status = s.execute(select(jobs.c.status).where(jobs.c.id == job.id)).scalar_one()
+    assert status == JobStatus.CANCELLED
+
+    with pytest.raises(StoryCancelledError):
+        handler(ctx)  # the retry
+    assert _state(seeded) == before
+    assert seeded.queue.succeed(job, WORKER, {}) is False  # its lease went with the cancel

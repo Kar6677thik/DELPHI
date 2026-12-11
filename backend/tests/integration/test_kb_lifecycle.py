@@ -25,6 +25,8 @@ from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
 from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_drafts
+from delphi.sensing.api import model_hypotheses
+from delphi.sensing.artifacts import ArtifactKind, TrainedModel, store_artifact
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -48,10 +50,21 @@ def as_user(env: Env, writer: tuple[TestClient, Principal]) -> Callable[[], Test
     return switch
 
 
-def _backtested(env: Env, client: TestClient, draft: UUID) -> None:  # noqa: F811
+# With no MULE scorer ACTIVE here, MULE is KB-only (0.5): a new typology at 0.4 keeps the
+# open-mass sum at exactly 0.9 (docs/06 §11, #366); the default 0.5 would break it.
+FITTING_SHARE = 0.4
+
+
+def _backtested(
+    env: Env,  # noqa: F811
+    client: TestClient,
+    draft: UUID,
+    share: float | None = FITTING_SHARE,
+) -> None:
     """Edit the candidate into a valid DRAFT, then mark its revision backtested (the backtest
-    job itself is #118's, tested there)."""
-    saved = _patch(client, draft, VALID, '"1"')
+    job itself is #118's, tested there). ``share`` None keeps the default open_mass_share."""
+    body = VALID if share is None else {**VALID, "open_mass_share": share}
+    saved = _patch(client, draft, body, '"1"')
     assert saved.status_code == 200, saved.text
     with env.owner.begin() as conn:
         conn.execute(
@@ -249,8 +262,74 @@ def test_a_version_built_on_an_older_active_is_stale(env: Env) -> None:  # noqa:
         )
     _evaluations(env, stale, MINIMUM)
     with pytest.raises(DelphiError) as raised, env.sessions.begin() as s:
-        promote(s, env.clock, stale, by=approver.user_id, demo=False)
+        promote(
+            s,
+            env.clock,
+            stale,
+            by=approver.user_id,
+            demo=False,
+            model_hypotheses=model_hypotheses(s),
+        )
     assert raised.value.code is ProblemCode.KB_STALE_PARENT
+
+
+def _activate_mule_scorer(env: Env) -> None:  # noqa: F811
+    """An ACTIVE MULE artifact: the promotion check reads only that one is ACTIVE."""
+    model = TrainedModel(
+        kind=ArtifactKind.MULE,
+        blob=b"model",
+        metrics={},
+        feature_list=("a",),
+        training_cutoff=env.clock.now(),
+        gate_passed=True,
+    )
+    with env.sessions.begin() as s:
+        store_artifact(s, env.clock, model, dataset_id=None, job_id=None)
+
+
+def test_a_draft_breaking_the_open_mass_sum_is_refused_until_a_mule_scorer_covers_mule(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """docs/06 §11 (#366): with no MULE scorer, MULE (0.5) and the new typology at the default
+    0.5 are both KB-only, 1.0 in all: refused before the old ACTIVE is retired. Once a MULE
+    scorer is ACTIVE, MULE leaves the open-mass split and the same version is promoted."""
+    editor = as_user()
+    _backtested(env, editor, candidate, share=None)
+    shadowed = _shadow(editor, candidate)
+    assert shadowed.status_code == 200, shadowed.text
+    version_id = shadowed.json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    for path in (f"{DRAFTS}/{candidate}/promote", f"{KB}/{version_id}/promote"):
+        refused = _post(approver, path)
+        assert refused.status_code == 422 and refused.json()["code"] == "KB_VALIDATION_FAILED"
+        assert "APP_COLLECT_REFUND" in refused.json()["detail"]
+        assert "MULE" in refused.json()["detail"]
+    with env.sessions() as s:
+        active = active_version(s)
+        shadow = get_version(s, version_id)
+    assert active is not None and active.id == env.kb_version_id
+    assert shadow is not None and shadow.status is KbStatus.SHADOW
+    assert approver.get(f"{DRAFTS}/{candidate}").json()["status"] == "IN_SHADOW"
+
+    _activate_mule_scorer(env)
+    promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["status"] == "PROMOTED"
+
+
+def test_model_hypotheses_follow_the_active_sensing_models(env: Env) -> None:  # noqa: F811
+    """Before a PRIOR model is trained, its configured classes; MULE only with a MULE scorer."""
+    with env.sessions() as s:
+        before = model_hypotheses(s)
+    assert before["GUARDIAN_PAYMENT"] == {"GENUINE", "ATO", "APP_DIGITAL_ARREST", "APP_INVESTMENT"}
+    assert before["CASE_ACCOUNT_REVIEW"] == {"GENUINE", "MULE"}
+    assert "CASE_PAYMENT_HOLD" not in before
+    _activate_mule_scorer(env)
+    with env.sessions() as s:
+        assert "MULE" in model_hypotheses(s)["GUARDIAN_PAYMENT"]
 
 
 def test_a_candidate_is_not_promoted_directly_and_a_viewer_cannot_promote(
