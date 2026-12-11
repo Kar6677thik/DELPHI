@@ -510,6 +510,65 @@ describe('/admin demo stories', () => {
     );
   });
 
+  it('opens the chase the refusal names, not the newest one (#448)', async () => {
+    setMockSession('admin');
+    // From before #442: an older chase still OPEN, and a newer one CLOSED. The list returns the
+    // newest chase; the refusal names the OPEN one.
+    const OPEN_ID = '01930000-0000-7000-8000-00000000c001';
+    let refused = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(refused ? { operation_id: OPERATION_ID } : {})]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        refused = true;
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          `Complaint ${COMPLAINT_ID} already has an open chase (operation ${OPEN_ID}): close it` +
+            ' before starting another.',
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPEN_ID}`,
+    );
+  });
+
+  it('opens the newest chase when the refusal names none (#448)', async () => {
+    setMockSession('admin');
+    let refused = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(refused ? { operation_id: OPERATION_ID } : {})]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        refused = true;
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          `Another start for complaint ${COMPLAINT_ID} is still running: try again shortly.`,
+          request.url,
+          { 'Retry-After': '2' },
+        );
+      }),
+    );
+    const { user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPERATION_ID}`,
+    );
+  });
+
   it('shows a new complaint no error from the last one’s start (#442 review)', async () => {
     setMockSession('admin');
     const NEXT_ID = '01930000-0000-7000-8000-00000000cc02';
