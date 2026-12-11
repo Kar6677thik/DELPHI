@@ -43,7 +43,13 @@ from sqlalchemy import and_, or_, select, update
 from sqlalchemy.orm import Session
 
 from delphi.kb.issues import Issue
-from delphi.kb.lifecycle import lifecycle_lock, promote, reject, shadow_version
+from delphi.kb.lifecycle import (
+    ModelHypotheses,
+    lifecycle_lock,
+    promote,
+    reject,
+    shadow_version,
+)
 from delphi.kb.model import (
     Context,
     F3Stage,
@@ -473,10 +479,19 @@ def shadow_draft(
     return _row(session, draft_id)
 
 
-def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, demo: bool) -> Any:
+def promote_draft(
+    session: Session,
+    clock: Clock,
+    draft_id: UUID,
+    *,
+    by: UUID,
+    demo: bool,
+    model_hypotheses: ModelHypotheses,
+) -> Any:
     """docs/11 §6: the draft's SHADOW version becomes ACTIVE, approved by someone who never
     edited any revision of it (four-eyes, even for an ADMIN), once it has enough shadow
-    evaluations and its parent is still ACTIVE. The draft is PROMOTED, so its cluster's items
+    evaluations, its parent is still ACTIVE and its KB-only typologies keep the open-mass sum
+    (docs/06 §11, under ``model_hypotheses``). The draft is PROMOTED, so its cluster's items
     leave the unexplained queue while ACTIVE has its typology (docs/11 §1, §6)."""
     lifecycle_lock(session)  # before the draft is read; `promote` takes it again (re-entrant)
     row = _row(session, draft_id, lock=True)
@@ -491,6 +506,7 @@ def promote_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, d
         row.shadow_kb_version_id,
         by=by,
         demo=demo,
+        model_hypotheses=model_hypotheses,
         not_by=row.editors,
     )
     _transition(session, clock, row, by, status=DraftStatus.PROMOTED.value, approved_by=by)

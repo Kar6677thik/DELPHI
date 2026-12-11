@@ -30,8 +30,8 @@ payments, released and executed ``minutes_before_t0`` before T, to the ring's la
 (split evenly over ``layer_1_payments`` of them), with their truth; schedules the ring's onward
 payments from those credits (`delphi.sim.forwarding`, drawn from ``keyed_rng(dataset seed,
 "story", name, "flow", n)``) as the TRANSFER rows `SIM_TICK` executes; files the complaint at T;
-and runs the tick's transfer step once, so what fell due before T has moved. It starts no chase
-(docs/10 §1): an investigator does, from the complaint.
+and runs the tick's transfer step (holding the tick's lock), so what fell due before T has
+moved. It starts no chase (docs/10 §1): an investigator does, from the complaint.
 """
 
 from __future__ import annotations
@@ -45,8 +45,9 @@ from uuid import UUID, uuid5
 from sqlalchemy import Connection, Engine, exists, func, select
 
 from delphi.platform.clock import Clock
-from delphi.platform.jobs import JobContext, JobRegistry, JobType
-from delphi.platform.locks import STORY_S3_LOCK_KEY
+from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
+from delphi.platform.locks import SIM_TICK_LOCK_KEY, STORY_S3_LOCK_KEY
+from delphi.platform.tables import jobs
 from delphi.sim.api import (
     RUNNABLE_STORIES,
     DatasetInfo,
@@ -237,6 +238,10 @@ def _payment_body(request: PaymentRequest, job_id: UUID) -> dict[str, Any]:
     return body
 
 
+class StoryCancelledError(Exception):
+    """The story's job was cancelled (by a demo reset, #401): it writes nothing."""
+
+
 def even_split(amount_paise: int, parts: int) -> list[int]:
     """``parts`` amounts that add up to ``amount_paise`` and differ by at most a paisa."""
     share, rest = divmod(amount_paise, parts)
@@ -264,7 +269,8 @@ def release(
     held: HeldPaise,
 ) -> Release:
     """Run S-3 (docs/14 §6, §10) as job ``job_id``, at the clock's now. Every id is keyed by
-    the job, so a retry finds what its first attempt wrote and writes nothing again."""
+    the job, so a retry finds what its first attempt wrote and writes nothing again. A job a
+    demo reset cancelled writes nothing (`StoryCancelledError`)."""
     story = config.stories[name]
     if story.minutes_before_t0 is None or story.complaint_channel is None:
         raise ValueError(f"story {name} is not a payment released before a complaint")
@@ -293,8 +299,13 @@ def release(
     customer = manifest.customers[story.customer]
     result = Release(customer, payment_ids, complaint_id, len(hops))
     # Before both checks: a second run waits for the first to commit, then sees its payments
-    # and is refused; a retry still finds its own (#400 review).
+    # and is refused; a retry still finds its own (#400 review). The demo reset takes it too,
+    # so it waits for a run in flight and deletes what it wrote, or runs first and cancels
+    # the job, which this run then sees (#401).
     conn.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
+    status = conn.execute(select(jobs.c.status).where(jobs.c.id == job_id)).scalar_one_or_none()
+    if status == JobStatus.CANCELLED.value:
+        raise StoryCancelledError(f"story {name}: a demo reset cancelled job {job_id}")
     if conn.execute(select(exists().where(payments.c.id == payment_ids[0]))).scalar_one():
         return result  # a retry: its first attempt wrote everything, in one transaction
     p = payments.c
@@ -311,6 +322,9 @@ def release(
         # Once per seed: a second run would date its credits before the first run's onward
         # debits, whose stored balances leave them out, and so skew the trace (#395 review).
         raise ValueError(f"story {name} has already run since the seed: reset the demo first")
+    # The tick's lock for the whole run, taken before any write, so the catch-up below runs
+    # instead of finding a tick in flight and leaving the transfers for a later one (#401).
+    conn.execute(select(func.pg_advisory_xact_lock(SIM_TICK_LOCK_KEY)))
     for payment_id, payee, amount in zip(payment_ids, payees, amounts, strict=True):
         request = PaymentRequest(
             payer_account_id=manifest.accounts[story.customer],
