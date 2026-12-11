@@ -40,7 +40,10 @@ columns of the matrix.
 
 ``SCOUT_AUTO_TRIGGER`` (every 5 min) enqueues a run once ``auto_trigger_new_items`` items have
 entered the queue since the last run started (before any run: in the lookback), counted no
-further than that threshold, unless one is pending or the last one failed recently.
+further than that threshold, unless one is pending or the last one failed recently. A run whose
+re-check found ACTIVE changed (``params.active_changed``) is no checkpoint: it may have left a
+cluster to the next run, or missed items a rollback put back, so after it the trigger counts in
+the lookback, as before any run (#119, #432 review).
 """
 
 from __future__ import annotations
@@ -191,7 +194,7 @@ def run_scout(
         selection_epsilon=cfg.cluster_selection_epsilon,
     )
     by_id = {q.item.id: q.ref for q in queue}
-    clusters = _still_unassigned(session, kb, result.clusters, by_id)
+    clusters, active_changed = _still_unassigned(session, kb, result.clusters, by_id)
     run_id = uuid7(unix_ms=int(started.timestamp() * 1000))
     superseded = list(  # the owner's decision on #255: only the latest run's candidates stay
         session.execute(
@@ -208,6 +211,7 @@ def run_scout(
         "cluster_selection_epsilon": cfg.cluster_selection_epsilon,
         "n_reference": len(reference),
         "max_items": max_items,
+        "active_changed": active_changed,  # no checkpoint for the auto-trigger (#119)
     }
     session.execute(
         scout_runs.insert().values(
@@ -285,8 +289,9 @@ def _still_unassigned(
     kb: KnowledgeBase,
     clusters: Sequence[Cluster],
     by_id: Mapping[str, QueueItem],
-) -> list[Cluster]:
-    """The clusters to write, re-checked against ACTIVE just before their drafts are.
+) -> tuple[list[Cluster], bool]:
+    """The clusters to write, re-checked against ACTIVE just before their drafts are, and
+    whether ACTIVE's hypotheses changed since the run read it.
 
     The run reads ACTIVE once, without the KB lifecycle lock (holding it for the whole run would
     block promotion and rollback that long). A promotion committing between that read and the
@@ -294,10 +299,12 @@ def _still_unassigned(
     cluster's members are not taken out (docs/11 §6), and the run would write a CANDIDATE for a
     typology ACTIVE already has (#119, #424 review). So ACTIVE is read again here, and if its
     hypotheses changed, a cluster with a member it no longer queues is left for the next run.
-    A promotion committing after this check is the next run's (it supersedes the candidates)."""
+    A promotion committing after this check is the next run's (it supersedes the candidates).
+    A run that saw ACTIVE change does not advance the auto-trigger's checkpoint
+    (``last_checkpoint``), so what it left out still counts toward the next automatic run."""
     current = active_version(session)
     if current is None or set(current.kb.hypotheses) == set(kb.hypotheses):
-        return list(clusters)
+        return list(clusters), False
     members = [by_id[m] for c in clusters for m in c.member_ids]
     queued = {
         (t, i)
@@ -306,11 +313,12 @@ def _still_unassigned(
             session, current.kb, t, [m.subject_id for m in members if m.subject_type is t]
         )
     }
-    return [
+    kept = [
         c
         for c in clusters
         if all((by_id[m].subject_type, by_id[m].subject_id) in queued for m in c.member_ids)
     ]
+    return kept, True
 
 
 def begin_run(session: Session) -> bool:
@@ -343,12 +351,36 @@ class RunScoutJob:
         return {"run_id": str(run_id)}
 
 
+def last_checkpoint(
+    last_started: datetime | None, active_changed: bool, now: datetime, lookback: timedelta
+) -> datetime:
+    """Where the auto-trigger starts counting: the last run's start, or the lookback when there
+    is no run or the last run saw ACTIVE change mid-run. Such a run may have left a cluster to
+    the next run, or missed items a rollback put back in the queue, and those entered before it
+    started (#119, #432 review)."""
+    if last_started is None or active_changed:
+        return now - lookback
+    return last_started
+
+
 def new_items_since_last_run(session: Session, kb: KnowledgeBase, now: datetime) -> int:
-    """Items that entered since the last run started (before any run: within the lookback),
-    counted up to ``auto_trigger_new_items``, which is all the trigger needs to know."""
+    """Items that entered since the checkpoint (``last_checkpoint``), counted up to
+    ``auto_trigger_new_items``, which is all the trigger needs to know."""
     cfg = kb.config.scout
-    last: datetime | None = session.execute(select(func.max(scout_runs.c.started_at))).scalar()
-    since = last if last is not None else now - timedelta(days=cfg.lookback_days)
+    last = session.execute(
+        select(
+            scout_runs.c.started_at,
+            scout_runs.c.params["active_changed"].as_boolean().label("active_changed"),
+        )
+        .order_by(scout_runs.c.started_at.desc(), scout_runs.c.id.desc())
+        .limit(1)
+    ).first()
+    since = last_checkpoint(
+        last.started_at if last is not None else None,
+        bool(last is not None and last.active_changed),
+        now,
+        timedelta(days=cfg.lookback_days),
+    )
     return count_queue_items(session, kb, since=since, cap=cfg.auto_trigger_new_items)
 
 
