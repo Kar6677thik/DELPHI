@@ -272,11 +272,12 @@ in `evaluation/config.yaml`:
   more permissive. So the gap errs on the careful side: it never releases a payment that counting
   them would hold.
 
-  Its size was measured on `eval`'s settings at 4,000 customers, on #469's head 676ea98. The
-  replay is the same in e45cb8b, its merge.
+  Its size was measured on `eval`'s settings at 4,000 customers, on 5e94f26 (after #469). Each
+  decision's payee history was recounted as the live adapter counts it: a released hold counts
+  once its case released it, at its initiation time, and its payer counts once.
   - Of DELPHI's 85,091 decisions, 1,298 (1.5%) came after a released hold to the same payee.
-  - On 25 of those (0.03%), BENEFICIARY_INTEL's outcome would change.
-  - All 25 were RELEASE decisions on `GENUINE_ROUTINE` payments, so no hold, decline or fraud
+  - On 2 of those (0.002% of all decisions), BENEFICIARY_INTEL's outcome would change.
+  - Both were RELEASE decisions on `GENUINE_ROUTINE` payments, so no hold, decline or fraud
     outcome moves. At most, DELPHI is slightly more careful on a payment it releases anyway.
 
   The script is on #472. Closing the gap (option 1) means counting released holds in the
