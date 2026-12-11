@@ -114,11 +114,17 @@ def test_each_payment_is_pending_with_telemetry_and_truth(sim: Engine, kb: Knowl
                 m.payee_account_id,
             )
             assert row.amount_paise == m.amount_paise > 0
-            assert conn.execute(
-                select(session_telemetry.c.payment_id).where(
-                    session_telemetry.c.payment_id == m.payment_id
-                )
-            ).one_or_none()
+            # Created at the tick's clock read, as its other rows are, not at the transaction's
+            # start: the demo reset deletes by it (#385).
+            assert row.created_at == T0
+            assert (
+                conn.execute(
+                    select(session_telemetry.c.created_at).where(
+                        session_telemetry.c.payment_id == m.payment_id
+                    )
+                ).scalar_one()
+                == T0
+            )
             truth = conn.execute(
                 select(payment_truth).where(payment_truth.c.payment_id == m.payment_id)
             ).one()

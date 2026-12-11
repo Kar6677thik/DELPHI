@@ -94,12 +94,15 @@ def initiate_payment(
     *,
     payment_id: UUID | None = None,
     origin: str = DEMO_ORIGIN,
+    created_at: datetime | None = None,
 ) -> UUID:
     """Create the payment (``origin`` `DEMO` from the phone, `SIM_LIVE` from the simulator's
     background traffic), ``PENDING_GUARDIAN``, and its session telemetry. The payer
     must be an active home-bank customer account and the device one of that customer's; the
     payee another account. Anything else is the caller's mistake (422). ``payment_id`` is a
-    fresh UUIDv7 unless the caller keys it (a story runner's retry finds its payment)."""
+    fresh UUIDv7 unless the caller keys it (a story runner's retry finds its payment).
+    ``created_at`` stamps the payment and its telemetry (the demo reset deletes by it); by
+    default the database's, the transaction's start."""
     if request.channel not in PHONE_CHANNELS:
         raise _invalid(f"channel must be one of {list(PHONE_CHANNELS)}.")
     payer = conn.execute(
@@ -133,6 +136,7 @@ def initiate_payment(
             origin=origin,
             story_local_time=request.story_local_time,
             story=request.story,
+            **_stamped(created_at),
         )
     )
     if request.telemetry is not None:
@@ -148,9 +152,14 @@ def initiate_payment(
                 on_call=t.on_call,
                 call_counterparty_known=t.call_counterparty_known,
                 session_duration_s=t.session_duration_s,
+                **_stamped(created_at),
             )
         )
     return payment_id
+
+
+def _stamped(created_at: datetime | None) -> dict[str, datetime]:
+    return {} if created_at is None else {"created_at": created_at}
 
 
 # ---------------------------------------------------------------------- personas
