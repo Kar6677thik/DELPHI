@@ -483,12 +483,15 @@ function StartChase({
 }) {
   const navigate = useNavigate();
   const client = useQueryClient();
+  // The row holds one start for every complaint it shows: after a reset and a new S-3, its last
+  // attempt (pending or failed) belongs to the old complaint, not this one (#442 review).
+  const mine = start.variables?.complaintId === complaintId;
   return (
     <>
       <button
         type="button"
         className={PRIMARY}
-        disabled={start.isPending}
+        disabled={mine && start.isPending}
         onClick={() => {
           start.mutate(
             { complaintId, key: keyFor(complaintId) },
@@ -503,9 +506,9 @@ function StartChase({
           );
         }}
       >
-        {start.isPending ? 'Starting…' : 'Start chase'}
+        {mine && start.isPending ? 'Starting…' : 'Start chase'}
       </button>
-      {start.isError && (
+      {mine && start.isError && (
         <div className="basis-full">
           <ProblemAlert error={start.error} title="Could not start the chase" />
         </div>

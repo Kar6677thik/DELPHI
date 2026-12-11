@@ -173,6 +173,8 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
    whatever the page last read (#408). The start in flight and its key are held by complaint
    above that error, so the row mounted again by a recovered read replays the first request.
    A 409 for a complaint already chased reads the complaints again, and offers "Open the chase".
+   A start's pending or failed state shows only on the complaint it was for: after a reset and a
+   new S-3, the new complaint's row starts clean (#442 review).
 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores

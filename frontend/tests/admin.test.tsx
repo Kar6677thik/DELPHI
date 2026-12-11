@@ -510,6 +510,29 @@ describe('/admin demo stories', () => {
     );
   });
 
+  it('shows a new complaint no error from the last one’s start (#442 review)', async () => {
+    setMockSession('admin');
+    const NEXT_ID = '01930000-0000-7000-8000-00000000cc02';
+    let restaged = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([restaged ? complaint({ id: NEXT_ID }) : complaint()]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        restaged = true; // a reset and a new S-3 meanwhile
+        return problem(503, 'Unavailable', 'UNAVAILABLE', 'Try again.', request.url);
+      }),
+    );
+    const { queryClient, user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
+    await waitFor(() => {
+      expect(within(ravi).queryByText('Could not start the chase')).toBeNull();
+    });
+    expect(within(ravi).getByRole('button', { name: 'Start chase' })).toBeEnabled();
+  });
+
   it('waits for the dataset and the models', async () => {
     setMockSession('admin');
     server.use(
