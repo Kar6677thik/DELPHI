@@ -1,7 +1,7 @@
 """Indexes for BACKGROUND_PRUNE, the background sessions' retention (docs/14 §8, docs/17 §6, #379).
 
-Revision ID: 0034
-Revises: 0033
+Revision ID: 0035
+Revises: 0034
 Create Date: 2026-12-11
 
 The live demo adds a background Guardian session every 20 s on average, about 4,300 a day, and
@@ -22,8 +22,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0034"
-down_revision = "0033"
+revision = "0035"
+down_revision = "0034"
 branch_labels = None
 depends_on = None
 

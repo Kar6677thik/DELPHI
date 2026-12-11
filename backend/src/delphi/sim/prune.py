@@ -24,7 +24,7 @@ a run that finds it taken does nothing). Each batch holds off the demo reset as 
 does (``hold_off_reset``): the reset takes that lock exclusively before its table locks, so the
 two wait for each other instead of deadlocking. The sessions are found on the partial index
 ``guardian_sessions_background_prune_idx`` and their shadow evaluations on
-``shadow_evaluations_session_idx`` (migration 0034). Ids pass as one array parameter, never an
+``shadow_evaluations_session_idx`` (migration 0035). Ids pass as one array parameter, never an
 ``IN`` list. Runs as ``delphi_sim``: it deletes ground truth.
 """
 

@@ -126,7 +126,7 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
    -- 0031 (#129): partial index (decided_at) where decided_at is not null, for the Overview's
    -- KPI window; (decision, started_at, id) where decision is not null and (status, started_at,
    -- id) where status <> 'DECIDED', for the monitor's filters (§5)
-   -- 0034 (#379): partial index (decided_at) where mode = 'AUTOPLAY' and runner = 'WORKER' and
+   -- 0035 (#379): partial index (decided_at) where mode = 'AUTOPLAY' and runner = 'WORKER' and
    -- case_id is null, for BACKGROUND_PRUNE's oldest-first read (§6)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
@@ -222,7 +222,7 @@ shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, 
                    decision, would_select_first null, agrees bool, at)
                    -- migration 0025 (#119); subject_id is a Guardian session or a case
                    -- (polymorphic, no foreign key, §1)
-                   -- 0034 (#379): partial index (subject_id) where subject_type =
+                   -- 0035 (#379): partial index (subject_id) where subject_type =
                    -- 'GUARDIAN_SESSION', for BACKGROUND_PRUNE's delete (§6)
 
 learning_runs(id, job_id null unique (on delete set null), parent_kb_version_id, base_kb_version_id,

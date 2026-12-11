@@ -618,7 +618,7 @@ so the demo reset and the sensing features see the same books (doc 17 §6 says w
   `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` a run; the next run carries on. One run at a time
   (`BACKGROUND_PRUNE_LOCK_KEY`, tried: a run that finds it taken does nothing). Each batch takes
   the chase-write lock shared, as a chase write does, so it and a demo reset wait for each
-  other instead of deadlocking (§10). Migration 0034's partial indexes find the sessions and
+  other instead of deadlocking (§10). Migration 0035's partial indexes find the sessions and
   their shadow evaluations (doc 17 §3).
 
 The CFCFRMS tickets (§9) are settled by `CHASE_RETRACE`, not here: it acknowledges the tickets
