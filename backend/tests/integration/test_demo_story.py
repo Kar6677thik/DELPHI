@@ -406,12 +406,19 @@ def test_the_story_job_is_idempotent(seeded: Bank, kb: KnowledgeBase) -> None:
     assert (stories, new_phones) == (1, 1)
 
 
+# The simulated customer draws its answers keyed by the dataset seed, the payment id and the
+# probe (`LiveCustomer.answer`), so the id is fixed: with a random one, some runs draw a cancel
+# during the cooling-off and the session never decides (#357, as #225). This id's answers end
+# the session DECIDED on the `test` dataset and KB v1; a change to either can need a new id.
+WORKER_PAYMENT = UUID("4b8d2e61-9c3f-4a17-8e05-c2f9a6d1b734")
+
+
 def test_the_worker_runner_resumes_its_sessions_at_start(seeded: Bank, kb: KnowledgeBase) -> None:
     """FR-GDN-14: a WORKER session the last worker left unfinished is driven at start-up; the
     simulated customer answers it from the story's truth (its script died with the worker)."""
     config = load_persona_config()
     service = seeded.service(story_prior(ARJUN_PRIOR))
-    payment_id = uuid4()
+    payment_id = WORKER_PAYMENT
     at = seeded.clock.now()
     with seeded.sim.begin() as conn:
         staged = stage(conn, config, "S2", at)
