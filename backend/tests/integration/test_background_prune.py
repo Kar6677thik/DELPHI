@@ -204,8 +204,8 @@ def test_old_background_detail_goes_and_everything_else_stays(
         conn.execute(
             text(
                 "INSERT INTO bank.complaints (id, reported_at, victim_customer_id, channel,"
-                " category, payment_ids) SELECT :id, :at, a.customer_id, 'NCRP_1930', 'FRAUD',"
-                " ARRAY[p.id] FROM bank.payments p JOIN bank.accounts a"
+                " category, payment_ids) SELECT :id, :at, a.customer_id, 'NCRP_1930',"
+                " 'UNAUTHORISED_TRANSACTION', ARRAY[p.id] FROM bank.payments p JOIN bank.accounts a"
                 " ON a.id = p.payer_account_id WHERE p.id = :p"
             ),
             {"id": uuid4(), "p": complained, "at": OLD},
