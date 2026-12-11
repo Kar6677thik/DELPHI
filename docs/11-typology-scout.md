@@ -94,8 +94,9 @@ missing from an item sits at its training mean (z = 0).
     and returns it.
   - The auto-trigger enqueues nothing while a `RUN_SCOUT` is QUEUED or RUNNING, nor for
     `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` (60) after the latest one FAILED. It counts the items
-    that entered since the last run started (before any run: within the lookback) only up to
-    `auto_trigger_new_items`, so the count stays bounded.
+    that entered since the last run started (before any run, or after a run that saw ACTIVE
+    change mid-run, §6: within the lookback) only up to `auto_trigger_new_items`, so the count
+    stays bounded.
   - The reference set is that period's sessions attributed to a known typology: not flagged
     unexplained, with an argmax (taken in SQL) that is neither GENUINE nor UNEXPLAINED.
   - Each item's outcomes are a session's completed probe runs or a case's current evidence
@@ -290,8 +291,15 @@ draft.
   (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
 - A Scout run reads ACTIVE once, without the lifecycle lock. It reads ACTIVE again just before
   it writes its drafts, and it leaves a cluster to the next run if a promotion in between took
-  any of its members out of the queue. So a run never writes a CANDIDATE for a typology that
-  ACTIVE already has.
+  any of its members out of the queue. So a run writes no CANDIDATE for a typology that a
+  promotion the re-check observes gave ACTIVE. A promotion that commits after the re-check and
+  before the draft insert can still leave a duplicate CANDIDATE, and the next run supersedes it
+  (§2).
+- A run whose re-check found ACTIVE's hypotheses changed records `active_changed: true` in
+  `scout_runs.params`. It is no checkpoint for the auto-trigger (§2): the trigger then counts
+  the items within the lookback, as before any run. Such a run may have left a mixed cluster to
+  the next run, or missed members a rollback put back in the queue after its read. Those items
+  entered before the run started, so they would otherwise never count toward an automatic run.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
