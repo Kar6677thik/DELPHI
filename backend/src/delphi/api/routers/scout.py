@@ -60,6 +60,7 @@ from delphi.scout.api import (
     typology_drafts,
     validate_draft,
 )
+from delphi.sensing.api import model_hypotheses
 
 router = APIRouter(prefix=API_PREFIX, tags=["scout"])
 
@@ -570,7 +571,9 @@ def promote_typology_draft(
     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
-    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW."""
+    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its
+    KB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing
+    models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         row = promote_draft(
@@ -579,6 +582,7 @@ def promote_typology_draft(
             draft_id,
             by=principal.user_id,
             demo=platform.settings.env is Environment.DEMO,
+            model_hypotheses=model_hypotheses(session),
         )
         view = _draft_view(row, _kb(session))
     return _with_etag(view)

@@ -20,7 +20,10 @@ one of the three lists.
 
 Sessions still running are dropped by both runners (the api's when the reset is asked for,
 the worker's here, once this reset holds its lock), so no task drives a session the reset
-deletes. The transaction runs under ``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
+deletes. `DEMO_STORY` jobs still queued or running are cancelled, so no retry replays a story
+into the reset bank; ``STORY_S3_LOCK_KEY`` first, so an S-3 run in flight commits before the
+reset deletes it, and one after it sees its job cancelled (#401). The transaction runs under
+``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
 ``LABEL_DELIVERY_LOCK_KEY`` (no delivery interleaves) and ``CAMPAIGN_RECOMPUTE_LOCK_KEY`` (the
 recompute writes ``case_entities`` then ``campaigns``, the reverse of the reset's table locks,
 so the two would deadlock; #288 review) and ``PROBE_YIELD_LOCK_KEY`` (a refresh in flight
@@ -44,13 +47,14 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.kb.store import KbStatus, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.jobs import JobContext, JobRegistry, JobType, enqueue
+from delphi.platform.jobs import JobContext, JobRegistry, JobType, cancel_active, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
     CHASE_WRITE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
     LABEL_DELIVERY_LOCK_KEY,
     PROBE_YIELD_LOCK_KEY,
+    STORY_S3_LOCK_KEY,
 )
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
@@ -313,6 +317,14 @@ class DemoResetJob:
                     func.set_config("statement_timeout", str(int(self.timeout_s * _MS_PER_S)), True)
                 )
             )
+            # First, an S-3 run in flight commits (and is deleted below), or one that starts
+            # after this waits, then finds its job cancelled (#401).
+            session.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
+            # A story job still queued or running (a retry after a lost lease among them) would
+            # replay its story into the reset bank under its old id, unasked (#401).
+            cancelled = cancel_active(
+                session, self.clock, JobType.DEMO_STORY, f"cancelled by demo reset {ctx.job.id}"
+            )
             session.execute(select(func.pg_advisory_xact_lock(LABEL_DELIVERY_LOCK_KEY)))
             # Before the table locks: a recompute in flight finishes first, and none starts.
             session.execute(select(func.pg_advisory_xact_lock(CAMPAIGN_RECOMPUTE_LOCK_KEY)))
@@ -351,6 +363,7 @@ class DemoResetJob:
                 "schedule_rows_due_again": schedule,
                 "labels_undelivered": undelivered,
                 "worker_sessions_dropped": dropped,
+                "story_jobs_cancelled": [str(c) for c in cancelled],
                 "kb_v1_reactivated": kb_changed,
                 "restart_needed": kb_touched,
                 "probe_yield_refresh_job": str(refresh.job_id),
