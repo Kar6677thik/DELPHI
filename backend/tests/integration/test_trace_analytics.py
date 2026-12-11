@@ -484,6 +484,34 @@ def test_a_failed_refresh_serves_the_last_view_and_backs_off(
     assert client.get(f"{url}?days=7").status_code == 500  # no view to fall back on
 
 
+def test_the_backoff_counts_from_the_failure(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#358 (#440 review): a refresh that takes 45 s to fail still pauses the next attempt a
+    full 60 s from the failure, not 15 s from when it started. The view keeps its as_of."""
+    client, _ = writer
+    url = "/api/v1/learning/trace-analytics"
+    view = client.get(url).json()
+    attempts: list[int] = []
+
+    def slow_failure(*_: Any, **__: Any) -> Any:
+        attempts.append(1)
+        env.clock.advance(timedelta(seconds=45))
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(learning, "trace_analytics", slow_failure)
+    env.clock.advance(timedelta(seconds=61))
+    assert client.get(url).json() == view  # its own as_of, from before the failure
+    env.clock.advance(timedelta(seconds=30))  # 75 s after the refresh began, 30 s after it failed
+    assert client.get(url).json() == view
+    assert attempts == [1]
+    env.clock.advance(timedelta(seconds=31))
+    client.get(url)
+    assert attempts == [1, 1]
+
+
 def test_a_figure_that_is_not_finite_is_null() -> None:
     """#358: a pinned source with ``expected_minutes`` near zero gives inf bits per minute,
     which JSON can't carry: the endpoint would answer 500."""
