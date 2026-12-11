@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { apiFetch } from './client';
+import { ApiError, apiFetch } from './client';
 import type { components } from './schema';
 
 type Schemas = components['schemas'];
@@ -78,4 +78,17 @@ export function useStartChase() {
       return (await response.json()) as ChaseView;
     },
   });
+}
+
+// The refusal's detail names the OPEN chase: "… already has an open chase (operation <id>) …"
+// (docs/10 §1). The problem has no field for it, so it is read from the text.
+const REFUSED_BY = /\(operation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/i;
+
+/**
+ * The OPEN chase a refused start names (409, docs/10 §1, #448), or null: any other error, and the
+ * 409 for a start still waiting on another one (it names none).
+ */
+export function refusingChaseId(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  return REFUSED_BY.exec(error.problem?.detail ?? '')?.[1] ?? null;
 }
