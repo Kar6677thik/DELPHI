@@ -187,6 +187,7 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
   });
 
   it('loads older runs page by page and keeps the chosen run (#342)', async () => {
+    setMockSession('viewer'); // any signed-in user can choose a run
     const asked: string[] = [];
     let openedOld = false;
     server.use(
