@@ -97,7 +97,10 @@ class SplitDays:
 
 def split_days(window_days: int, parts: SplitParts) -> SplitDays:
     """docs/13 §4: validation and test get their share of whole days, rounded down; train gets
-    the remainder (90 days → 60/15/15, 14 days → 10/2/2)."""
+    the remainder (90 days → 60/15/15, 14 days → 10/2/2).
+
+    The shares are whole units, so ``stratified_split`` also uses this to count accounts
+    (docs/13 §6): there, ``SplitDays``'s fields are numbers of accounts, not days."""
     total = parts.train + parts.validation + parts.test
     validation = window_days * parts.validation // total
     test = window_days * parts.test // total

@@ -251,7 +251,10 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   class's test part is its latest. Split by date alone, mules whose first activity is early
   all fell in train, and the gate rested on 8–11 test mules out of about 680. The split has no
   random draw: the same database gives the same split whatever the training seed, which
-  drives LightGBM only.
+  drives LightGBM only. What it gives up: with one date cut, every train account came before
+  every test account; now the two classes are cut at different dates, so some test mules
+  first appear before some train non-mules. No feature leaks across, because each account's
+  features are taken at its own `as_of` (below).
 - **Implementation** (`delphi.sensing.mule`, `delphi.sensing.trainers.load_mule_data` and
   `train_mule_artifact`, #91). Where the bullets above are silent:
   - **Label events.** An account is a mule if, by the training cutoff, the bank had an ACCOUNT
