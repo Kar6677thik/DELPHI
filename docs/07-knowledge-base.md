@@ -441,6 +441,19 @@ KB v1 ships three approved English variants per probe.
   /question-bank/variants?status=APPROVED&included=false` lists what the next batch would take.
   It locks `kb_versions` before the variants, the order the demo reset locks them in, so the
   two never deadlock.
+- **An approval holds for one wording (#376).** A draft records the revision of the canonical
+  English question it was drafted from (`source_sha256`: the hash of its text and its options'
+  keys and meanings). Approve batch refuses a variant whose question the ACTIVE KB has reworded
+  since, even with the same probe and option keys: `422 KB_VALIDATION_FAILED` names it, for the
+  FDE to withdraw and draft again from the current wording. Refusing, rather than sending the
+  variant back to PENDING_REVIEW, keeps every status change an FDE's (or a batch's) and needs
+  no hook in each way a KB becomes ACTIVE. A variant drafted before migration 0032 records no
+  revision and is not checked.
+- **A batch a reset undid.** A replay of approve batch (same `Idempotency-Key`) whose CANDIDATE
+  a demo reset has deleted answers `409 INVALID_STATE_TRANSITION` instead of replaying 201 with
+  a version that is gone. The reset keeps the batch's variants drafted before the seed, which
+  wait for the next batch again (it takes a new key), and deletes those drafted since, which
+  are drafted and reviewed again (#443 review).
 - **Promotion.** `POST /kb/versions/{id}/promote` refuses a batch's CANDIDATE
   (`409 INVALID_STATE_TRANSITION`). §1 allows it straight to ACTIVE; that promotion comes as a
   separate change, on `kb.lifecycle.activate_candidate`, with a question-bank guard.
