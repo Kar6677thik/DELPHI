@@ -590,7 +590,9 @@ Two follow-ups (#385):
   its start, once its runner has resumed its sessions, the worker submits the `SIM_LIVE`
   payments still `PENDING_GUARDIAN` with no session, in id order:
   `DELPHI_SIM_ORPHAN_SUBMIT_BATCH` (50) per read, at most `DELPHI_SIM_ORPHAN_SUBMIT_MAX`
-  (200) in all. One another runner starts meanwhile is left to it.
+  (200) in all. One another runner starts meanwhile is left to it. Only a tick's own payments
+  count (their scenario instance is `background`): the seed's window is `SIM_LIVE` and
+  undecided as well (§4), and it stays undecided.
 - **Kind.** Drawn at the generator's rates per 10,000 sessions: genuine routine at
   `genuine_rate_per_10k`, each victim scenario (ATO, digital arrest, investment) at its
   `rate_per_10k` (§4).

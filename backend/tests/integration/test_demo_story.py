@@ -62,6 +62,7 @@ from delphi.sim.bank import payments
 from delphi.sim.catalog import datasets
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.jobs import register_sim_jobs
+from delphi.sim.payments import PaymentStatus
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.phone import initiate_payment
 from delphi.sim.response_models import load_response_models
@@ -348,6 +349,15 @@ def test_the_worker_submits_the_payments_a_tick_left_without_a_session(
             break
     assert len(made) >= 2, "the ticks made too few background payments"
     orphans = sorted(made, key=str)  # PostgreSQL orders uuids as their text does
+    with seeded.sim.connect() as conn:  # the seed's window is SIM_LIVE and undecided too
+        window = conn.execute(
+            select(func.count()).where(
+                payments.c.origin == LIVE_ORIGIN,
+                payments.c.status == PaymentStatus.PENDING_GUARDIAN.value,
+                payments.c.id.not_in(made),
+            )
+        ).scalar_one()
+    assert window > 0
     guardian.start()
     try:
         assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=1) == orphans[:1]

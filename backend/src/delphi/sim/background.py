@@ -210,8 +210,15 @@ def submit_orphans(engine: Engine, submit: Submit, *, batch: int, limit: int) ->
 
 
 def _orphans(engine: Engine, *, batch: int, limit: int) -> Iterator[UUID]:
-    """The orphaned payments, by id, in short reads of ``batch``; at most ``limit``."""
+    """The orphaned payments, by id, in short reads of ``batch``; at most ``limit``. Only a
+    tick's own payments (their scenario is ``background``): the seed's window is ``SIM_LIVE``
+    and undecided too (docs/14 §4), and the worker must not submit it."""
     p = payments.c
+    by_tick = exists().where(
+        payment_truth.c.payment_id == p.id,
+        scenario_instances.c.id == payment_truth.c.scenario_instance_id,
+        scenario_instances.c.params["background"].as_boolean().is_(True),
+    )
     after: UUID | None = None
     left = limit
     while left > 0:
@@ -221,6 +228,7 @@ def _orphans(engine: Engine, *, batch: int, limit: int) -> Iterator[UUID]:
                 p.origin == LIVE_ORIGIN,
                 p.status == PaymentStatus.PENDING_GUARDIAN.value,
                 ~exists().where(_sessions.c.payment_id == p.id),
+                by_tick,
             )
             .order_by(p.id)
             .limit(min(batch, left))
