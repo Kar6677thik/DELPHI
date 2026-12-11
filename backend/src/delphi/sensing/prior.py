@@ -97,7 +97,10 @@ class SplitDays:
 
 def split_days(window_days: int, parts: SplitParts) -> SplitDays:
     """docs/13 §4: validation and test get their share of whole days, rounded down; train gets
-    the remainder (90 days → 60/15/15, 14 days → 10/2/2)."""
+    the remainder (90 days → 60/15/15, 14 days → 10/2/2).
+
+    The shares are whole units, so ``stratified_split`` also uses this to count accounts
+    (docs/13 §6): there, ``SplitDays``'s fields are numbers of accounts, not days."""
     total = parts.train + parts.validation + parts.test
     validation = window_days * parts.validation // total
     test = window_days * parts.test // total
@@ -126,6 +129,49 @@ def matured_split(
     result = np.full(at.shape, OUTSIDE, dtype=np.int8)
     for code, (start, end) in enumerate(itertools.pairwise(edges)):
         result[(at >= start) & (at < end)] = code
+    return result
+
+
+def stratified_split(
+    first_at_us: IntArray,
+    labels: IntArray,
+    *,
+    history_start_us: int,
+    cutoff_us: int,
+    maturity_days: int,
+    parts: SplitParts,
+) -> NDArray[np.int8]:
+    """Each account's split, with each class split on its own (docs/13 §6, #434).
+
+    An account whose first activity is outside the matured window is ``OUTSIDE``, as in
+    :func:`matured_split`. Within each label, accounts in order of first activity (ties keep the
+    input order) go to train, validation and test in ``parts``' proportions: validation and
+    test get their share of the class's accounts, rounded down, and train the rest. So every
+    split holds its share of the rare class, and each class's test part is its latest. There
+    is no random draw: the same accounts give the same split whatever the training seed.
+    """
+    at = np.asarray(first_at_us, dtype=np.int64)
+    y = np.asarray(labels, dtype=np.int64)
+    if at.shape != y.shape:
+        raise PriorInputError("stratified_split needs one label per account")
+    inside = (
+        matured_split(
+            at,
+            history_start_us=history_start_us,
+            cutoff_us=cutoff_us,
+            maturity_days=maturity_days,
+            parts=parts,
+        )
+        != OUTSIDE
+    )
+    result = np.full(at.shape, OUTSIDE, dtype=np.int8)
+    for label in np.unique(y[inside]):
+        members = np.flatnonzero(inside & (y == label))
+        members = members[np.argsort(at[members], kind="stable")]
+        shares = split_days(len(members), parts)  # the same rounding, counted in accounts
+        result[members[: shares.train]] = TRAIN
+        result[members[shares.train : shares.train + shares.validation]] = VALIDATION
+        result[members[shares.train + shares.validation :]] = TEST
     return result
 
 
