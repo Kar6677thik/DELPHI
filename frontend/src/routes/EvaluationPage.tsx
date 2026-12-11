@@ -300,13 +300,17 @@ export function EvaluationPage() {
       </div>
       <div className="mt-6 space-y-6">
         {runs.isPending && <p className="text-[14px] text-muted">Loading the evaluations…</p>}
-        {runs.isError && <ProblemAlert error={runs.error} title="Could not load the evaluations" />}
+        {runs.isError && items.length === 0 && (
+          <ProblemAlert error={runs.error} title="Could not load the evaluations" />
+        )}
         {runs.isSuccess && items.length === 0 && (
           <p className="rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
             No evaluation has run yet. An admin can run one.
           </p>
         )}
-        {runs.isSuccess && (items.length > 1 || runs.hasNextPage) && (
+        {/* Shown on loaded runs, not on success: when a later page fails, the loaded runs and
+            Load older runs stay, so the choice holds and the page can be asked for again. */}
+        {(items.length > 1 || runs.hasNextPage) && (
           <div className="flex flex-wrap items-center gap-3">
             <label className="flex items-center gap-2 text-[13px] text-muted">
               Run
@@ -337,6 +341,9 @@ export function EvaluationPage() {
               </button>
             )}
           </div>
+        )}
+        {runs.isError && items.length > 0 && (
+          <ProblemAlert error={runs.error} title="Could not load older runs" />
         )}
         {shown && <RunDetail id={shown} />}
       </div>

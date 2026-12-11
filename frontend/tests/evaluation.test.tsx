@@ -228,6 +228,51 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
     expect(picker).toHaveValue(OLD_RUN);
   });
 
+  it('keeps the loaded runs and the choice when older runs fail, and retries (#453)', async () => {
+    setMockSession('viewer');
+    let failures = 1;
+    server.use(
+      http.get('/api/v1/evaluations', ({ request }) => {
+        if (new URL(request.url).searchParams.get('cursor') !== 'older') {
+          return HttpResponse.json({
+            items: [summary(run(NEW_RUN)), summary(run())],
+            next_cursor: 'older',
+          });
+        }
+        if (failures-- > 0) {
+          // A 4xx: the query client doesn't retry it, so the failure shows at once.
+          return problem(
+            422,
+            'Unprocessable Content',
+            'VALIDATION_FAILED',
+            'Bad cursor.',
+            request.url,
+          );
+        }
+        return HttpResponse.json({
+          items: [summary(run(OLD_RUN, ['B1', 'B2', 'DELPHI']))],
+          next_cursor: null,
+        });
+      }),
+      http.get(`/api/v1/evaluations/${NEW_RUN}`, () => HttpResponse.json(run(NEW_RUN))),
+      http.get(`/api/v1/evaluations/${RUN}`, () => HttpResponse.json(run())),
+    );
+    const { user } = renderApp('/evaluation');
+    const picker = await screen.findByRole('combobox', { name: 'Run' });
+    await user.selectOptions(picker, RUN);
+    await user.click(screen.getByRole('button', { name: 'Load older runs' }));
+    expect(await screen.findByText('Could not load older runs')).toBeVisible();
+    // The loaded runs, the choice and the button stay, so the page can be asked for again.
+    expect(screen.getByRole('combobox', { name: 'Run' })).toHaveValue(RUN);
+    expect(screen.queryByText('Could not load the evaluations')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Load older runs' }));
+    await vi.waitFor(() => {
+      expect(within(picker).getAllByRole('option')).toHaveLength(3);
+    });
+    expect(picker).toHaveValue(RUN);
+    expect(screen.queryByText('Could not load older runs')).toBeNull();
+  });
+
   it('says when the run’s job cannot be read, and reads it again on request (#331)', async () => {
     setMockSession('admin');
     let readable = false;
