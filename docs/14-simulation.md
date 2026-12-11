@@ -732,14 +732,19 @@ transaction, with T the job's now:
   and their payees.
 - **What was due before T has moved.** The runner then runs the tick's step 1
   (`advance_transfers`) until it has caught up, so the transfers due before T (and any older
-  backlog) are executed, honouring placed liens. A tick already running at that moment moves them
-  instead, at most 10 s later.
+  backlog) are executed, honouring placed liens. It takes the tick's lock (`SIM_TICK_LOCK_KEY`)
+  before its first write and holds it to the end (#401): a tick already running finishes first,
+  and the catch-up always runs, so the complaint never commits with due transfers unmoved.
 - **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
 - **Once per seed:** S-3 refuses to run again before a demo reset. A second run would date
   its credits before the first run's onward debits, whose stored balances leave them out, and
   the trace would split the taint wrongly. A run is an executed `DEMO` payment from Ravi to
   Ring-7's layer 1 (a cancelled one is not). Runs take `STORY_S3_LOCK_KEY` before checking, so
-  two at once cannot both pass. On `/admin`, S-3 is staged while Ravi has a complaint
+  two at once cannot both pass. The api refuses a second run up front (#401):
+  `POST /admin/demo/scenarios/S3/run` is 409 `INVALID_STATE_TRANSITION` while an earlier S3 job
+  is queued or running, or succeeded and its first payment is still in the bank, under the same
+  lock, so the refusal never reaches the worker as a failing, retried job. On `/admin`, S-3 is
+  staged while Ravi has a complaint
   (`GET /chase/complaints`, doc 10 §8), so "Stage the story" stays off until a reset deletes it.
 - **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
   everything is written in one transaction. So a retry finds the first payment and writes nothing.
@@ -747,7 +752,11 @@ transaction, with T the job's now:
   `transfers_scheduled`.
 - **The demo reset** removes it all: the payments (their ledger entries go with them, and Ravi's
   and the ring's balances come back), their truth, the schedule rows and the complaint are all
-  created after the marker.
+  created after the marker. It also cancels every `DEMO_STORY` job still queued or running
+  (#401), so a retry (after a lost lease, or of a refused run) cannot replay the story into the
+  reset bank under its old id. It takes `STORY_S3_LOCK_KEY` before that: an S-3 run in flight
+  commits first and is deleted, and one that starts after it finds its job CANCELLED and writes
+  nothing.
 
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and
@@ -796,11 +805,18 @@ transaction, with T the job's now:
     (after lock 53): a write in flight finishes first, and one that starts during the reset
     waits for it (#437 review). The 409 applies to a new request; a replay answers what it
     stored.
+  - **KB lifecycle.** A typology draft's shadow, rebase, promotion and rejection lock the draft
+    row and then write `kb_versions`, the reverse of the reset's table order. They all take the
+    lifecycle lock 59 first, and the reset takes it too, after lock 66 and before its table
+    locks, so one in flight finishes first and one that starts waits (#352).
   - **Sessions in flight.** The api drops the LIVE sessions it is driving when the reset is
     asked for, and the job drops the worker's WORKER sessions once it holds the reset's lock,
     so no runner task is left driving a deleted session. If the reset then fails, the dropped
     sessions stay unfinished until a restart resumes them or `SESSION_TIMEOUT_SWEEP` ends them;
     run the reset again.
+  - **Typology drafts.** A draft created before the marker that is IN_SHADOW goes back to
+    BACKTESTED, without its shadow version (the reset retires or deletes it), so it can be
+    backtested again and shadowed on KB v1 (#352, doc 11 §6).
   - **KB v1.** The api and the worker load the ACTIVE KB at start-up, so when the reset changed
     the ACTIVE version, or deleted or retired another one, the job's result says
     `restart_needed` (gap: no hot reload).
