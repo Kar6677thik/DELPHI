@@ -172,7 +172,9 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
    anywhere, and after a retried job. A read that fails shows its error with "Try again",
    whatever the page last read (#408). The start in flight and its key are held by complaint
    above that error, so the row mounted again by a recovered read replays the first request.
-   A 409 for a complaint already chased reads the complaints again, and offers "Open the chase".
+   A 409 for a complaint already chased reads the complaints again, and offers "Open the chase":
+   the OPEN chase the refusal names, not the complaint's newest chase, which can be a CLOSED one
+   (#448); the newest chase only when the refusal names none.
    A start's pending or failed state shows only on the complaint it was for: after a reset and a
    new S-3, the new complaint's row starts clean (#442 review).
 
