@@ -226,6 +226,7 @@ A type is scheduled only once its handler is registered:
 | `ACCOUNT_REVIEW_SWEEP` | 60 s | open ACCOUNT_REVIEW cases, in bounded batches: home-bank accounts named by new complaints, and mule suspects (score ≥ `mule_sweep_threshold`, credited within `mule_credit_window_h`) from `MULE_SWEEP`'s scores (doc 09 §1); a candidate whose open fails backs off (#290) |
 | `PROBE_YIELD_DAILY` | daily 00:15 IST | aggregate `probe_yield_daily`; evaluate drift alerts (doc 12 §5) |
 | `RETENTION_SWEEP` | daily 01:00 IST | doc 17 §6 |
+| `BACKGROUND_PRUNE` | 1 h (registered with the background payments, `DELPHI_SIMULATION_ENABLED`) | delete the detail of background live sessions decided more than `DELPHI_BACKGROUND_RETENTION_DAYS` ago, in bounded batches (doc 14 §8, doc 17 §6) |
 | `AUDIT_VERIFY` | daily 02:00 IST | verify the last 24 h of the audit chain; alert on failure |
 
 ### 5.5 Live updates

@@ -57,6 +57,8 @@ from delphi.sim.telemetry import render_telemetry
 from delphi.sim.truth import account_truth, payment_truth, scenario_instances
 
 LIVE_ORIGIN = "SIM_LIVE"  # docs/05 §1: a payment the live simulator made
+# What marks a background session's scenario instance (BACKGROUND_PRUNE finds them by it, #379).
+BACKGROUND_PARAMS = {"background": True}
 BACKGROUND_ID_NAMESPACE = uuid5(NAMESPACE_URL, "https://delphi/sim/background")
 _PAISE_PER_INR = 100
 _FINGERPRINT_BYTES = 16
@@ -469,7 +471,7 @@ def _write_truth(
             id=instance,
             scenario_type=scenario.value,
             hypothesis_key=hypothesis,
-            params={"background": True},
+            params=BACKGROUND_PARAMS,
             started_at=at,
             created_at=at,
         )
