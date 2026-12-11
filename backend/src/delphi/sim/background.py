@@ -23,38 +23,47 @@ scenario instance: the live demo shows a steady stream of sessions, not victims'
 - **Telemetry.** The scenario's targets (docs/14 §5.1), rendered as the history renders them.
 
 Everything is drawn from the caller's ``rng`` and every id is keyed by ``payment_id``, so a
-retried tick redoes the same payments exactly. Runs as ``delphi_sim`` in the caller's
-transaction. A draw that cannot become a payment (no customer, payee or device, an amount the
-payer cannot fund, or no room for its login after the seed's marker) makes none and writes
-nothing.
+retried tick redoes the same payments exactly, unless a demo reset ran since the tick was
+queued: the reset deleted what its first attempt made, and the retry makes nothing (#385).
+``submit_orphans`` submits, at the worker's start, the payments a tick committed but never
+submitted (#385). Runs as ``delphi_sim`` in the caller's transaction. A draw that cannot become
+a payment (no customer, payee or device, an amount the payer cannot fund, or no room for its
+login after the seed's marker) makes none and writes nothing.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import numpy as np
-from sqlalchemy import Connection, and_, exists, func, select
+from sqlalchemy import Connection, Engine, and_, column, exists, func, select, table
 
 from delphi.kb.model import ClassifierThresholds
 from delphi.platform.clock import Clock
+from delphi.platform.errors import DelphiError
+from delphi.platform.logging import get_logger
+from delphi.platform.tables import audit_log, jobs
 from delphi.sim.api import current_dataset
 from delphi.sim.bank import accounts, customers, devices, login_events, payees, payments
 from delphi.sim.catalog import datasets
 from delphi.sim.draws import choice
 from delphi.sim.generator_config import GeneratorConfig, LogNormal
 from delphi.sim.logins import LoginEvent, login_before
+from delphi.sim.payments import PaymentStatus
 from delphi.sim.phone import PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.population import ACTIVE, HOME_BANK, family_label
+from delphi.sim.reset import RESET_ACTION
 from delphi.sim.response_models import TelemetryTargets, draw_signals
 from delphi.sim.rng import keyed_rng
 from delphi.sim.scenarios import ScenarioType, ground_truth_key
 from delphi.sim.telemetry import render_telemetry
 from delphi.sim.truth import account_truth, payment_truth, scenario_instances
+
+log = get_logger(__name__)
 
 LIVE_ORIGIN = "SIM_LIVE"  # docs/05 §1: a payment the live simulator made
 # What marks a background session's scenario instance (BACKGROUND_PRUNE finds them by it, #379).
@@ -117,7 +126,9 @@ class BackgroundTraffic:
 
     The payments' ids are keyed by the tick's job id, so a tick redone after it committed finds
     its payments and submits them again (the runner keeps one session per payment), and a tick
-    redone before it committed draws the same ones."""
+    redone before it committed draws the same ones. A tick redone after a demo reset makes none:
+    the reset deleted what it made, and making it again would replay traffic from before the
+    reset into the reset bank (#385)."""
 
     config: GeneratorConfig
     targets: Mapping[ScenarioType, TelemetryTargets]
@@ -144,6 +155,11 @@ class BackgroundTraffic:
         made = set(conn.execute(select(payments.c.id).where(payments.c.id.in_(ids))).scalars())
         if made:  # the tick is redone after its first attempt committed
             return [i for i in ids if i in made]
+        # After the lookup, so a reset that committed before it is seen (READ COMMITTED). One
+        # that commits later either waits for this transaction (a redo then sees it), or holds
+        # its table locks first, and these writes wait for it and land after it.
+        if reset_since_queued(conn, tick_id):
+            return []
         out: list[UUID] = []
         for payment_id in ids:
             payment = make_background_payment(
@@ -159,6 +175,75 @@ class BackgroundTraffic:
             if payment is not None:
                 out.append(payment.payment_id)
         return out
+
+
+def reset_since_queued(conn: Connection, job_id: UUID) -> bool:
+    """Whether a demo reset committed after the job was queued (#385). The reset writes its
+    audit row in its own transaction, so the row is there exactly when its deletes are. A job
+    with no row (a caller's own id) has seen none."""
+    queued = select(jobs.c.created_at).where(jobs.c.id == job_id).scalar_subquery()
+    since = exists().where(audit_log.c.action == RESET_ACTION, audit_log.c.at > queued)
+    return bool(conn.execute(select(since)).scalar_one())
+
+
+# The Guardian's sessions, by payment: read as `delphi_sim`, which reads every schema.
+_sessions = table("guardian_sessions", column("payment_id"), schema="delphi")
+
+
+def submit_orphans(engine: Engine, submit: Submit, *, batch: int, limit: int) -> list[UUID]:
+    """At the worker's start (#385): submit the ``SIM_LIVE`` payments still ``PENDING_GUARDIAN``
+    with no Guardian session, in id order, ``batch`` per read and at most ``limit`` in all.
+    A tick that committed its payments and then died before it submitted them all (its retries
+    spent, or the worker stopped between the two) leaves such payments behind.
+
+    A payment another runner starts meanwhile is that runner's: its ``DelphiError`` is logged
+    and the next one goes on. Returns the payments submitted."""
+    done: list[UUID] = []
+    for payment_id in _orphans(engine, batch=batch, limit=limit):
+        try:
+            submit(payment_id)
+        except DelphiError as exc:
+            log.warning("sim.orphan_submit_failed", payment=str(payment_id), error=str(exc))
+            continue
+        done.append(payment_id)
+    if done:
+        log.info("sim.orphans_submitted", count=len(done))
+    return done
+
+
+def _orphans(engine: Engine, *, batch: int, limit: int) -> Iterator[UUID]:
+    """The orphaned payments, by id, in short reads of ``batch``; at most ``limit``. Only a
+    tick's own payments (their scenario is ``background``): the seed's window is ``SIM_LIVE``
+    and undecided too (docs/14 §4), and the worker must not submit it."""
+    p = payments.c
+    by_tick = exists().where(
+        payment_truth.c.payment_id == p.id,
+        scenario_instances.c.id == payment_truth.c.scenario_instance_id,
+        scenario_instances.c.params["background"].as_boolean().is_(True),
+    )
+    after: UUID | None = None
+    left = limit
+    while left > 0:
+        query = (
+            select(p.id)
+            .where(
+                p.origin == LIVE_ORIGIN,
+                p.status == PaymentStatus.PENDING_GUARDIAN.value,
+                ~exists().where(_sessions.c.payment_id == p.id),
+                by_tick,
+            )
+            .order_by(p.id)
+            .limit(min(batch, left))
+        )
+        if after is not None:
+            query = query.where(p.id > after)
+        with engine.connect() as conn:
+            found = [UUID(str(i)) for i in conn.execute(query).scalars()]
+        yield from found
+        if len(found) < min(batch, left):
+            return
+        left -= len(found)
+        after = found[-1]
 
 
 def draw_scenario(rng: np.random.Generator, config: GeneratorConfig) -> ScenarioType:
@@ -234,7 +319,9 @@ def make_background_payment(
         payee_account_id=plan.payee,
         telemetry=telemetry,
     )
-    initiate_payment(conn, request, at, payment_id=payment_id, origin=LIVE_ORIGIN)
+    # Created at ``at``, as every other row of the session: a seed that commits between the
+    # transaction's start and the clock read is before all of them (#385).
+    initiate_payment(conn, request, at, payment_id=payment_id, origin=LIVE_ORIGIN, created_at=at)
     _write_truth(conn, payment_id, scenario, coached, at)
     return BackgroundPayment(
         payment_id, scenario, payer.account_id, plan.payee, plan.amount_paise, coached
