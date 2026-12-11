@@ -59,7 +59,7 @@ from delphi.kb.model import (
     LikelihoodRow,
     LossTable,
 )
-from delphi.kb.store import KbStatus, StoredVersion, insert_version
+from delphi.kb.store import KbStatus, StoredVersion, get_version, insert_version
 from delphi.kb.validate import validate_kb
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
@@ -523,6 +523,73 @@ def promote_draft(
     return _row(session, draft_id)
 
 
+SUPERSEDED_BY_REBASE = "superseded by rebase"  # docs/07 §1: the stale version's reason
+
+
+def rebase_draft(
+    session: Session, clock: Clock, active: StoredVersion, draft_id: UUID, *, by: UUID
+) -> Any:
+    """docs/07 §1 "Recreate on current ACTIVE" for a draft IN_SHADOW whose SHADOW version was
+    built on a version that is no longer ACTIVE (a rollback or another promotion since, #352).
+    The draft's revision is applied again to ACTIVE as a new SHADOW version (parent: ACTIVE);
+    the stale one is REJECTED with the reason ``superseded by rebase``, and the draft stays
+    IN_SHADOW on the new one, whose shadow evaluations start from none. The caller holds the
+    lifecycle lock and read ``active`` under it. 409 unless the draft is IN_SHADOW on a stale
+    parent; 422 with the issues if the draft breaks a KB rule against the new ACTIVE."""
+    lifecycle_lock(session)  # re-entrant: before the draft row, as every lifecycle change
+    row = _row(session, draft_id, lock=True)
+    if DraftStatus(row.status) is not DraftStatus.IN_SHADOW or row.shadow_kb_version_id is None:
+        raise DelphiError(
+            f"A draft that is {row.status} has no shadow to recreate.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    stale = get_version(session, row.shadow_kb_version_id)
+    if stale is None or stale.status is not KbStatus.SHADOW:
+        raise DelphiError(
+            f"KB version {row.shadow_kb_version_id} is no longer in shadow.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    if stale.parent_id == active.id:
+        raise DelphiError(
+            f"KB version {stale.id} is built on the ACTIVE version {active.id}; nothing to "
+            "recreate.",
+            code=ProblemCode.INVALID_STATE_TRANSITION,
+        )
+    spec = stored_spec(row)
+    kb, issues = candidate_kb(active.kb, spec)
+    if kb is None or issues:
+        raise DraftInvalidError(issues)
+    # First: at most one SHADOW (a partial unique index).
+    reject(session, clock, stale.id, by=by, reason=SUPERSEDED_BY_REBASE)
+    version_id = insert_version(
+        session,
+        clock,
+        kb,
+        status=KbStatus.SHADOW,
+        change_summary=f"Typology {spec.key}: {spec.name} (draft {draft_id}, revision "
+        f"{row.revision}, rebased from version {stale.id})",
+        parent_id=active.id,
+        created_by=by,
+    )
+    _transition(session, clock, row, by, shadow_kb_version_id=version_id)
+    record(
+        session,
+        clock,
+        actor_type=ActorType.USER,
+        actor_id=str(by),
+        action="scout.draft.rebased",
+        entity_type="typology_draft",
+        entity_id=str(draft_id),
+        payload={
+            "revision": row.revision,
+            "kb_version_id": version_id,
+            "superseded": stale.id,
+            "parent_id": active.id,
+        },
+    )
+    return _row(session, draft_id)
+
+
 REJECTABLE = EDITABLE | {DraftStatus.IN_SHADOW}
 
 
@@ -531,6 +598,9 @@ def reject_draft(session: Session, clock: Clock, draft_id: UUID, *, by: UUID, re
     it (REJECTED, docs/07 §1)."""
     if not reason.strip():
         raise DelphiError("A rejection needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    # Before the draft row, as every change that touches kb_versions: the demo reset takes it
+    # before its table locks, so the two queue instead of deadlocking (#352).
+    lifecycle_lock(session)
     row = _row(session, draft_id, lock=True)
     if DraftStatus(row.status) not in REJECTABLE:
         raise DelphiError(

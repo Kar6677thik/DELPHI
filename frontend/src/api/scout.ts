@@ -126,11 +126,11 @@ export function useBacktest(id: string) {
 }
 
 /** What a draft's lifecycle actions do (docs/11 §5–6). */
-export type DraftAction = 'shadow' | 'promote' | 'reject';
+export type DraftAction = 'shadow' | 'rebase' | 'promote' | 'reject';
 
 /**
- * `POST /typology-drafts/{id}/{shadow|promote|reject}`: the draft as it now stands. Shadow and
- * promotion change the KB versions too, so their queries refresh with the Scout's. Shadow sends
+ * `POST /typology-drafts/{id}/{shadow|rebase|promote|reject}`: the draft as it now stands. Shadow,
+ * rebase and promotion change the KB versions too, so their queries refresh with the Scout's. Shadow sends
  * the ETag of the draft `version` the page shows: 412 when someone edited or backtested it since
  * (#362), so a click never shadows a revision the engineer did not review.
  */
