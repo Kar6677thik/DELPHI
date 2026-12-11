@@ -7693,6 +7693,7 @@
           "ACCOUNT_REVIEW_SWEEP",
           "PROBE_YIELD_DAILY",
           "RETENTION_SWEEP",
+          "BACKGROUND_PRUNE",
           "AUDIT_VERIFY"
         ],
         "title": "JobType",

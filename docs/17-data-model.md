@@ -126,6 +126,8 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
    -- 0031 (#129): partial index (decided_at) where decided_at is not null, for the Overview's
    -- KPI window; (decision, started_at, id) where decision is not null and (status, started_at,
    -- id) where status <> 'DECIDED', for the monitor's filters (§5)
+   -- 0035 (#379): partial index (decided_at) where mode = 'AUTOPLAY' and runner = 'WORKER' and
+   -- case_id is null, for BACKGROUND_PRUNE's oldest-first read (§6)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
            net_value_paise, cost_paise, variant_id null, language null, raw_response jsonb,
@@ -220,6 +222,8 @@ shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, 
                    decision, would_select_first null, agrees bool, at)
                    -- migration 0025 (#119); subject_id is a Guardian session or a case
                    -- (polymorphic, no foreign key, §1)
+                   -- 0035 (#379): partial index (subject_id) where subject_type =
+                   -- 'GUARDIAN_SESSION', for BACKGROUND_PRUNE's delete (§6)
 
 learning_runs(id, job_id null unique (on delete set null), parent_kb_version_id, base_kb_version_id,
               candidate_kb_version_id null, report jsonb, created_at)   -- migration 0026 (#120)
@@ -401,4 +405,14 @@ through their sessions and the covering index.
 | `outbox_events` | 24 h |
 | `idempotency_keys` | 24 h |
 | `auth_sessions` | until expiry (12 h idle / 7 days absolute), then deleted |
+| A background live session's detail (doc 14 §8): its `guardian_sessions` row, `probe_runs`, `shadow_evaluations`, `session_telemetry`, `payment_truth` and scenario instance | 90 days after its decision (`DELPHI_BACKGROUND_RETENTION_DAYS`), then deleted by `BACKGROUND_PRUNE` (hourly, bounded batches, #379). The payment, its ledger entries, login, payee and device stay |
 | Everything else | Kept until a demo reset or dataset regeneration |
+
+**Why 90 days, and why the payment stays (#379).** The retention must cover every reader of
+those rows: the drift detector rebuilds `probe_yield_daily` from the probe runs of its range,
+2 × (`yield_recent_days` + `yield_baseline_days`) = 70 days by default (doc 12 §5; the settings
+refuse a shorter retention), and the Overview's KPI window reaches 30 days. The bank's books are
+kept: the demo reset puts balances back from the ledger entries of the payments it deletes (doc
+14 §10), and the sensing features read the payer's payment history (30-day baseline, doc 13), so
+deleting the payment would break both. At about 4,300 background sessions a day this holds about
+390,000 sessions' detail; the payments and ledger entries, a few narrow rows each, still grow.

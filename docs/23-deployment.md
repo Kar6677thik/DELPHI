@@ -299,6 +299,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_WORKER_POLL_INTERVAL_S` / `DELPHI_WORKER_HEARTBEAT_MAX_AGE_S` | `1.0` / `30` | worker | doc 20 §3 |
 | `DELPHI_DEMO_RESET_TIMEOUT_S` | `60` | worker | the demo reset's statement timeout (doc 14 §10, FR-SIM-08) |
 | `DELPHI_OUTBOX_RETENTION_H` / `DELPHI_IDEMPOTENCY_RETENTION_H` | `24` / `24` | worker | doc 17 §6 |
+| `DELPHI_BACKGROUND_RETENTION_DAYS` / `DELPHI_BACKGROUND_PRUNE_BATCH` / `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` / `DELPHI_BACKGROUND_PRUNE_STATEMENT_TIMEOUT_MS` | `90` / `500` / `10000` / `30000` | worker | doc 14 §8, doc 17 §6 (#379): how long a background live session's detail is kept (at least 2 × (`DELPHI_YIELD_RECENT_DAYS` + `DELPHI_YIELD_BASELINE_DAYS`), checked at start-up), sessions pruned per transaction and per hourly `BACKGROUND_PRUNE` run, and each statement's timeout |
 | `DELPHI_SCOUT_MAX_ITEMS` / `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` | `500` / `60` | worker | doc 11 §2: the most queue items (and reference sessions) one `RUN_SCOUT` loads, and how long the auto-trigger waits after a failed run |
 | `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` | `5000` | worker | doc 11 §4: the most sessions (and as many cases) one `RUN_BACKTEST` replays, the newest of the lookback |
 | `DELPHI_SCOUT_BACKTEST_MAX_ATTEMPTS` | `6` | api | doc 11 §4: attempts a `RUN_BACKTEST` job gets; a busy lock (another backtest replaying) is a failed attempt, retried with the job backoff |
