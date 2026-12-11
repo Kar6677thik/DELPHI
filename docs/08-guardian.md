@@ -79,10 +79,15 @@ inference (`SensingInference`, #92), the passive probes use the simulated adapte
 With `guardian_pool_workers` (`DELPHI_GUARDIAN_POOL_WORKERS`, default 0) above 0, a session's
 start, plan and passive claim and apply run in that many worker processes (ADR-0016, #285),
 each with its own engine and service built from the same settings and the ACTIVE KB; at 0 they
-run on threads of the api process. Building the pool starts no worker: `delphi api` starts the
-first one in the background, and `/ready` reports `guardian_pool` FAILED until a worker has built
-its service and run a step, so a worker that cannot start (no database, no ACTIVE KB) keeps the
-pod out of service instead of failing the first LIVE payment. A failed attempt is tried again by
+run on threads of the api process. Building the pool starts no worker: `delphi api` starts
+**every** worker in the background, and `/ready` reports `guardian_pool` FAILED until each worker
+has built its service and run a step, so a worker that cannot start (no database, no ACTIVE KB)
+keeps the pod out of service instead of failing the first LIVE payment. Starting them all before
+traffic matters for NFR-02: a worker takes seconds to start, and a pool that started workers one
+by one under the first payments queued sessions behind each start (p95 3–6 s at 20/s, #285).
+Each worker answers a step that holds it briefly (0.2 s), so the steps spread over the workers;
+until every worker has answered one, the attempt counts as failed (`WorkersStillStarting`) and the
+next one is paced like any other. A failed attempt is tried again by
 a later `/ready`, but no sooner than `guardian_pool_warm_retry_s` (`DELPHI_GUARDIAN_POOL_WARM_RETRY_S`,
 default 5) after it failed, however often `/ready` is polled: it is public and not rate limited, so
 the pool paces its own retries. Each may take `guardian_pool_warm_timeout_s` (#285). A pool replaced after a

@@ -32,6 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import multiprocessing
+import os
 import threading
 import time
 from collections.abc import Callable
@@ -120,13 +121,54 @@ def _worker_service() -> GuardianService:
     return _service
 
 
-def _warm_in_worker() -> bool:
-    """The readiness step: it runs only once the worker's initializer built its service."""
-    return _worker_service() is not None
+# How long each warm-up step holds its worker (#285). While one step holds a worker, the next
+# goes to another, so once every worker has built its service a round of ``workers`` steps
+# reaches each of them once.
+WARM_HOLD_S = 0.2
+
+
+def _warm_in_worker(hold_s: float) -> int:
+    """The readiness step: it runs only once the worker's initializer built its service, and
+    answers with the worker's process id."""
+    _worker_service()
+    time.sleep(hold_s)
+    return os.getpid()
+
+
+def _warm_every_worker(pool: ProcessPoolExecutor, workers: int, hold_s: float) -> Future[bool]:
+    """One warm-up step per worker, submitted together: each submit starts a worker while none
+    is idle, so the pool starts all of them now, not one by one under the first payments
+    (#285: a cold start takes seconds, and sessions queue behind it). The future is True once
+    every worker answered a step, False if some steps went to the same worker (one was still
+    starting), and fails with the first step that failed."""
+    steps = [pool.submit(_warm_in_worker, hold_s) for _ in range(workers)]
+    combined: Future[bool] = Future()
+    lock = threading.Lock()
+    left = [len(steps)]
+
+    def one_done(_: Future[int]) -> None:
+        with lock:
+            left[0] -= 1
+            if left[0]:
+                return
+        failed = next((f for f in steps if f.cancelled() or f.exception() is not None), None)
+        if failed is None:
+            combined.set_result(len({f.result() for f in steps}) == workers)
+        elif failed.cancelled():
+            combined.cancel()
+            combined.set_running_or_notify_cancel()
+        else:
+            exception = failed.exception()
+            assert exception is not None
+            combined.set_exception(exception)
+
+    for step in steps:
+        step.add_done_callback(one_done)
+    return combined
 
 
 def _succeeded(future: Future[bool]) -> bool:
-    return not future.cancelled() and future.exception() is None
+    return not future.cancelled() and future.exception() is None and future.result() is True
 
 
 def _start_in_worker(payment_id: UUID, mode: SessionMode, runner: Runner) -> GuardianSessionRecord:
@@ -149,6 +191,10 @@ def _apply_passive_in_worker(
     session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
 ) -> GuardianSessionRecord:
     return _worker_service().apply_passive(session_id, probing_version, results)
+
+
+class WorkersStillStarting(Exception):
+    """Not every worker answered a warm-up step yet."""
 
 
 class PoolSteps:
@@ -243,7 +289,7 @@ class PoolSteps:
         return await self._call(_apply_passive_in_worker, session_id, probing_version, results)
 
     def start_warming(self, timeout_s: float) -> None:
-        """Start a worker in the background and run one trivial step on it, so a worker that
+        """Start every worker in the background and run one trivial step on each, so a worker that
         cannot build its service (no database, no ACTIVE KB) shows at ``readiness``, before
         the first payment, not at the first LIVE start (#285). A pool the failure broke is
         replaced, as a step's would be. Does nothing while an attempt is running."""
@@ -273,7 +319,7 @@ class PoolSteps:
                 # Outside the lock: submitting starts a worker process, and /ready takes the
                 # lock to read the state, so it never waits for a process to launch.
                 try:
-                    submitted = pool.submit(_warm_in_worker)
+                    submitted = _warm_every_worker(pool, self._workers, WARM_HOLD_S)
                 finally:
                     with self._replacing:
                         self._submitting -= 1
@@ -285,7 +331,11 @@ class PoolSteps:
                     self._warm_future, self._warm_pool = submitted, pool
                 pending = submitted
             assert pending is not None
-            pending.result(timeout=timeout_s)
+            if not pending.result(timeout=timeout_s):
+                # A worker still starting left its step to another: the next attempt, once
+                # they have all started, reaches each of them.
+                raise WorkersStillStarting
+
         except Exception as exc:
             if isinstance(exc, BrokenProcessPool):
                 with self._replacing:
@@ -293,7 +343,9 @@ class PoolSteps:
                         pool.shutdown(wait=False, cancel_futures=True)
                         self._pool = self._new_pool()
                         self.rebuilds += 1
-            log.error("guardian.step_pool_not_ready", error=type(exc).__name__)
+            # Workers still starting is expected at start-up, not a fault.
+            report = log.info if isinstance(exc, WorkersStillStarting) else log.error
+            report("guardian.step_pool_not_ready", error=type(exc).__name__)
             self._warm_error = type(exc).__name__
             self._failed_at = self._monotonic()
             return
@@ -309,7 +361,7 @@ class PoolSteps:
             return self._ready_pool is not None and self._ready_pool is self._pool
 
     def readiness(self, timeout_s: float) -> CheckResult:
-        """The ``/ready`` check: OK once a worker has run a step. Until then it is FAILED, and
+        """The ``/ready`` check: OK once every worker has run a step. Until then it is FAILED, and
         a failed attempt is tried again in the background, so a pool that could not start
         while the database was down becomes ready once it is back. A pool replaced after a
         broken step is not ready until one of its own workers has run a step.
