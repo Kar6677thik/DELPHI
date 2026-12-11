@@ -224,6 +224,13 @@ class Contribution:
     contribution: float
 
 
+def _payload(blob: bytes) -> dict[str, Any]:
+    payload: dict[str, Any] = joblib.load(io.BytesIO(blob))
+    if payload.get("format") not in _READABLE_FORMATS:
+        raise ValueError(f"unknown prior artifact format {payload.get('format')!r}")
+    return payload
+
+
 @dataclass(frozen=True, slots=True, eq=False)
 class PriorModel:
     booster: lgb.Booster
@@ -293,11 +300,14 @@ class PriorModel:
         )
         return buffer.getvalue()
 
+    @staticmethod
+    def classes_of(blob: bytes) -> tuple[str, ...]:
+        """The classes an artifact blob was trained on, without building its booster."""
+        return tuple(_payload(blob)["classes"])
+
     @classmethod
     def from_bytes(cls, blob: bytes) -> PriorModel:
-        payload: dict[str, Any] = joblib.load(io.BytesIO(blob))
-        if payload.get("format") not in _READABLE_FORMATS:
-            raise ValueError(f"unknown prior artifact format {payload.get('format')!r}")
+        payload = _payload(blob)
         return cls(
             booster=lgb.Booster(model_str=payload["booster"]),
             classes=tuple(payload["classes"]),
