@@ -318,7 +318,9 @@ export function EvaluationPage() {
                 className="rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
               >
                 {items.map((r) => (
-                  <option key={r.id} value={r.id}>{runLabel(r)}</option>
+                  <option key={r.id} value={r.id}>
+                    {runLabel(r)}
+                  </option>
                 ))}
               </select>
             </label>
