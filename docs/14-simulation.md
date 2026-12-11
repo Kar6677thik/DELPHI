@@ -752,14 +752,19 @@ transaction, with T the job's now:
   and their payees.
 - **What was due before T has moved.** The runner then runs the tick's step 1
   (`advance_transfers`) until it has caught up, so the transfers due before T (and any older
-  backlog) are executed, honouring placed liens. A tick already running at that moment moves them
-  instead, at most 10 s later.
+  backlog) are executed, honouring placed liens. It takes the tick's lock (`SIM_TICK_LOCK_KEY`)
+  before its first write and holds it to the end (#401): a tick already running finishes first,
+  and the catch-up always runs, so the complaint never commits with due transfers unmoved.
 - **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
 - **Once per seed:** S-3 refuses to run again before a demo reset. A second run would date
   its credits before the first run's onward debits, whose stored balances leave them out, and
   the trace would split the taint wrongly. A run is an executed `DEMO` payment from Ravi to
   Ring-7's layer 1 (a cancelled one is not). Runs take `STORY_S3_LOCK_KEY` before checking, so
-  two at once cannot both pass. On `/admin`, S-3 is staged while Ravi has a complaint
+  two at once cannot both pass. The api refuses a second run up front (#401):
+  `POST /admin/demo/scenarios/S3/run` is 409 `INVALID_STATE_TRANSITION` while an earlier S3 job
+  is queued or running, or succeeded and its first payment is still in the bank, under the same
+  lock, so the refusal never reaches the worker as a failing, retried job. On `/admin`, S-3 is
+  staged while Ravi has a complaint
   (`GET /chase/complaints`, doc 10 §8), so "Stage the story" stays off until a reset deletes it.
 - **Idempotency.** Every id (the payments, the transfers, the complaint) is keyed by the job, and
   everything is written in one transaction. So a retry finds the first payment and writes nothing.
@@ -767,7 +772,11 @@ transaction, with T the job's now:
   `transfers_scheduled`.
 - **The demo reset** removes it all: the payments (their ledger entries go with them, and Ravi's
   and the ring's balances come back), their truth, the schedule rows and the complaint are all
-  created after the marker.
+  created after the marker. It also cancels every `DEMO_STORY` job still queued or running
+  (#401), so a retry (after a lost lease, or of a refused run) cannot replay the story into the
+  reset bank under its old id. It takes `STORY_S3_LOCK_KEY` before that: an S-3 run in flight
+  commits first and is deleted, and one that starts after it finds its job CANCELLED and writes
+  nothing.
 
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and
