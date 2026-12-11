@@ -39,7 +39,7 @@ from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory
 from delphi.probes.api import PassiveResult, passive_executor
 from delphi.probes.registry import CLASSIFIER_NAMES
-from delphi.sim.customer import AnswerStep, SimulatedCustomer
+from delphi.sim.customer import AnswerStep, SimulatedCustomer, load_timings
 from delphi.sim.response_models import load_response_models
 
 from ._db import engine_as
@@ -532,6 +532,21 @@ def test_the_simulated_customer_answers_the_same_way_every_time(env: Env) -> Non
         payment, {"PURPOSE_QUESTION": [AnswerStep({"option_key": "FAMILY_OR_FRIEND"}, 6.0)]}
     )
     assert ask() == [AnswerStep({"option_key": "FAMILY_OR_FRIEND"}, 6.0)]  # a persona script wins
+    # A scripted cooling-off is sent when a drawn one is: just before its deadline (#473).
+    timings = load_timings()
+    waits = AnswerStep({"cooling_off": {"cancelled": False}}, 0)
+    customer.script(payment, {"COOLING_OFF": [waits]})
+    waited = customer.answer(
+        payment_id=payment,
+        probe_key="COOLING_OFF",
+        options=(),
+        otp_code=None,
+        timeout_s=90,
+        at=env.clock.now(),
+    )
+    assert waited == [
+        AnswerStep({"cooling_off": {"cancelled": False}}, 90 - timings.cooling_off_slack_s)
+    ]
     with pytest.raises(LookupError, match="no simulated truth"):
         customer.answer(
             payment_id=uuid4(),

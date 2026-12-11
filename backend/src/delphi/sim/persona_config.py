@@ -78,11 +78,26 @@ class StoryTelemetry(_Frozen):
     session_duration_s: float
 
 
+COOLING_OFF = "COOLING_OFF"
+
+
 class StoryAnswer(_Frozen):
+    """One scripted answer (docs/14 §6). ``after_s`` is how long after the probe it arrives,
+    except for COOLING_OFF, whose answer arrives just before its deadline, as a drawn one does
+    (docs/14 §5.2): its window is time-scaled, so a fixed delay could miss it."""
+
     probe: str
     answer: str
-    after_s: float = Field(ge=0)
+    after_s: float | None = Field(default=None, ge=0)
     app_switches: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _timed(self) -> StoryAnswer:
+        if self.probe == COOLING_OFF and self.after_s is not None:
+            raise ValueError("a scripted COOLING_OFF has no after_s: it arrives at its deadline")
+        if self.probe != COOLING_OFF and self.after_s is None:
+            raise ValueError(f"a scripted {self.probe} answer needs after_s")
+        return self
 
 
 class Story(_Frozen):

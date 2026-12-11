@@ -60,7 +60,13 @@ from delphi.sim.forwarding import Forwarder, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
-from delphi.sim.persona_config import PersonaConfig, Story, StoryAnswer, load_persona_config
+from delphi.sim.persona_config import (
+    COOLING_OFF,
+    PersonaConfig,
+    Story,
+    StoryAnswer,
+    load_persona_config,
+)
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import DEMO_ORIGIN, PaymentRequest, PhoneTelemetry, initiate_payment
 from delphi.sim.scenarios import SCENARIO_HYPOTHESIS
@@ -71,9 +77,12 @@ from delphi.sim.truth import payment_truth, persona_manifests, scenario_instance
 STORY_ID_NAMESPACE = UUID("4f0c2a52-1d8e-4b7a-9a43-6d2b5e8c1f70")
 _PAISE_PER_INR = 100
 _GENUINE = "GENUINE"
-# The answer body of each scripted probe (docs/08 §4): an option, or a biometric result.
+# The answer body of each scripted probe (docs/08 §4): an option, a biometric result, or a
+# cooling-off's counts. A cooling-off is scripted by its outcome: waiting it out, or cancelling
+# (the counts a persisting customer sends depend on the KB's thresholds, so it isn't scripted).
 _BIOMETRIC_PROBES = frozenset({"BIOMETRIC_STEP_UP"})
 _OPTION_PREFIXES = ("PURPOSE_QUESTION", "SPELL_BREAKER_", "COLLECT_INTENT_CHECK")
+_COOLING_OFF_ANSWERS = frozenset({"WAITED_NORMALLY", "CANCELLED_BY_CUSTOMER"})
 
 
 class ScriptRegistry(Protocol):
@@ -110,9 +119,18 @@ def scripted_steps(answers: Sequence[StoryAnswer]) -> dict[str, list[AnswerStep]
             body: dict[str, Any] = {"biometric": a.answer}
         elif a.probe.startswith(_OPTION_PREFIXES):
             body = {"option_key": a.answer}
+        elif a.probe == COOLING_OFF:
+            if a.answer not in _COOLING_OFF_ANSWERS:
+                raise ValueError(
+                    f"a story scripts a cooling-off as one of {sorted(_COOLING_OFF_ANSWERS)},"
+                    f" not {a.answer!r}"
+                )
+            body = {"cooling_off": {"cancelled": a.answer == "CANCELLED_BY_CUSTOMER"}}
         else:
             raise ValueError(f"a story cannot script an answer to {a.probe}")
-        steps.setdefault(a.probe, []).append(AnswerStep(body, a.after_s, a.app_switches))
+        # A cooling-off's latency is set when it is asked, from its deadline (the customer's).
+        latency = a.after_s if a.after_s is not None else 0.0
+        steps.setdefault(a.probe, []).append(AnswerStep(body, latency, a.app_switches))
     return steps
 
 
