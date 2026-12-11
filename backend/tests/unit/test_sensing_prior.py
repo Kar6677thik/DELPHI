@@ -28,6 +28,7 @@ from delphi.sensing.prior import (
     observed_labels,
     prior_shift,
     split_days,
+    stratified_split,
     train_prior,
     with_payer_mule,
 )
@@ -54,6 +55,81 @@ def test_payments_after_the_matured_window_are_left_out() -> None:
         at, history_start_us=start, cutoff_us=start + 21 * DAY, maturity_days=7, parts=PARTS
     )
     assert split.tolist() == [OUTSIDE, TRAIN, TRAIN, VALIDATION, TEST, TEST, OUTSIDE]
+
+
+def _stratified(at: list[int], labels: list[int], start: int) -> list[int]:
+    return stratified_split(
+        np.array(at, dtype=np.int64),
+        np.array(labels, dtype=np.int64),
+        history_start_us=start,
+        cutoff_us=start + 21 * DAY,
+        maturity_days=7,
+        parts=PARTS,
+    ).tolist()
+
+
+def test_the_stratified_split_gives_every_split_its_share_of_each_class() -> None:
+    """#434: on time alone, mules whose first activity is early all land in train, and test
+    holds too few to measure. Split per class, each split gets a sixth of the mules."""
+    start = 1_000 * DAY
+    mules = [start + d * DAY for d in range(6)]  # all in the window's first 6 days
+    clean = [start + d * DAY for d in range(12)]
+    at, labels = mules + clean, [1] * 6 + [0] * 12
+    on_time = matured_split(
+        np.array(at, dtype=np.int64),
+        history_start_us=start,
+        cutoff_us=start + 21 * DAY,
+        maturity_days=7,
+        parts=PARTS,
+    ).tolist()
+    assert on_time[:6] == [TRAIN] * 6  # the time split leaves validation and test no mule
+    split = _stratified(at, labels, start)
+    assert split[:6] == [TRAIN] * 4 + [VALIDATION, TEST]  # a sixth each, in time order
+    assert split[6:] == [TRAIN] * 8 + [VALIDATION] * 2 + [TEST] * 2
+
+
+def test_the_stratified_split_keeps_the_matured_window_and_rounds_down() -> None:
+    start = 1_000 * DAY
+    late = start + 14 * DAY  # first activity after cutoff - maturity: left out, as before
+    at = [start - 1, late, start + 3 * DAY, start + DAY, start + 2 * DAY, start + 2 * DAY]
+    labels = [1, 1, 1, 1, 1, 1]
+    # 4 mules inside: 4 // 6 = 0 for validation and test, so all train
+    assert _stratified(at, labels, start) == [OUTSIDE, OUTSIDE, TRAIN, TRAIN, TRAIN, TRAIN]
+    seven = [start + d * DAY for d in (6, 0, 5, 1, 4, 2, 3)]  # out of order on purpose
+    # 7 // 6 = 1 each: the latest goes to test, the next to validation, ties keep input order
+    assert _stratified(seven, [1] * 7, start) == [
+        TEST,
+        TRAIN,
+        VALIDATION,
+        TRAIN,
+        TRAIN,
+        TRAIN,
+        TRAIN,
+    ]
+    tied = [start + DAY] * 6
+    assert _stratified(tied, [0] * 6, start) == [TRAIN] * 4 + [VALIDATION, TEST]
+
+
+def test_the_stratified_split_has_no_random_draw() -> None:
+    """The same accounts give the same split, whatever order they come in."""
+    start = 1_000 * DAY
+    rng = np.random.default_rng(3)
+    at = (start + rng.integers(0, 14 * DAY, size=60)).tolist()
+    labels = rng.integers(0, 2, size=60).tolist()
+    first = _stratified(at, labels, start)
+    assert _stratified(at, labels, start) == first
+    order = rng.permutation(60)
+    again = _stratified([at[i] for i in order], [labels[i] for i in order], start)
+    assert [again[k] for k in np.argsort(order)] == first
+    with pytest.raises(ValueError, match="one label per account"):
+        stratified_split(
+            np.array([start]),
+            np.array([1, 0]),
+            history_start_us=start,
+            cutoff_us=start + 21 * DAY,
+            maturity_days=7,
+            parts=PARTS,
+        )
 
 
 def test_observed_labels_follow_precedence_and_the_cutoff() -> None:

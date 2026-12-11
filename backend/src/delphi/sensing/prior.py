@@ -129,6 +129,49 @@ def matured_split(
     return result
 
 
+def stratified_split(
+    first_at_us: IntArray,
+    labels: IntArray,
+    *,
+    history_start_us: int,
+    cutoff_us: int,
+    maturity_days: int,
+    parts: SplitParts,
+) -> NDArray[np.int8]:
+    """Each account's split, with each class split on its own (docs/13 §6, #434).
+
+    An account whose first activity is outside the matured window is ``OUTSIDE``, as in
+    :func:`matured_split`. Within each label, accounts in order of first activity (ties keep the
+    input order) go to train, validation and test in ``parts``' proportions: validation and
+    test get their share of the class's accounts, rounded down, and train the rest. So every
+    split holds its share of the rare class, and each class's test part is its latest. There
+    is no random draw: the same accounts give the same split whatever the training seed.
+    """
+    at = np.asarray(first_at_us, dtype=np.int64)
+    y = np.asarray(labels, dtype=np.int64)
+    if at.shape != y.shape:
+        raise ValueError("stratified_split needs one label per account")
+    inside = (
+        matured_split(
+            at,
+            history_start_us=history_start_us,
+            cutoff_us=cutoff_us,
+            maturity_days=maturity_days,
+            parts=parts,
+        )
+        != OUTSIDE
+    )
+    result = np.full(at.shape, OUTSIDE, dtype=np.int8)
+    for label in np.unique(y[inside]):
+        members = np.flatnonzero(inside & (y == label))
+        members = members[np.argsort(at[members], kind="stable")]
+        shares = split_days(len(members), parts)  # the same rounding, counted in accounts
+        result[members[: shares.train]] = TRAIN
+        result[members[shares.train : shares.train + shares.validation]] = VALIDATION
+        result[members[shares.train + shares.validation :]] = TEST
+    return result
+
+
 def encode_labels(
     labels: Sequence[str], classes: Sequence[str]
 ) -> tuple[IntArray, NDArray[np.bool_]]:

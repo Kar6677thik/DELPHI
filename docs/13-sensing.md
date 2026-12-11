@@ -243,8 +243,15 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   - `payee_p_mule` (§3) follows the same rule online (`history.payee_mule_score`) and offline
     (`OfflineHistories`): the payee's cached score if computed before the payment, else 0.10.
     So the parity test still holds, and history from before the first sweep keeps the fallback.
-- Training split: accounts are assigned to train, validation or test by the date of their
-  first activity, using the same 2/3, 1/6, 1/6 proportions over the matured window as §4.
+- Training split, **stratified by class** (#434): an account whose first activity falls outside
+  the matured window (§4) is left out. Mules and non-mules are each split on their own, in
+  order of first activity (ties by account id): validation and test take a sixth of the
+  class's accounts each, rounded down, and train the rest (the 2/3, 1/6, 1/6 parts of §4,
+  counted in accounts instead of days). So every split holds its share of mules, and each
+  class's test part is its latest. Split by date alone, mules whose first activity is early
+  all fell in train, and the gate rested on 8–11 test mules out of about 680. The split has no
+  random draw: the same database gives the same split whatever the training seed, which
+  drives LightGBM only.
 - **Implementation** (`delphi.sensing.mule`, `delphi.sensing.trainers.load_mule_data` and
   `train_mule_artifact`, #91). Where the bullets above are silent:
   - **Label events.** An account is a mule if, by the training cutoff, the bank had an ACCOUNT
@@ -257,8 +264,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
     least the maturity period.
   - **"≥ 30 days of activity"** is read as: opened at least `negative_min_age_days` (30) before
     its `as_of`. Both classes also need an executed payment before their `as_of`, and "first
-    activity" is the first such payment's execution time. The 21-day `test` history cannot hold
-    30 days of payments.
+    activity" is the first such payment's execution time, which orders each class for the
+    split. The 21-day `test` history cannot hold 30 days of payments.
   - The learning rate (0.1) is not in the bullets above; it lives in `sensing/config.yaml`. The
     gate is enforced on `eval` only, as the bullet says; elsewhere it is reported.
   - With no validation split holding both classes, the scores are left uncalibrated (the report
