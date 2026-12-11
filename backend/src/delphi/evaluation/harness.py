@@ -15,10 +15,12 @@ freeze each worker copied most of the parent's pages (25 GiB PSS for 4 workers o
 #302). Reference counts still touch the pages a worker reads. Where ``fork`` does not exist
 (Windows), ``spawn`` pickles them to each worker instead: correct, but slower and larger.
 
-``run_and_finish`` also runs a step after each policy's replay, in the same worker (#302): the
-pipeline works the policy's holds through the queue and computes its metrics there, so the
-fast policies' tails run while DELPHI's replay is still going, not one after another at the
-end. The step must give the same result in any process, as the replay does.
+``run_and_finish`` also runs a step on each policy's outcomes as soon as its replay ends (#302):
+the pipeline works the policy's holds through the queue and computes its metrics, so the fast
+policies' tails run while DELPHI's replay is still going, not one after another at the end.
+The step runs here in the parent, one policy at a time, not in the workers: in the workers
+each one built its own evidence index and Chase ledger alongside the replay's pages, which put
+about 8 GiB on the `eval` run's peak. The step must not depend on the order policies finish.
 
 The entry point is ``delphi.evaluation.pipeline`` (``delphi evaluate``, #124).
 """
@@ -27,10 +29,9 @@ from __future__ import annotations
 
 import gc
 import multiprocessing
-from collections.abc import Callable, Sequence
-from concurrent.futures import ProcessPoolExecutor
+from collections.abc import Callable, Iterator, Sequence
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
-from typing import cast
 
 from delphi.evaluation.outcomes import PaymentOutcome
 from delphi.evaluation.replay import Policy, ReplayBase, replay
@@ -50,18 +51,11 @@ class RunResult:
     outcomes: dict[str, tuple[PaymentOutcome, ...]]  # policy name → its outcomes
 
 
-def _share(
-    base: ReplayBase,
-    policies: list[Policy],
-    models: ResponseModels,
-    seed: int,
-    finish: Callable[[str, Outcomes], object] | None,
-) -> None:
-    _SHARED.update(base=base, policies=policies, models=models, seed=seed, finish=finish)
+def _share(base: ReplayBase, policies: list[Policy], models: ResponseModels, seed: int) -> None:
+    _SHARED.update(base=base, policies=policies, models=models, seed=seed)
 
 
-def _replay_one(index: int) -> tuple[str, object]:
-    """Replay one policy, then run ``finish`` on its outcomes if there is one."""
+def _replay_one(index: int) -> tuple[str, Outcomes]:
     base = _SHARED["base"]
     policies = _SHARED["policies"]
     assert isinstance(base, ReplayBase) and isinstance(policies, list)
@@ -69,9 +63,7 @@ def _replay_one(index: int) -> tuple[str, object]:
     models = _SHARED["models"]
     seed = _SHARED["seed"]
     assert isinstance(models, ResponseModels) and isinstance(seed, int)
-    outcomes = replay(base, policy, seed=seed, models=models)
-    finish = cast("Callable[[str, Outcomes], object] | None", _SHARED["finish"])
-    return policy.name, outcomes if finish is None else finish(policy.name, outcomes)
+    return policy.name, replay(base, policy, seed=seed, models=models)
 
 
 def start_method() -> str:
@@ -88,8 +80,13 @@ def run_policies(
     workers: int = WORKERS,
 ) -> RunResult:
     """Replay every policy; ``workers`` > 1 runs them in worker processes."""
-    pairs = _run(dataset, policies, None, seed=seed, models=models, workers=workers)
-    return RunResult({name: cast(Outcomes, outcomes) for name, outcomes in pairs.items()})
+    return RunResult(
+        run_and_finish(dataset, policies, _keep, seed=seed, models=models, workers=workers)
+    )
+
+
+def _keep(name: str, outcomes: Outcomes) -> Outcomes:
+    return outcomes
 
 
 def run_and_finish[T](
@@ -101,30 +98,35 @@ def run_and_finish[T](
     models: ResponseModels,
     workers: int = WORKERS,
 ) -> dict[str, T]:
-    """Replay every policy and run ``finish(name, outcomes)`` on each, in the worker that
-    replayed it; the finished results by policy name. ``finish`` must pickle under ``spawn``."""
-    pairs = _run(dataset, policies, finish, seed=seed, models=models, workers=workers)
-    return {name: cast(T, result) for name, result in pairs.items()}
+    """Replay every policy and run ``finish(name, outcomes)`` on each in this process, as soon
+    as its replay ends, one at a time; the finished results by policy name, in ``policies``'
+    order."""
+    names = [p.name for p in policies]
+    if len(set(names)) != len(names):
+        raise ValueError("policy names must be unique")
+    finished = {
+        name: finish(name, outcomes)
+        for name, outcomes in _replays(dataset, policies, seed=seed, models=models, workers=workers)
+    }
+    return {name: finished[name] for name in names}
 
 
-def _run(
+def _replays(
     dataset: Dataset,
     policies: Sequence[Policy],
-    finish: Callable[[str, Outcomes], object] | None,
     *,
     seed: int,
     models: ResponseModels,
     workers: int,
-) -> dict[str, object]:
-    names = [p.name for p in policies]
-    if len(set(names)) != len(names):
-        raise ValueError("policy names must be unique")
+) -> Iterator[tuple[str, Outcomes]]:
+    """Each policy's outcomes, in the order the replays end."""
     # Built here, once, before any worker forks: each worker reads it and copies none of it.
-    shared = (ReplayBase.of(dataset), list(policies), models, seed, finish)
+    shared = (ReplayBase.of(dataset), list(policies), models, seed)
     try:
         if workers <= 1:
             _share(*shared)
-            pairs = [_replay_one(i) for i in range(len(policies))]
+            for index in range(len(policies)):
+                yield _replay_one(index)
         else:
             # Collect first, so garbage isn't frozen with the rest; freeze until the workers end.
             gc.collect()
@@ -136,9 +138,12 @@ def _run(
                     initializer=_share,
                     initargs=shared,
                 ) as pool:
-                    pairs = list(pool.map(_replay_one, range(len(policies))))
+                    # Every task is submitted before the first result is used, so the workers
+                    # fork before the parent builds anything for ``finish``.
+                    futures = [pool.submit(_replay_one, i) for i in range(len(policies))]
+                    for future in as_completed(futures):
+                        yield future.result()
             finally:
                 gc.unfreeze()
     finally:
         _SHARED.clear()
-    return dict(pairs)

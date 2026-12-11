@@ -7,7 +7,7 @@ The steps are the modules' own; this joins them in the docs/22 §1 order:
 1. ``generate_dataset``, in memory;
 2. ``train_and_score``: the sensing prior of every stream payment;
 3. ``run_and_finish``: B1, B2, DELPHI and its two ablations, each on its own bank, and steps
-   4–7 for each policy in the worker that replayed it, as soon as its replay ends (#302);
+   4–7 for each policy in the parent, one policy at a time, as soon as its replay ends (#302);
 4. the queue (§3), per policy, with an evidence oracle over that policy's holds:
    - B1 and B2 work the full checklist in FIFO order, from the sensing prior;
    - DELPHI and its ablations follow the planner, in SLA-then-expected-loss order, from the
@@ -147,7 +147,7 @@ class _Finished:
 
 @dataclass(frozen=True, slots=True)
 class _Finish:
-    """Steps 4–7 for one policy, run in the worker that replayed it (``run_and_finish``)."""
+    """Steps 4–7 for one policy, run as soon as its replay ends (``run_and_finish``)."""
 
     dataset: Dataset
     kb: KnowledgeBase
@@ -215,8 +215,8 @@ def evaluate_dataset(
     chosen = [p for p in policies(kb, generator, guardian, sensing) if p.name in names]
     window = generator.profiles[dataset.population.profile].window_days or 0
     until = dataset.population.history_end + timedelta(days=window)
-    # The Chase inputs every policy shares, built once (the world, holding a lambda, is built
-    # in each worker: it would not pickle under ``spawn``).
+    # The Chase inputs every policy shares, built once (the world is built per policy: its
+    # ledger is the policy's own).
     payments = {i.payment.id: i.payment for i in eval_stream(dataset)}
     finish = _Finish(
         dataset,

@@ -108,9 +108,9 @@ def test_the_run_is_reproducible(run: Evaluation, dataset: Dataset, kb: Knowledg
 def test_workers_finish_each_policy_as_one_process_does(
     run: Evaluation, dataset: Dataset, kb: KnowledgeBase
 ) -> None:
-    """Each policy's queue and metrics run in the worker that replayed it (#302): the same
-    outcomes, labels and metrics as in one process. Two policies keep it quick: a baseline
-    and a planner-led one, each finished in its own worker."""
+    """Each policy's queue and metrics run as soon as its replay ends in a worker (#302), in
+    whatever order the replays end: the same outcomes, labels and metrics as in one process.
+    Two policies keep it quick: a baseline and a planner-led one."""
     names = ("B1", "DELPHI-myopic")
     two = evaluate_dataset(
         dataset,
