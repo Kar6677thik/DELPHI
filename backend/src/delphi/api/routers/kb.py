@@ -243,11 +243,20 @@ def promote_kb_version(
 def rollback_kb_version(
     version_id: int, body: ReasonRequest, request: Request, principal: Engineer
 ) -> KbVersionView:
-    """RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired."""
+    """RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired. 422
+    `KB_VALIDATION_FAILED` when the version's KB-only typologies' `open_mass_share` values would
+    sum to more than 0.9 under the sensing models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
+        # Before the models are read: an artifact activation takes it first too (#464).
+        lifecycle_lock(session)
         restored = rollback(
-            session, platform.clock, version_id, by=principal.user_id, reason=body.reason
+            session,
+            platform.clock,
+            version_id,
+            by=principal.user_id,
+            reason=body.reason,
+            model_hypotheses=model_hypotheses(session),
         )
         return _view(restored)
 

@@ -24,6 +24,7 @@ from sqlalchemy import Connection, Engine
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.platform.clock import Clock
+from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobContext, JobRegistry, JobType
 from delphi.platform.logging import get_logger
 from delphi.sensing.artifacts import (
@@ -134,10 +135,19 @@ class TrainSensingJob:
                 continue
             if model.kind is not kind:
                 raise ValueError(f"the {kind} trainer returned a {model.kind} model")
-            with self.sessions.begin() as session:
-                artifact = store_artifact(
-                    session, self.clock, model, dataset_id=dataset.id, job_id=ctx.job.id
-                )
+            try:
+                with self.sessions.begin() as session:
+                    artifact = store_artifact(
+                        session, self.clock, model, dataset_id=dataset.id, job_id=ctx.job.id
+                    )
+            except DelphiError as exc:
+                if exc.code is not ProblemCode.KB_VALIDATION_FAILED:
+                    raise
+                # docs/06 §11 (#464): it would break the ACTIVE KB; nothing is stored and the
+                # current model stays ACTIVE. Deterministic, as above: the other kinds go on.
+                not_trained.append({"kind": kind.value, "reason": exc.detail})
+                log.warning("sensing.activation_refused", kind=kind.value, reason=exc.detail)
+                continue
             stored.append(_summary(artifact))
             if not ctx.report((i + 1) / len(kinds)):
                 raise LeaseLostError(f"job {ctx.job.id} is no longer this worker's")

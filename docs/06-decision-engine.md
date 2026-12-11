@@ -247,7 +247,13 @@ promotion path (a SHADOW version, a typology draft, a learning candidate) runs t
 `kb.lifecycle` before the old ACTIVE is retired, per profile that builds a prior, with membership
 as the sensing models ACTIVE then give it (#366): for `GUARDIAN_PAYMENT`, the PRIOR artifact's
 classes (its configured classes before one is trained) plus MULE while a MULE scorer is ACTIVE;
-for `CASE_ACCOUNT_REVIEW`, MULE and GENUINE. `CASE_PAYMENT_HOLD` builds no prior. Because
+for `CASE_ACCOUNT_REVIEW`, MULE and GENUINE. `CASE_PAYMENT_HOLD` builds no prior. A rollback
+runs the same check, under the sensing models ACTIVE now, not the ones the version served under.
+Activating a sensing artifact runs it the other way round: the ACTIVE KB, under the models as they
+would be with the new artifact in place (a PRIOR model with fewer classes leaves more typologies
+KB-only). A refused artifact is not stored, and the current one stays ACTIVE. `TRAIN_SENSING`
+reports it under `not_trained` and goes on with the other kinds. Activations and KB lifecycle
+changes take one lock, so neither passes its check against the other's old state (#464). Because
 membership comes from the artifact, a retrained model that adds a class takes that class out of
 the open-mass split as soon as it is activated, so no hypothesis is ever counted twice. For the
 `CASE_ACCOUNT_REVIEW` profile, `p_model` comes from the mule scorer:

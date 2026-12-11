@@ -5,6 +5,7 @@ minimum, the stale-parent rule), and a RETIRED version can be rolled back."""
 
 from __future__ import annotations
 
+import io
 import json
 import threading
 import time
@@ -14,6 +15,7 @@ from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
+import joblib
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select, text
@@ -29,7 +31,8 @@ from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_draf
 from delphi.scout.run import new_items_since_last_run
 from delphi.scout.tables import scout_runs
 from delphi.sensing.api import model_hypotheses
-from delphi.sensing.artifacts import ArtifactKind, TrainedModel, store_artifact
+from delphi.sensing.artifacts import ArtifactKind, TrainedModel, model_artifacts, store_artifact
+from delphi.sensing.prior import _BLOB_FORMAT as PRIOR_BLOB_FORMAT
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -334,6 +337,98 @@ def test_model_hypotheses_follow_the_active_sensing_models(env: Env) -> None:  #
     _activate_mule_scorer(env)
     with env.sessions() as s:
         assert "MULE" in model_hypotheses(s)["GUARDIAN_PAYMENT"]
+
+
+def _prior_model(env: Env, *classes: str) -> TrainedModel:  # noqa: F811
+    """A PRIOR artifact with these classes: the open-mass check reads only its classes."""
+    blob = io.BytesIO()
+    joblib.dump({"format": PRIOR_BLOB_FORMAT, "classes": list(classes)}, blob)
+    return TrainedModel(
+        kind=ArtifactKind.PRIOR,
+        blob=blob.getvalue(),
+        metrics={},
+        feature_list=("a",),
+        training_cutoff=env.clock.now(),
+        gate_passed=True,
+    )
+
+
+def _active_prior(env: Env) -> list[Any]:  # noqa: F811
+    with env.sessions() as s:
+        return list(
+            s.execute(
+                select(model_artifacts.c.id).where(
+                    model_artifacts.c.kind == ArtifactKind.PRIOR.value,
+                    model_artifacts.c.status == "ACTIVE",
+                )
+            ).scalars()
+        )
+
+
+def test_a_prior_model_that_breaks_the_open_mass_sum_is_not_activated(
+    env: Env,  # noqa: F811
+) -> None:
+    """docs/06 §11 (#464): under KB v1 with no MULE scorer, MULE (0.5) is KB-only. A PRIOR model
+    without APP_INVESTMENT adds its 0.5: 1.0 in all, so it is refused, nothing is stored, and
+    the current PRIOR model stays ACTIVE. With a MULE scorer ACTIVE, the same model activates."""
+    full = ("GENUINE", "ATO", "APP_DIGITAL_ARREST", "APP_INVESTMENT")
+    with env.sessions.begin() as s:
+        current = store_artifact(
+            s, env.clock, _prior_model(env, *full), dataset_id=None, job_id=None
+        )
+    narrow = _prior_model(env, *full[:3])
+    with pytest.raises(DelphiError) as refused, env.sessions.begin() as s:
+        store_artifact(s, env.clock, narrow, dataset_id=None, job_id=None)
+    assert refused.value.code is ProblemCode.KB_VALIDATION_FAILED
+    assert "APP_INVESTMENT" in refused.value.detail and "MULE" in refused.value.detail
+    assert _active_prior(env) == [current.id]
+    with env.sessions() as s:
+        stored = s.execute(
+            select(func.count()).where(model_artifacts.c.kind == ArtifactKind.PRIOR.value)
+        ).scalar_one()
+    assert stored == 1
+
+    _activate_mule_scorer(env)
+    with env.sessions.begin() as s:
+        activated = store_artifact(s, env.clock, narrow, dataset_id=None, job_id=None)
+    assert _active_prior(env) == [activated.id]
+
+
+def test_a_rollback_that_breaks_the_open_mass_sum_is_refused(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """docs/06 §11 (#464): a version promoted while a MULE scorer covered MULE breaks the sum
+    once that scorer is gone, so rolling back to it is refused and the ACTIVE version stays."""
+    _activate_mule_scorer(env)
+    editor = as_user()
+    _backtested(env, editor, candidate, share=None)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    assert _post(approver, f"{DRAFTS}/{candidate}/promote").status_code == 200
+    back = _post(approver, f"{KB}/{env.kb_version_id}/rollback", {"reason": "misattributions"})
+    assert back.status_code == 200, back.text
+    with env.owner.begin() as conn:  # the MULE scorer goes (docs/06 §11: retiring one)
+        conn.execute(
+            text("UPDATE delphi.model_artifacts SET status = 'RETIRED' WHERE kind = 'MULE'")
+        )
+
+    refused = _post(approver, f"{KB}/{version_id}/rollback", {"reason": "bring it back"})
+    assert refused.status_code == 422 and refused.json()["code"] == "KB_VALIDATION_FAILED"
+    assert "APP_COLLECT_REFUND" in refused.json()["detail"]
+    assert "MULE" in refused.json()["detail"]
+    with env.sessions() as s:
+        active = active_version(s)
+        kept = get_version(s, version_id)
+    assert active is not None and active.id == env.kb_version_id
+    assert kept is not None and kept.status is KbStatus.RETIRED
+
+    _activate_mule_scorer(env)
+    again = _post(approver, f"{KB}/{version_id}/rollback", {"reason": "bring it back"})
+    assert again.status_code == 200, again.text
+    assert again.json()["status"] == "ACTIVE"
 
 
 def test_a_candidate_is_not_promoted_directly_and_a_viewer_cannot_promote(

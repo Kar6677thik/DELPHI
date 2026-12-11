@@ -385,7 +385,9 @@ export interface paths {
         put?: never;
         /**
          * Rollback Kb Version
-         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.
+         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired. 422
+         *     `KB_VALIDATION_FAILED` when the version's KB-only typologies' `open_mass_share` values would
+         *     sum to more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
          */
         post: operations["rollback_kb_version_api_v1_kb_versions__version_id__rollback_post"];
         delete?: never;

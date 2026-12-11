@@ -22,16 +22,15 @@ from delphi.platform.tables import jobs
 from delphi.sensing.artifacts import (
     ArtifactKind,
     StoredArtifact,
-    active_artifact_ids,
     active_artifacts,
-    load_blob,
+    model_hypotheses,
 )
 from delphi.sensing.config import FeatureConfig, load_sensing_config
 from delphi.sensing.features import build_payment_features
 from delphi.sensing.history import load_payment_snapshot
 from delphi.sensing.inference import PriorInputs, SensingInference
 from delphi.sensing.mule_scores import MuleScores
-from delphi.sensing.prior import PriorModel, with_payer_mule
+from delphi.sensing.prior import with_payer_mule
 from delphi.sim.api import current_dataset
 
 __all__ = [
@@ -146,34 +145,3 @@ def label_precedence() -> tuple[str, ...]:
     """docs/05 §8's label precedence, highest first, as the sensing trainers apply it, for
     other readers of ``delphi.labels`` (the Scout's backtest)."""
     return tuple(load_sensing_config().prior.label_precedence)
-
-
-# The profiles that build a prior from ``p_model`` (docs/06 §11). CASE_PAYMENT_HOLD builds none:
-# a payment case opens from its session's posterior.
-GUARDIAN_PROFILE = "GUARDIAN_PAYMENT"
-ACCOUNT_REVIEW_PROFILE = "CASE_ACCOUNT_REVIEW"
-GENUINE, MULE = "GENUINE", "MULE"
-
-
-def model_hypotheses(session: Session) -> dict[str, frozenset[str]]:
-    """The hypotheses each prior-building profile's ``p_model`` covers under the sensing models
-    ACTIVE now (docs/06 §11), for a KB promotion's open-mass check (``kb.lifecycle``):
-
-    - ``GUARDIAN_PAYMENT``: the ACTIVE PRIOR artifact's classes, plus MULE while a MULE scorer is
-      ACTIVE (``with_payer_mule``). Before a PRIOR model is trained, the configured classes it will
-      have: the Guardian scores nothing until then.
-    - ``CASE_ACCOUNT_REVIEW``: MULE and GENUINE, from the mule scorer (or its docs/13 §6
-      fallback).
-    """
-    active = active_artifact_ids(session)
-    prior = active.get(ArtifactKind.PRIOR)
-    classes = (
-        PriorModel.classes_of(load_blob(session, prior))
-        if prior is not None
-        else tuple(load_sensing_config().prior.classes)
-    )
-    mule = {MULE} if ArtifactKind.MULE in active else set()
-    return {
-        GUARDIAN_PROFILE: frozenset(classes) | mule,
-        ACCOUNT_REVIEW_PROFILE: frozenset({MULE, GENUINE}),
-    }
