@@ -76,7 +76,9 @@ ACTIVE version, found by reading `GET /kb/versions` page by page until it turns 
 Everyone with `view` reads the queue; the controls render only with `fde`.
 
 **The evaluation page (#125):** `/evaluation` shows the newest run of `GET /evaluations` (or one
-chosen from the list):
+chosen from the list). The list reads 20 runs a page, newest first; "Load older runs" follows
+`next_cursor` and adds the next page, so every stored run can be chosen, and the run already
+chosen stays chosen (#342). The page shows:
 - the doc 22 §4 metrics for B1, B2 and DELPHI, each "value [low, high]" (95% CI), with "∞" for an
   unresolved hold's resolution time and "n/a" where a metric is undefined;
 - the ablations' table, DELPHI's information yield per probe, and the caveats;
