@@ -175,6 +175,10 @@ class Settings(BaseSettings):
     # bounded after #263): each re-trace reads the operation's ledger, so a batch is small.
     chase_retrace_batch: int = Field(default=10, ge=1, le=200)
     chase_retrace_max_per_run: int = Field(default=50, ge=1, le=2_000)
+    # How long a chase start waits behind another start for the same complaint (docs/10 §1,
+    # #408): past it the start answers 409 with Retry-After, so waiting starts can't hold the
+    # pool's connections while one traces (its statements have their own 30 s timeout).
+    chase_start_lock_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
     # The ACCOUNT_REVIEW sweep (docs/09 §1, #109), bounded after #263: reviews opened per
     # transaction and per run, and how old a complaint may be and still open a review.
     review_sweep_batch: int = Field(default=25, ge=1, le=500)

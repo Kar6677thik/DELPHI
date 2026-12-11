@@ -11,8 +11,8 @@ not an investigator's choice, so they are left out everywhere:
   the case's first investigator request, all time), positions from ``heatmap_positions`` on
   pooled into the last column.
 - **Stalls**: a case stalls when two of its consecutive investigator events in the window are
-  more than ``stall_minutes`` apart. The server stamps its own events with the wall clock; the
-  console's view events carry the browser's time, kept between the case's opening and now. The
+  more than ``stall_minutes`` apart. The server stamps every event with its own clock: its own
+  events when they happen, the console's view events when it receives them (#358). The
   wait before anyone opens the case is queue time, and a read after its disposition (an auditor
   opening the DD pack the next day) is not work on it, so neither counts: a case's events stop
   at its ``disposed_at``, the time of its ``DISPOSITION`` event. And the median time to

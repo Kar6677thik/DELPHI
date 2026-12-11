@@ -230,14 +230,15 @@ learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (
                -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
        -- migration 0030 (#356); day is a UTC date; n > 0; PROBE_YIELD_DAILY rebuilds the
-       -- 70 days the endpoint reads; no alert is stored (doc 12 §5)
+       -- 70 days the endpoint reads and deletes older days (#406); no alert is stored (doc 12 §5)
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
                   llm_call_id null, job_id null, reviewed_by null, reviewed_at null,
-                  included_in_kb_version null, created_at)
+                  included_in_kb_version null, created_at, source_sha256 null)
        -- migration 0028 (#110); reviewed ⇔ not PENDING_REVIEW; included only if APPROVED;
        -- llm_call_id ⇔ LLM; text 1–300 chars; idx (status, created_at, id), (job_id),
-       -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer)
+       -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer);
+       -- source_sha256 (0032, #376): the canonical question drafted from, null before 0032
 variant_exposures(customer_id, variant_id, last_shown_at, primary key(customer_id, variant_id))
 
 model_artifacts(id, kind (PRIOR|ANOMALY|MULE), version, status (ACTIVE|RETIRED|FAILED_GATE),
@@ -316,7 +317,8 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 `CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4); 58 queuing
 `RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
 §1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120); 62 a `SIM_TICK`'s
-transfers (doc 10 §5, #323). Verifying a
+transfers (doc 10 §5, #323); 66 the chase API writes, taken shared, against the demo reset,
+which takes it exclusively (doc 14 §10, #393). Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its

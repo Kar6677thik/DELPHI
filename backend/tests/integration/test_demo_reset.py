@@ -24,6 +24,7 @@ from delphi.platform.db import make_session_factory
 from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
+    CHASE_WRITE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
     PROBE_YIELD_LOCK_KEY,
 )
@@ -37,7 +38,7 @@ from delphi.sim.reset import CASCADED_TABLES, KEPT_TABLES, RESET_TABLES, registe
 from delphi.sim.tick import advance_transfers
 from delphi.sim.truth import label_schedule
 
-from ._db import engine_as, upgrade
+from ._db import engine_as, pending_on_advisory_lock, upgrade
 from .test_demo_story import (
     WORKER,
     Bank,
@@ -470,6 +471,39 @@ def test_a_probe_yield_refresh_in_flight_finishes_before_the_reset(seeded: Bank)
                 )
             ).scalar_one()
         assert taken == 0
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_a_chase_write_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#393 (#437 review): a chase create locks `chase_operations`, then `chase_flows`; the
+    reset takes its table locks in name order, `chase_flows` first. A reset that starts between
+    the two waits on the write's shared lock 66 instead, holding no table lock, so the write
+    finishes and no deadlock aborts either."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock_shared(CHASE_WRITE_LOCK_KEY)))
+    holder.execute(text("LOCK TABLE delphi.chase_operations IN ROW EXCLUSIVE MODE"))  # its insert
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        # Waiting on the write's lock, not merely not done yet.
+        assert pending_on_advisory_lock(seeded.owner, CHASE_WRITE_LOCK_KEY, "ExclusiveLock")
+        with seeded.owner.connect() as conn:
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock' AND relation = 'delphi.chase_flows'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        # The write's graph rebuild: it gets chase_flows, which the reset hasn't taken.
+        holder.execute(text("LOCK TABLE delphi.chase_flows IN ROW EXCLUSIVE MODE"))
         tx.commit()
     finally:
         holder.close()
