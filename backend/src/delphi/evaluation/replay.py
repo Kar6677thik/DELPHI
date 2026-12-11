@@ -12,6 +12,12 @@ keeps the replay's own time: a policy reads the time from ``view.initiated_at``,
 A policy sees a ``PolicyView``, built from bank-visible records only (no field comes from
 ``sim_truth``). The truth needed to score the run (the scenario, the OTP stream) is joined in
 only when the ``PaymentOutcome`` is written.
+
+A hold stays HELD in the replay: the investigation queue settles it afterwards (docs/22 §3).
+The queue's releases can be handed back (``releases``): a released hold then executes, when its
+payer can fund it, at the time its case released it, as the policy's ledger books it
+(``delphi.evaluation.chase.policy_ledger``). The pipeline replays a policy that reads the
+bank's money again with its releases until they no longer change (#124).
 """
 
 from __future__ import annotations
@@ -100,9 +106,19 @@ Ask = Callable[[str], str]
 """Ask the customer a probe; returns the outcome they give (their own stream, #123 plan §3)."""
 
 
+Releases = Mapping[UUID, datetime]
+"""The held payments a policy's investigation queue released, and when (docs/22 §3)."""
+
+
 class Policy(Protocol):
     @property
     def name(self) -> str: ...  # read-only, so a frozen dataclass is a Policy too
+
+    @property
+    def reads_money(self) -> bool:
+        """Whether a decision reads the bank's money: the payer's balance, or the pairs already
+        paid. Only then can the queue's releases, which move money, change what it decides."""
+        ...
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision: ...
 
@@ -319,6 +335,7 @@ class B1:
     config: GeneratorConfig
     new_device_days: int
     name: str = "B1"
+    reads_money = True  # ``payee_ever_paid``: a pair is paid once a payment between them moves
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision:
         legacy = self.config.legacy_policy
@@ -354,6 +371,7 @@ class B2:
     profile: CompiledProfile
     sensing: Mapping[UUID, PriorInputs]
     name: str = "B2"
+    reads_money = False  # the sensing prior and the OTP only
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision:
         prior = session_prior(self.profile, self.sensing[view.payment_id])
@@ -390,6 +408,26 @@ class _Event:
     seq: int
     item: StreamItem | None = field(compare=False, default=None)
     transfer: tuple[UUID, UUID, int] | None = field(compare=False, default=None)
+    released: UUID | None = field(compare=False, default=None)  # a held payment, released
+
+
+def _release_events(events: Iterable[_Event], releases: Releases) -> list[_Event]:
+    """Each released hold as a transfer at its release, ordered among the stream's payments by
+    its own place in the stream, as the policy's ledger orders them."""
+    out = []
+    for e in events:
+        if e.item is None or e.item.payment.id not in releases:
+            continue
+        p = e.item.payment
+        at = releases[p.id]
+        if at < p.initiated_at:
+            raise ValueError(f"payment {p.id} is released before it was initiated")
+        transfer = (p.payer_account_id, p.payee_account_id, p.amount_paise)
+        out.append(_Event(at, _PAYMENT, e.seq, transfer=transfer, released=p.id))
+    if len(out) != len(releases):
+        raise ValueError("a release names a payment that is not in the stream")
+    out.sort()
+    return out
 
 
 def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Event]:
@@ -433,19 +471,35 @@ class ReplayBase:
 
 
 def replay(
-    dataset: Dataset | ReplayBase, policy: Policy, *, seed: int, models: ResponseModels
+    dataset: Dataset | ReplayBase,
+    policy: Policy,
+    *,
+    seed: int,
+    models: ResponseModels,
+    releases: Releases | None = None,
 ) -> tuple[PaymentOutcome, ...]:
     """Run ``policy`` over the evaluation stream; one ``PaymentOutcome`` per stream payment.
-    A hold stays HELD here: the investigation queue (#124) settles it. Given a ``ReplayBase``,
-    several policies replay from one, each on its own fork of its bank."""
+    A hold stays HELD here: the investigation queue (#124) settles it. ``releases``, the queue's
+    released holds from an earlier pass, execute when their case released them, if this run
+    held them too (docs/22 §3). Given a ``ReplayBase``, several policies replay from one, each
+    on its own fork of its bank."""
     base = dataset if isinstance(dataset, ReplayBase) else ReplayBase.of(dataset)
     truth = base.truth
     bank = base.bank.fork()
     clock = VirtualClock(base.history_end)
     outcomes: list[PaymentOutcome] = []
-    for event in base.events:
+    events: Iterable[_Event] = base.events
+    if releases:
+        events = heapq.merge(base.events, _release_events(base.events, releases))
+    held: set[UUID] = set()
+    for event in events:
         if event.at > clock.now():
             clock.advance_to(event.at)
+        if event.released is not None:
+            if event.released in held:  # else this run released or declined it itself
+                assert event.transfer is not None
+                bank.transfer(*event.transfer)
+            continue
         if event.transfer is not None:
             bank.transfer(*event.transfer)
             continue
@@ -461,7 +515,10 @@ def replay(
             )
 
         decided = policy.decide(view, ask)
-        outcomes.append(_outcome(bank, view, decided, truth, seed=seed, models=models))
+        outcome = _outcome(bank, view, decided, truth, seed=seed, models=models)
+        if outcome.final_status is FinalStatus.HELD:
+            held.add(outcome.payment_id)
+        outcomes.append(outcome)
     return tuple(outcomes)
 
 
