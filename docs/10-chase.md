@@ -25,6 +25,14 @@ queued behind a slow trace don't hold the pool's connections (#442 review). The 
 clock after the lock, so one that waited for a start that rolled back traces the visibility
 window as it is then. A start from payment ids has no such limit.
 
+The database holds the rule too (#449): the partial unique `chase_operations_one_open_idx` on
+`complaint_id` where `status = 'OPEN'` (migration 0033). So it holds across api versions: an api
+pod from before #442, still serving during a rolling update (doc 23) or after a rollback, takes no
+lock, but a start whose insert loses to it gets the same `409 INVALID_STATE_TRANSITION`. Migration
+0033 first closes the duplicates a database may already hold: each complaint keeps its oldest OPEN
+chase (the one a later start's 409 would have named), and the others are closed by the system with
+reason `DUPLICATE_OPEN`, audited and published like any close (§5 step 7).
+
 ## 2. Network visibility
 
 Per A-06, Chase reads the full simulated payment graph (all banks) up to `now − visibility_lag`.
