@@ -89,10 +89,14 @@ to ACTIVE (`delphi.learning.promotion`, `kb.lifecycle.activate_candidate`). The 
 run's held-out log loss under the candidate with its parent's (ACTIVE when the run ran). It refuses
 with `409 LEARNING_GUARD` unless the body has an `override_reason` in two cases:
 - the candidate is worse by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (0.02 nats);
-- the run held nothing out, so its candidate could not be scored.
+- the run scored no held-out subject: it held nothing out, or held out only payment cases, which
+  are not scored, so both losses are null.
 
-The stale-parent rule applies (`KB_STALE_PARENT`). The audit entry records the run, both losses
-and the reason. A learning candidate put in shadow is promoted the usual way, on its shadow
+An increase of exactly the limit passes. The stale-parent rule applies (`KB_STALE_PARENT`) and is
+checked first, under the lifecycle lock, so a stale candidate is refused as stale rather than
+asked for a reason. Like every promotion, it is refused with `422 KB_VALIDATION_FAILED` when it
+breaks docs/06 §11's open-mass sum. The audit entry records the run, both losses and the
+override reason whenever one is given, needed or not (null when none is). A learning candidate put in shadow is promoted the usual way, on its shadow
 evidence. Any other CANDIDATE still goes through shadow.
 
 **Known limits.**
