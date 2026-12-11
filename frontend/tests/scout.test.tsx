@@ -10,6 +10,7 @@ import {
   noReportReason,
   normalise,
   readSpec,
+  staleShadowParent,
 } from '../src/routes/TypologyDraftPage';
 import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
@@ -807,6 +808,86 @@ describe('the typology draft editor', () => {
     expect(within(section).getByText(/another engineer approves its promotion/)).toBeVisible();
   });
 
+  /** KB versions with 7 in shadow on version `parent`, and version 3 ACTIVE (a rollback since). */
+  const versionsWithShadowOn = (parent: number) =>
+    http.get('/api/v1/kb/versions', () =>
+      HttpResponse.json({
+        items: [7, 3].map((id) => ({
+          id,
+          status: id === 7 ? 'SHADOW' : 'ACTIVE',
+          parent_id: id === 7 ? parent : 1,
+          change_summary: '',
+          created_by: null,
+          created_at: '2026-11-08T00:00:00Z',
+          activated_at: null,
+          content_sha256: 'abc',
+        })),
+        next_cursor: null,
+      }),
+    );
+
+  it('recreates a stale shadow on the current ACTIVE instead of promoting it (#352)', async () => {
+    let rebased = false;
+    serve(shadowed());
+    server.use(
+      versionsWithShadowOn(1),
+      http.get('/api/v1/typology-drafts/:id', () =>
+        HttpResponse.json(rebased ? shadowed({ shadow_kb_version_id: 8 }) : shadowed()),
+      ),
+      http.post('/api/v1/typology-drafts/:id/rebase', () => {
+        rebased = true;
+        return HttpResponse.json(shadowed({ shadow_kb_version_id: 8 }));
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    const recreate = await within(section).findByRole('button', {
+      name: 'Recreate on current ACTIVE',
+    });
+    expect(
+      within(section).getByText(/was built on version 1, but version 3 is in use/),
+    ).toBeVisible();
+    expect(
+      within(section).getByRole('button', { name: 'Promote to the KB in use' }),
+    ).toBeDisabled();
+    await user.click(recreate);
+    expect(await within(section).findByText(/In shadow as KB version 8/)).toBeVisible();
+    expect(rebased).toBe(true);
+  });
+
+  it('offers no recreate while the shadow is on the version in use', async () => {
+    serve(shadowed());
+    server.use(versionsWithShadowOn(3));
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await waitFor(() => {
+      expect(
+        within(section).getByRole('button', { name: 'Promote to the KB in use' }),
+      ).toBeEnabled();
+    });
+    expect(
+      within(section).queryByRole('button', { name: 'Recreate on current ACTIVE' }),
+    ).toBeNull();
+  });
+
+  it('shows why a recreate was refused', async () => {
+    serve(shadowed());
+    server.use(
+      versionsWithShadowOn(1),
+      http.post('/api/v1/typology-drafts/:id/rebase', ({ request }) =>
+        problem(409, 'Conflict', 'INVALID_STATE_TRANSITION', 'Nothing to recreate.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    await user.click(
+      await within(section).findByRole('button', { name: 'Recreate on current ACTIVE' }),
+    );
+    const alert = await within(section).findByRole('alert');
+    expect(alert).toHaveTextContent('Could not recreate the shadow on the current ACTIVE');
+    expect(alert).toHaveTextContent('Nothing to recreate.');
+  });
+
   it('rejects a draft only with a reason and a confirmation, and shows it', async () => {
     serve();
     let body: unknown = null;
@@ -948,5 +1029,26 @@ describe('the editor helpers', () => {
     expect(noReportReason({ skipped: 'the draft is at revision 3 now' })).toBe(
       'it did not run (the draft is at revision 3 now)',
     );
+  });
+});
+
+describe('staleShadowParent (#352)', () => {
+  const v = (id: number, status: string, parent_id: number | null) => ({ id, status, parent_id });
+  const inShadow = draft({ status: 'IN_SHADOW', shadow_kb_version_id: 7 });
+
+  it('names the parent a shadow was built on once another version is ACTIVE', () => {
+    expect(staleShadowParent(inShadow, [v(7, 'SHADOW', 1), v(3, 'ACTIVE', 1)])).toBe(1);
+  });
+
+  it('is undefined while the shadow is on ACTIVE, the versions load, or not in shadow', () => {
+    expect(staleShadowParent(inShadow, [v(7, 'SHADOW', 3), v(3, 'ACTIVE', 1)])).toBeUndefined();
+    expect(staleShadowParent(inShadow, undefined)).toBeUndefined();
+    expect(staleShadowParent(inShadow, [v(3, 'ACTIVE', 1)])).toBeUndefined();
+    expect(
+      staleShadowParent(draft({ status: 'PROMOTED', shadow_kb_version_id: 7 }), [
+        v(7, 'RETIRED', 1),
+        v(3, 'ACTIVE', 1),
+      ]),
+    ).toBeUndefined();
   });
 });

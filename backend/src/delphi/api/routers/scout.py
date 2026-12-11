@@ -53,6 +53,7 @@ from delphi.scout.api import (
     list_drafts,
     promote_draft,
     queue_items,
+    rebase_draft,
     reject_draft,
     scout_clusters,
     shadow_draft,
@@ -60,6 +61,7 @@ from delphi.scout.api import (
     typology_drafts,
     validate_draft,
 )
+from delphi.sensing.api import model_hypotheses
 
 router = APIRouter(prefix=API_PREFIX, tags=["scout"])
 
@@ -560,6 +562,36 @@ def shadow_typology_draft(
     return _with_etag(view)
 
 
+@router.post("/typology-drafts/{draft_id}/rebase", response_model=DraftView)
+def rebase_typology_draft(
+    draft_id: UUID,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+) -> JSONResponse:
+    """docs/07 §1 "Recreate on current ACTIVE" for a draft IN_SHADOW on a stale parent (#352):
+    its revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED
+    (`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the
+    draft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the
+    draft breaks a KB rule against the current ACTIVE."""
+    platform = _platform(request)
+    try:
+        with platform.sessions.begin() as session:
+            lifecycle_lock(session)  # before ACTIVE is read, as for shadow
+            active = active_version(session)
+            if active is None:
+                raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+            row = rebase_draft(session, platform.clock, active, draft_id, by=principal.user_id)
+            view = _draft_view(row, active.kb)
+    except DraftInvalidError as err:
+        return problem(
+            request,
+            ProblemCode.VALIDATION_FAILED,
+            err.detail,
+            errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
+        )
+    return _with_etag(view)
+
+
 @router.post("/typology-drafts/{draft_id}/promote", response_model=DraftView)
 def promote_typology_draft(
     draft_id: UUID,
@@ -570,7 +602,9 @@ def promote_typology_draft(
     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
-    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW."""
+    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its
+    KB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing
+    models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         row = promote_draft(
@@ -579,6 +613,7 @@ def promote_typology_draft(
             draft_id,
             by=principal.user_id,
             demo=platform.settings.env is Environment.DEMO,
+            model_hypotheses=model_hypotheses(session),
         )
         view = _draft_view(row, _kb(session))
     return _with_etag(view)

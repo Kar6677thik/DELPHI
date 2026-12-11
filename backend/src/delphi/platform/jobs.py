@@ -207,6 +207,31 @@ def requeue_failed(session: Session, clock: Clock, job_id: UUID) -> bool:
     return done is not None
 
 
+def cancel_active(session: Session, clock: Clock, job_type: JobType, error: str) -> list[UUID]:
+    """In the caller's transaction: every QUEUED or RUNNING job of ``job_type`` ends CANCELLED,
+    with ``error`` as the reason. A worker still running one loses its lease: its result and its
+    failure are not recorded, and the job is never retried. The ids, oldest first."""
+    cancelled = session.execute(
+        update(jobs)
+        .where(
+            jobs.c.type == job_type.value,
+            jobs.c.status.in_((JobStatus.QUEUED.value, JobStatus.RUNNING.value)),
+        )
+        .values(
+            status=JobStatus.CANCELLED.value,
+            error=error[:MAX_ERROR_CHARS],
+            locked_by=None,
+            locked_until=None,
+            finished_at=clock.now(),
+        )
+        .returning(jobs.c.id, jobs.c.created_at)
+    ).all()
+    ids = [row.id for row in sorted(cancelled, key=lambda r: (r.created_at, str(r.id)))]
+    for job_id in ids:
+        _announce(session, job_id, JobStatus.CANCELLED.value)
+    return ids
+
+
 @dataclass(slots=True)
 class JobQueue:
     """Claiming and finishing jobs. Each method runs in its own short transaction."""
