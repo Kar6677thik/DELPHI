@@ -3114,6 +3114,50 @@
         }
       }
     },
+    "/api/v1/typology-drafts/{draft_id}/rebase": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Rebase Typology Draft",
+        "description": "docs/07 §1 \"Recreate on current ACTIVE\" for a draft IN_SHADOW on a stale parent (#352):\nits revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED\n(`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the\ndraft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the\ndraft breaks a KB rule against the current ACTIVE.",
+        "operationId": "rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/typology-drafts/{draft_id}/promote": {
       "post": {
         "tags": [

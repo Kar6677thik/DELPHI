@@ -825,11 +825,18 @@ transaction, with T the job's now:
     (after lock 53): a write in flight finishes first, and one that starts during the reset
     waits for it (#437 review). The 409 applies to a new request; a replay answers what it
     stored.
+  - **KB lifecycle.** A typology draft's shadow, rebase, promotion and rejection lock the draft
+    row and then write `kb_versions`, the reverse of the reset's table order. They all take the
+    lifecycle lock 59 first, and the reset takes it too, after lock 66 and before its table
+    locks, so one in flight finishes first and one that starts waits (#352).
   - **Sessions in flight.** The api drops the LIVE sessions it is driving when the reset is
     asked for, and the job drops the worker's WORKER sessions once it holds the reset's lock,
     so no runner task is left driving a deleted session. If the reset then fails, the dropped
     sessions stay unfinished until a restart resumes them or `SESSION_TIMEOUT_SWEEP` ends them;
     run the reset again.
+  - **Typology drafts.** A draft created before the marker that is IN_SHADOW goes back to
+    BACKTESTED, without its shadow version (the reset retires or deletes it), so it can be
+    backtested again and shadowed on KB v1 (#352, doc 11 §6).
   - **KB v1.** The api and the worker load the ACTIVE KB at start-up, so when the reset changed
     the ACTIVE version, or deleted or retired another one, the job's result says
     `restart_needed` (gap: no hot reload).
