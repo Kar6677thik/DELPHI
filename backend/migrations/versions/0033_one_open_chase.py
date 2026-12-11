@@ -39,8 +39,16 @@ def upgrade() -> None:
     from delphi.chase.tickets import close_duplicate_open_operations  # noqa: PLC0415
     from delphi.platform.clock import SystemClock  # noqa: PLC0415
 
-    with Session(bind=op.get_bind()) as session:
-        close_duplicate_open_operations(session, SystemClock())
+    # Plain SQL on columns 0033 knows, so a fresh database (no chases) never runs the domain
+    # code, whose table definition grows with later migrations; only a database that holds
+    # duplicates today closes them through it.
+    duplicates = op.get_bind().exec_driver_sql(
+        "SELECT 1 FROM delphi.chase_operations WHERE status = 'OPEN'"
+        " AND complaint_id IS NOT NULL GROUP BY complaint_id HAVING count(*) > 1 LIMIT 1"
+    )
+    if duplicates.first() is not None:
+        with Session(bind=op.get_bind()) as session:
+            close_duplicate_open_operations(session, SystemClock())
     with op.get_context().autocommit_block():  # commits the closes first
         # A failed earlier attempt leaves an INVALID index behind: drop it, then build afresh.
         op.execute(f"DROP INDEX CONCURRENTLY IF EXISTS {INDEX}")
