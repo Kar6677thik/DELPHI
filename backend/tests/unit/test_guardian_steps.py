@@ -240,6 +240,27 @@ def test_a_pool_is_ready_once_a_worker_has_run_a_step() -> None:
         steps.shutdown()
 
 
+def test_every_worker_starts_and_answers_before_the_pool_is_ready() -> None:
+    """#285: warming starts every worker at once, not one under each new payment, and /ready
+    is OK only once each worker has answered a step (a worker still starting sends its step
+    to another, and the next attempt reaches it)."""
+    clock = _Clock()
+    steps = PoolSteps(3, _install_fake, warm_retry_s=5, monotonic=clock)
+    try:
+        steps.start_warming(60)
+        _settle(steps)
+        assert len(steps._pool._processes) == 3  # all started by the one warm-up
+        for _ in range(10):
+            if steps.readiness(60).status is CheckStatus.OK:
+                break
+            clock.now += 5
+            _settle(steps)
+        assert steps.readiness(60).status is CheckStatus.OK
+        assert steps.rebuilds == 0
+    finally:
+        steps.shutdown()
+
+
 def test_a_pool_whose_workers_cannot_start_is_not_ready_until_they_can(tmp_path: Path) -> None:
     """A worker that cannot build its service breaks the pool: /ready says so, the pool is
     replaced, and the next /ready tries again, so the api becomes ready once it can."""

@@ -22,7 +22,7 @@ from dataclasses import asdict, dataclass
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Engine, exists, func, select
+from sqlalchemy import Connection, Engine, exists, func, select, text
 
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version
@@ -190,6 +190,11 @@ class GenerateDatasetJob:
                     )
                 )
             self._report(ctx, PROGRESS_WRITTEN)  # raising here rolls the write back
+        # Fresh planner statistics for the rows just written (migration 0034, #285): without
+        # them the first sessions after a seed or a demo reset are planned as if on empty
+        # tables. After the commit, so the sample sees the rows.
+        with self.sim_engine.begin() as conn:
+            conn.execute(text("SELECT delphi.analyze_dataset()"))
         return self._then_train(ctx, _summary(row))
 
     def _then_train(self, ctx: JobContext, summary: dict[str, Any]) -> dict[str, Any]:

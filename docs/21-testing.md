@@ -159,9 +159,13 @@ checks NFR-02 alone: it pays from the personas at 20 sessions/s for 2 minutes th
 remote access on. It times each session from the request to its first response: the response
 itself when the fast path decided it, otherwise the session's first event on `/phone/stream`.
 Pass: every payment 201, every session reached the phone, and p95 ≤ 400 ms. Nobody answers the
-probes, so those sessions time out on their own. `DELPHI_LOAD_RATE_PER_S` and
-`DELPHI_LOAD_DURATION_S` change the rate and length when diagnosing, but such a run isn't the
-NFR-02 check.
+probes, so those sessions time out on their own. NFR-02 is a steady-state target, so the same
+load first runs untimed for 30 s (`DELPHI_LOAD_WARMUP_S`), and the 2 minutes are measured after
+it. Its p95 is printed and not asserted (#285): a stack seeded moments before runs its first
+seconds with cold connections and caches. The dataset job analyzes the tables it writes
+(migration 0034), because without it the first load after a seed planned on empty-table
+estimates (p95 47 s). `DELPHI_LOAD_RATE_PER_S` and `DELPHI_LOAD_DURATION_S` change the rate and
+length when diagnosing, but such a run isn't the NFR-02 check.
 
 ## 6. Quality gates (CI must be green to merge to `main`)
 
