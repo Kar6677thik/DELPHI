@@ -169,7 +169,8 @@ them.
   re-claimed straight into the same crash (the 2026-11-22 incident). Claiming increments
   `attempts`.
 - **Lease:** `locked_until = now + job_lease_s` (60 s). A background thread renews it every
-  third of the lease while the handler runs, and progress reports also renew it. Every write
+  third of the lease while the handler runs, and progress reports also renew it; a failed
+  renewal (a database blip) is retried on the thread's next tick. Every write
   after the claim is guarded by `locked_by = <worker slot> AND status = RUNNING`, so a worker
   that lost its lease cannot overwrite the job. A handler that writes its results after a long
   call outside any transaction (a model call) takes the same guard in its write transaction
@@ -187,7 +188,10 @@ them.
 - **Shutdown:** on SIGTERM each slot finishes its current job and exits. A job cut off by
   SIGKILL is claimed again after its lease expires and the retry backoff has passed.
 - **Health:** the worker's `GET :9000/health` returns 200 while every loop (the slots and the
-  scheduler) has beaten within `worker_heartbeat_max_age_s` (30 s), else 503 (doc 20 §3).
+  scheduler) has beaten within `worker_heartbeat_max_age_s` (30 s), else 503 (doc 20 §3). A slot
+  beats between jobs, and while it runs one the lease thread beats for it every third of
+  `worker_heartbeat_max_age_s`, until the handler returns: a slot busy with a long job (an
+  `eval` replay, doc 22 §1) is alive, not stuck (#341).
 
 **On-demand job types:**
 

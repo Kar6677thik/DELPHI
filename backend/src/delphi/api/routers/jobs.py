@@ -13,11 +13,19 @@ from pydantic import BaseModel
 from delphi.api.parsing import CURSOR_ERRORS, decode_cursor, invalid_cursor
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
+from delphi.evaluation.store import retry_evaluation
 from delphi.platform.errors import (
     InvalidStateTransitionError,
     NotFoundError,
 )
-from delphi.platform.jobs import JobQueue, JobRecord, JobStatus, JobType, get_job, list_jobs
+from delphi.platform.jobs import (
+    JobRecord,
+    JobStatus,
+    JobType,
+    get_job,
+    list_jobs,
+    requeue_failed,
+)
 from delphi.platform.wiring import Platform
 
 router = APIRouter(prefix=API_PREFIX, tags=["jobs"])
@@ -118,17 +126,25 @@ def retry_job(
     _principal: Annotated[Principal, Depends(require(Permission.ADMIN))],
 ) -> JobView:
     """FAILED → QUEUED with fresh attempts. Retrying is naturally idempotent: a second call
-    finds the job no longer FAILED and gets 409."""
+    finds the job no longer FAILED and gets 409. A `RUN_EVALUATION` passes the same admission
+    as `POST /evaluations` (#341): 422 for a profile this deployment does not generate, 409
+    `JOB_ALREADY_RUNNING` while another evaluation is queued or running."""
     platform = _platform(request)
-    if not JobQueue(platform.sessions, platform.clock, platform.settings.queue_config).retry(
-        job_id
-    ):
-        with platform.sessions() as session:
-            exists = get_job(session, job_id) is not None
-        if not exists:
+    with platform.sessions.begin() as session:
+        record = get_job(session, job_id)
+        if record is None:
             raise NotFoundError("No job with this id.")
-        raise InvalidStateTransitionError("Only a FAILED job can be retried.")
-    with platform.sessions() as session:
+        if record.type == JobType.RUN_EVALUATION.value:
+            requeued = retry_evaluation(
+                session,
+                platform.clock,
+                job_id,
+                allowed_profiles=platform.settings.allowed_dataset_profiles,
+            )
+        else:
+            requeued = requeue_failed(session, platform.clock, job_id)
+        if not requeued:
+            raise InvalidStateTransitionError("Only a FAILED job can be retried.")
         record = get_job(session, job_id)
     assert record is not None
     return JobView.of(record)

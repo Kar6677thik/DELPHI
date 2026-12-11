@@ -103,6 +103,21 @@ own process: the worker has several threads, and forking replay workers from it 
 lock another thread holds. `delphi evaluate` uses `DELPHI_EVAL_WORKERS`. `POST /evaluations` refuses a
 profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
 memory (doc 23 §4), runs only `test`.
+- **Retry (#341).** `POST /jobs/{id}/retry` on a FAILED `RUN_EVALUATION` takes the same lock (58)
+  and passes the same checks as `POST /evaluations`, with the run's own params: 422 for a profile
+  outside `DELPHI_DATASET_PROFILES` (or a policy this release does not know), 409
+  `JOB_ALREADY_RUNNING` while another evaluation is queued or running.
+- **Liveness during a long run (#341).** The replay runs synchronously in a worker slot, so the
+  slot's loop cannot beat while it runs. The job's lease thread beats for the slot until the job
+  returns (doc 04 §5.4), so `/health` stays 200 and the liveness probe does not restart the
+  worker in the middle of an `eval` run (a restart would fail it: it has one attempt).
+- **Across a rollback (#341).** A run queued before a rollback is claimed by the older worker.
+  The job checks its params against what the running release knows before it generates
+  anything: an unknown or missing param, a policy or profile it does not know, or a profile
+  outside this deployment's `DELPHI_DATASET_PROFILES` fails the job at once, with the reasons
+  and the release's git SHA in its `error`. It does not run something other than what was
+  asked. Retry it once the release that queued it is back. Only releases from #341 on check
+  this: a rollback to an older release runs the job with what that release understands.
 - **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
   payment's labels are those its case gives when it is disposed (§3). The simulator's later
   labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run
