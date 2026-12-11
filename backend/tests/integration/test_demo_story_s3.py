@@ -4,6 +4,7 @@ onward transfers, and the complaint at T. No chase starts: an investigator start
 
 from __future__ import annotations
 
+import threading
 from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4, uuid5
@@ -19,6 +20,7 @@ from delphi.chase.api import (
     placed_lien_totals,
 )
 from delphi.platform.jobs import Job, JobContext, JobRegistry, JobStatus, JobType, enqueue
+from delphi.platform.locks import SIM_TICK_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
 from delphi.sim.bank import accounts, complaints, ledger_entries, payments, sim_schedule
@@ -27,8 +29,10 @@ from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import PaymentRequest, initiate_payment
 from delphi.sim.stories import STORY_ID_NAMESPACE, DemoStoryJob, register_story_job
+from delphi.sim.tick import TRANSFER
 from delphi.sim.truth import payment_truth, persona_manifests, schedule_truth
 
+from ._db import pending_on_advisory_lock
 from .test_demo_story import WORKER, Bank, seeded  # noqa: F401 - pytest fixture
 
 UNUSED: Any = None  # S-3 asks no Guardian runner and scripts no customer
@@ -322,3 +326,32 @@ def test_s3s_complaint_is_listed_with_its_chase_once_started(seeded: Bank) -> No
     with seeded.sessions() as s:
         [chased] = list_complaints(s, victim_customer_id=ravi, limit=5)
     assert (chased.id, chased.operation_id) == (complaint, operation)
+
+
+def test_s3_waits_for_a_tick_in_flight_then_catches_up(seeded: Bank) -> None:  # noqa: F811
+    """#401: a tick holding its lock when S-3 starts finishes first; S-3 then runs the catch-up
+    itself, instead of committing with the transfers due before T unmoved."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(SIM_TICK_LOCK_KEY)))
+    done: list[Any] = []
+    story = threading.Thread(target=lambda: done.append(run_s3(seeded)))
+    story.start()
+    try:
+        assert pending_on_advisory_lock(seeded.owner, SIM_TICK_LOCK_KEY, "ExclusiveLock")
+        tx.commit()
+    finally:
+        holder.close()
+        story.join(timeout=60)
+    assert not story.is_alive()
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        left = conn.execute(
+            select(func.count()).where(
+                sim_schedule.c.kind == TRANSFER,
+                sim_schedule.c.done_at.is_(None),
+                sim_schedule.c.due_at <= seeded.clock.now(),
+            )
+        ).scalar_one()
+    assert left == 0

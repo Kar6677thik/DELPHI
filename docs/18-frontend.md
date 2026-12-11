@@ -155,7 +155,9 @@ diff reports (#120), the OPE table and the probe yield chart are added as their 
   - **Shadow and promotion** (#119, doc 11 §5–6), below the backtest: where the draft stands
     in words; "Put revision N in shadow" for a draft backtested at its current revision;
     "Promote to the KB in use" while it is in shadow, with the server's reason when refused
-    (four-eyes, too few shadow evaluations, a stale parent); a link to its KB version; and
+    (four-eyes, too few shadow evaluations, a stale parent); "Recreate on current ACTIVE" (doc 07
+    §1, #352) instead of Promote while the shadow version's parent is no longer the version in
+    use, saying which version it was built on; a link to its KB version; and
     "Reject the draft", enabled once a reason is typed. Actions are `fde` only.
   - Promote and Reject ask for confirmation first, as the police alert does. Promote names the
     version it retires and the one taking over. Reject says that a draft in shadow takes its

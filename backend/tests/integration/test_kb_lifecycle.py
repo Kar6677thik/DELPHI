@@ -15,7 +15,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.kb.lifecycle import count_shadow_evaluations, promote, shadow_report
@@ -25,6 +25,8 @@ from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.settings import Environment
 from delphi.platform.tables import audit_log
 from delphi.scout.api import queue_items, run_scout, shadow_draft, typology_drafts
+from delphi.sensing.api import model_hypotheses
+from delphi.sensing.artifacts import ArtifactKind, TrainedModel, store_artifact
 
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
@@ -48,10 +50,21 @@ def as_user(env: Env, writer: tuple[TestClient, Principal]) -> Callable[[], Test
     return switch
 
 
-def _backtested(env: Env, client: TestClient, draft: UUID) -> None:  # noqa: F811
+# With no MULE scorer ACTIVE here, MULE is KB-only (0.5): a new typology at 0.4 keeps the
+# open-mass sum at exactly 0.9 (docs/06 §11, #366); the default 0.5 would break it.
+FITTING_SHARE = 0.4
+
+
+def _backtested(
+    env: Env,  # noqa: F811
+    client: TestClient,
+    draft: UUID,
+    share: float | None = FITTING_SHARE,
+) -> None:
     """Edit the candidate into a valid DRAFT, then mark its revision backtested (the backtest
-    job itself is #118's, tested there)."""
-    saved = _patch(client, draft, VALID, '"1"')
+    job itself is #118's, tested there). ``share`` None keeps the default open_mass_share."""
+    body = VALID if share is None else {**VALID, "open_mass_share": share}
+    saved = _patch(client, draft, body, '"1"')
     assert saved.status_code == 200, saved.text
     with env.owner.begin() as conn:
         conn.execute(
@@ -249,8 +262,74 @@ def test_a_version_built_on_an_older_active_is_stale(env: Env) -> None:  # noqa:
         )
     _evaluations(env, stale, MINIMUM)
     with pytest.raises(DelphiError) as raised, env.sessions.begin() as s:
-        promote(s, env.clock, stale, by=approver.user_id, demo=False)
+        promote(
+            s,
+            env.clock,
+            stale,
+            by=approver.user_id,
+            demo=False,
+            model_hypotheses=model_hypotheses(s),
+        )
     assert raised.value.code is ProblemCode.KB_STALE_PARENT
+
+
+def _activate_mule_scorer(env: Env) -> None:  # noqa: F811
+    """An ACTIVE MULE artifact: the promotion check reads only that one is ACTIVE."""
+    model = TrainedModel(
+        kind=ArtifactKind.MULE,
+        blob=b"model",
+        metrics={},
+        feature_list=("a",),
+        training_cutoff=env.clock.now(),
+        gate_passed=True,
+    )
+    with env.sessions.begin() as s:
+        store_artifact(s, env.clock, model, dataset_id=None, job_id=None)
+
+
+def test_a_draft_breaking_the_open_mass_sum_is_refused_until_a_mule_scorer_covers_mule(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """docs/06 §11 (#366): with no MULE scorer, MULE (0.5) and the new typology at the default
+    0.5 are both KB-only, 1.0 in all: refused before the old ACTIVE is retired. Once a MULE
+    scorer is ACTIVE, MULE leaves the open-mass split and the same version is promoted."""
+    editor = as_user()
+    _backtested(env, editor, candidate, share=None)
+    shadowed = _shadow(editor, candidate)
+    assert shadowed.status_code == 200, shadowed.text
+    version_id = shadowed.json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    for path in (f"{DRAFTS}/{candidate}/promote", f"{KB}/{version_id}/promote"):
+        refused = _post(approver, path)
+        assert refused.status_code == 422 and refused.json()["code"] == "KB_VALIDATION_FAILED"
+        assert "APP_COLLECT_REFUND" in refused.json()["detail"]
+        assert "MULE" in refused.json()["detail"]
+    with env.sessions() as s:
+        active = active_version(s)
+        shadow = get_version(s, version_id)
+    assert active is not None and active.id == env.kb_version_id
+    assert shadow is not None and shadow.status is KbStatus.SHADOW
+    assert approver.get(f"{DRAFTS}/{candidate}").json()["status"] == "IN_SHADOW"
+
+    _activate_mule_scorer(env)
+    promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["status"] == "PROMOTED"
+
+
+def test_model_hypotheses_follow_the_active_sensing_models(env: Env) -> None:  # noqa: F811
+    """Before a PRIOR model is trained, its configured classes; MULE only with a MULE scorer."""
+    with env.sessions() as s:
+        before = model_hypotheses(s)
+    assert before["GUARDIAN_PAYMENT"] == {"GENUINE", "ATO", "APP_DIGITAL_ARREST", "APP_INVESTMENT"}
+    assert before["CASE_ACCOUNT_REVIEW"] == {"GENUINE", "MULE"}
+    assert "CASE_PAYMENT_HOLD" not in before
+    _activate_mule_scorer(env)
+    with env.sessions() as s:
+        assert "MULE" in model_hypotheses(s)["GUARDIAN_PAYMENT"]
 
 
 def test_a_candidate_is_not_promoted_directly_and_a_viewer_cannot_promote(
@@ -617,3 +696,128 @@ def test_a_promotion_during_a_scout_run_never_gives_a_duplicate_candidate(
         runs = list(conn.execute(text("SELECT n_clusters FROM delphi.scout_runs")).scalars())
     assert drafts == ["PROMOTED"]
     assert sorted(runs) == [0, 1]  # the fixture's run found the cluster; this one wrote none
+
+
+def _active_moves_on(env: Env) -> int:  # noqa: F811
+    """Another version becomes ACTIVE (as a rollback or promotion would): its id."""
+    with env.sessions.begin() as s:
+        active = active_version(s)
+        assert active is not None
+        newer = insert_version(
+            s, env.clock, active.kb, status=KbStatus.RETIRED, change_summary="newer"
+        )
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'RETIRED' WHERE status = 'ACTIVE'")
+        )
+        conn.execute(
+            text("UPDATE delphi.kb_versions SET status = 'ACTIVE' WHERE id = :n"), {"n": newer}
+        )
+    return newer
+
+
+def test_a_stale_shadow_is_recreated_on_the_current_active(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#352, docs/07 §1 "Recreate on current ACTIVE": the draft's revision becomes a new SHADOW
+    version on ACTIVE, the stale one is REJECTED (`superseded by rebase`), and the draft, still
+    IN_SHADOW, is promoted from the new one."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    stale = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, stale, MINIMUM)
+    # Nothing to recreate while the parent is ACTIVE.
+    current = _post(editor, f"{DRAFTS}/{candidate}/rebase")
+    assert current.status_code == 409 and current.json()["code"] == "INVALID_STATE_TRANSITION"
+    newer = _active_moves_on(env)
+    approver = as_user()
+    refused = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert refused.status_code == 409 and refused.json()["code"] == "KB_STALE_PARENT"
+
+    rebased = _post(approver, f"{DRAFTS}/{candidate}/rebase")
+    assert rebased.status_code == 200, rebased.text
+    body = rebased.json()
+    fresh = body["shadow_kb_version_id"]
+    assert body["status"] == "IN_SHADOW" and fresh != stale
+    assert rebased.headers["ETag"] == f'"{body["version"]}"'
+    with env.sessions() as s:
+        new_version = get_version(s, fresh)
+        old_version = get_version(s, stale)
+        assert new_version is not None and old_version is not None
+        assert new_version.status is KbStatus.SHADOW and new_version.parent_id == newer
+        assert old_version.status is KbStatus.REJECTED
+        assert count_shadow_evaluations(s, fresh) == 0  # its shadow starts from none
+        reasons = s.execute(
+            select(audit_log.c.payload["reason"].astext).where(
+                audit_log.c.action == "kb.version.rejected",
+                audit_log.c.entity_id == str(stale),
+            )
+        ).scalars()
+        assert list(reasons) == ["superseded by rebase"]
+        assert (
+            s.execute(
+                select(func.count()).where(
+                    audit_log.c.action == "scout.draft.rebased",
+                    audit_log.c.entity_id == str(candidate),
+                )
+            ).scalar_one()
+            == 1
+        )
+    # A rebase did not make the approver an editor: four-eyes still lets them promote it.
+    _evaluations(env, fresh, MINIMUM)
+    promoted = _post(approver, f"{DRAFTS}/{candidate}/promote")
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["status"] == "PROMOTED"
+    assert approver.get(f"{KB}/{fresh}").json()["status"] == "ACTIVE"
+
+
+def test_only_a_draft_in_shadow_is_rebased(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    answer = _post(editor, f"{DRAFTS}/{candidate}/rebase")
+    assert answer.status_code == 409 and answer.json()["code"] == "INVALID_STATE_TRANSITION"
+    assert _post(editor, f"{DRAFTS}/{uuid4()}/rebase").status_code == 404
+
+
+def test_a_draft_reject_takes_the_lifecycle_lock_first(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#352: rejecting a draft in shadow locks its row, then writes kb_versions. It takes the
+    lifecycle lock before the row, as the demo reset does before its table locks, so the two
+    queue instead of deadlocking."""
+    editor = as_user()
+    _backtested(env, editor, candidate)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    results: list[Any] = []
+    holder = env.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
+    racer = threading.Thread(
+        target=lambda: results.append(
+            _post(editor, f"{DRAFTS}/{candidate}/reject", {"reason": "too broad"})
+        )
+    )
+    racer.start()
+    try:
+        assert _waiting_on_lifecycle_lock(env), "the reject did not wait for the lock"
+        with env.owner.connect() as conn:  # nor does it hold the draft's row yet
+            locked = conn.execute(
+                text("SELECT id FROM delphi.typology_drafts WHERE id = :d FOR UPDATE NOWAIT"),
+                {"d": candidate},
+            ).first()
+        assert locked is not None
+        tx.commit()
+    finally:
+        holder.close()
+        racer.join(10)
+    [answer] = results
+    assert answer.status_code == 200, answer.text
+    assert editor.get(f"{KB}/{version_id}").json()["status"] == "REJECTED"

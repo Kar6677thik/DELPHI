@@ -735,7 +735,7 @@
           "admin"
         ],
         "summary": "Run Story",
-        "description": "Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the\nstory's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in\n`interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the\npayments released 10 minutes earlier and the complaint filed now; no chase starts until an\ninvestigator starts one. 422 for S4 (a later release) or an unknown mode; 503\nNOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1\nand S2 interactive) while this process has no Guardian runner.",
+        "description": "Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the\nstory's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in\n`interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the\npayments released 10 minutes earlier and the complaint filed now; no chase starts until an\ninvestigator starts one. 422 for S4 (a later release) or an unknown mode; 409\nINVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an\nearlier S3 run is in flight or its payments are still in the bank (once per seed); 503\nNOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1\nand S2 interactive) while this process has no Guardian runner.",
         "operationId": "run_story_api_v1_admin_demo_scenarios__story__run_post",
         "parameters": [
           {
@@ -964,7 +964,7 @@
           "kb"
         ],
         "summary": "Promote Kb Version",
-        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE, which can't be shadowed either).",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE, which can't be shadowed either). 422\n`KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to\nmore than 0.9 under the sensing models ACTIVE now (docs/06 §11).",
         "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
         "parameters": [
           {
@@ -3114,13 +3114,57 @@
         }
       }
     },
+    "/api/v1/typology-drafts/{draft_id}/rebase": {
+      "post": {
+        "tags": [
+          "scout"
+        ],
+        "summary": "Rebase Typology Draft",
+        "description": "docs/07 §1 \"Recreate on current ACTIVE\" for a draft IN_SHADOW on a stale parent (#352):\nits revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED\n(`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the\ndraft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the\ndraft breaks a KB rule against the current ACTIVE.",
+        "operationId": "rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post",
+        "parameters": [
+          {
+            "name": "draft_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Draft Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DraftView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/typology-drafts/{draft_id}/promote": {
       "post": {
         "tags": [
           "scout"
         ],
         "summary": "Promote Typology Draft",
-        "description": "docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the\ndraft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even\nan ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,\n`…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and\n`INVALID_STATE_TRANSITION` unless it is IN_SHADOW.",
+        "description": "docs/11 §6: the draft's SHADOW version becomes ACTIVE (the previous one RETIRED), and the\ndraft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even\nan ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,\n`…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and\n`INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its\nKB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing\nmodels ACTIVE now (docs/06 §11).",
         "operationId": "promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post",
         "parameters": [
           {

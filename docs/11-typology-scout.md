@@ -304,6 +304,17 @@ Promotion checks, in order: the draft is IN_SHADOW, the approver never edited it
 (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`), and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
 `DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
 
+**A stale shadow (#352).** A promotion or rollback while a draft is IN_SHADOW leaves its SHADOW
+version on a parent that is no longer ACTIVE, and promotion refuses it (`KB_STALE_PARENT`).
+"Recreate on current ACTIVE" (doc 07 §1, `POST /typology-drafts/{id}/rebase`) applies the
+draft's revision to ACTIVE again as a new SHADOW version and rejects the stale one with the
+reason `superseded by rebase`, in one transaction under the lifecycle lock. The draft stays
+IN_SHADOW, and its new version's shadow evaluations start from none, so the shadow minimum is
+met on the new ACTIVE. It needs no new backtest: the shadow compares the draft with the new
+ACTIVE on live sessions. The demo reset (doc 14 §10) retires or deletes every version but v1,
+so it returns a draft IN_SHADOW to BACKTESTED, without its shadow version; its backtest ran
+against an older ACTIVE, so it is backtested again before it enters shadow again.
+
 **Implementation (#119, part B).**
 
 - **What is stored.** With a version in shadow, every Guardian decision stores one
