@@ -164,7 +164,10 @@ load first runs untimed for 30 s (`DELPHI_LOAD_WARMUP_S`), and the 2 minutes are
 it. Its p95 is printed and not asserted (#285): a stack seeded moments before runs its first
 seconds with cold connections and caches. The dataset job analyzes the tables it writes
 (migration 0034), because without it the first load after a seed planned on empty-table
-estimates (p95 47 s). `DELPHI_LOAD_RATE_PER_S` and `DELPHI_LOAD_DURATION_S` change the rate and
+estimates (p95 47 s). The smoke pays from the 11 personas only, so each pays several times a
+second, and the anomaly model rightly flags those bursts: almost no session takes the fast path,
+and the smoke times full sessions, the harder case. It doesn't reach the 60% fast-path mix of
+the Locust run below, which pays from many autoplay customers (decided on #285). `DELPHI_LOAD_RATE_PER_S` and `DELPHI_LOAD_DURATION_S` change the rate and
 length when diagnosing, but such a run isn't the NFR-02 check.
 
 ## 6. Quality gates (CI must be green to merge to `main`)
