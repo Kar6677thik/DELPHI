@@ -36,6 +36,7 @@ from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.settings import Environment
 from delphi.platform.wiring import Platform
 from delphi.scout.api import promote_draft, typology_drafts
+from delphi.sensing.api import model_hypotheses
 
 router = APIRouter(prefix=API_PREFIX, tags=["kb"])
 
@@ -186,7 +187,9 @@ def promote_kb_version(
     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-    other status (any other CANDIDATE, which can't be shadowed either)."""
+    other status (any other CANDIDATE, which can't be shadowed either). 422
+    `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
+    more than 0.9 under the sensing models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         # Before the draft lookup: a draft entering shadow meanwhile waits, so its version is
@@ -196,6 +199,7 @@ def promote_kb_version(
         draft = session.execute(
             select(t.id).where(t.shadow_kb_version_id == version_id)
         ).scalar_one_or_none()
+        models = model_hypotheses(session)
         if draft is not None:
             promote_draft(
                 session,
@@ -203,6 +207,7 @@ def promote_kb_version(
                 draft,
                 by=principal.user_id,
                 demo=_is_demo(platform),
+                model_hypotheses=models,
             )
         elif (
             promote_learning_candidate(
@@ -212,6 +217,7 @@ def promote_kb_version(
                 by=principal.user_id,
                 override_reason=body.override_reason if body is not None else None,
                 max_increase=platform.settings.learning_promotion_max_loss_increase,
+                model_hypotheses=models,
             )
             is None
         ):
@@ -225,6 +231,7 @@ def promote_kb_version(
                 version_id,
                 by=principal.user_id,
                 demo=_is_demo(platform),
+                model_hypotheses=models,
                 not_by=[version.created_by] if version.created_by is not None else [],
             )
         promoted = get_version(session, version_id)
