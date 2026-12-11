@@ -258,7 +258,10 @@ describe('the question bank review', () => {
     serve([]);
     server.use(
       http.get('/api/v1/question-bank/variants', ({ request }) => {
-        const cursor = new URL(request.url).searchParams.get('cursor');
+        const params = new URL(request.url).searchParams;
+        if (params.get('status') === 'APPROVED')
+          return HttpResponse.json({ items: [], next_cursor: null });
+        const cursor = params.get('cursor');
         return HttpResponse.json(
           cursor === 'page-2'
             ? { items: [HI], next_cursor: null }
@@ -683,6 +686,90 @@ describe('the question bank review', () => {
       'A KB version already holds this variant.',
     );
     expect(within(te).getByRole('button', { name: 'Refresh the list' })).toBeVisible();
+  });
+
+  it('keeps a refused withdrawal and its message through a background refresh (#450)', async () => {
+    serve([]);
+    // The Telugu variant went into a KB version meanwhile: the server stops listing it, and
+    // refuses its withdrawal.
+    let approved = [variant({ status: 'APPROVED' })];
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const status = new URL(request.url).searchParams.get('status');
+        return HttpResponse.json({
+          items: status === 'APPROVED' ? approved : [],
+          next_cursor: null,
+        });
+      }),
+      http.post('/api/v1/question-bank/variants/:id/review', ({ request }) => {
+        approved = [];
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'A KB version already holds this variant.',
+          request.url,
+        );
+      }),
+    );
+    const { user, queryClient } = renderApp('/kb/questions');
+    const waiting = await screen.findByRole('list', { name: 'Approved, waiting for a batch' });
+    const te = within(waiting).getByRole('listitem', { name: /Telugu/ });
+    await user.click(within(te).getByRole('button', { name: 'Withdraw' }));
+    await user.type(within(te).getByLabelText('Why is the approval taken back?'), 'Wrong tone.');
+    await user.click(within(te).getByRole('button', { name: 'Withdraw the approval' }));
+    expect(await within(te).findByRole('alert')).toHaveTextContent('already holds');
+    // A background refresh (another action, a `job.updated`): the server no longer lists it.
+    await queryClient.invalidateQueries();
+    expect(await screen.findByText(/0 approved variants are waiting/)).toBeVisible();
+    const kept = within(
+      screen.getByRole('list', { name: 'Approved, waiting for a batch' }),
+    ).getByRole('listitem', { name: /Telugu/ });
+    expect(within(kept).getByRole('alert')).toHaveTextContent('already holds');
+    expect(screen.getByRole('button', { name: 'Approve batch' })).toBeDisabled();
+    await user.click(within(kept).getByRole('button', { name: 'Refresh the list' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('list', { name: 'Approved, waiting for a batch' })).toBeNull();
+    });
+  });
+
+  it('loads more waiting variants, and withdraws one from the second page (#450)', async () => {
+    const seen = serve([]);
+    const second = variant({
+      id: '01930000-0000-7000-8000-0000000000b3',
+      status: 'APPROVED',
+      language: 'hi',
+      text: HI.text,
+      created_at: '2026-11-26T11:00:00Z',
+    });
+    server.use(
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        if (params.get('status') !== 'APPROVED')
+          return HttpResponse.json({ items: [], next_cursor: null });
+        return HttpResponse.json(
+          params.get('cursor') === 'page-2'
+            ? { items: [second], next_cursor: null }
+            : { items: [variant({ status: 'APPROVED' })], next_cursor: 'page-2' },
+        );
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    expect(await screen.findByText(/More than 1 approved variants are waiting/)).toBeVisible();
+    const waiting = screen.getByRole('list', { name: 'Approved, waiting for a batch' });
+    expect(within(waiting).queryByRole('listitem', { name: /Hindi/ })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Load more' }));
+    const hi = await within(waiting).findByRole('listitem', { name: /Hindi/ });
+    expect(await screen.findByText(/2 approved variants are waiting/)).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull();
+    await user.click(within(hi).getByRole('button', { name: 'Withdraw' }));
+    await user.type(within(hi).getByLabelText('Why is the approval taken back?'), 'Typo.');
+    await user.click(within(hi).getByRole('button', { name: 'Withdraw the approval' }));
+    await waitFor(() => {
+      expect(seen.reviews).toEqual([
+        { id: second.id, body: { decision: 'WITHDRAW', edited_text: null, reason: 'Typo.' } },
+      ]);
+    });
   });
 
   it('offers a viewer no Withdraw (#374)', async () => {
