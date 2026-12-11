@@ -183,28 +183,11 @@ function Queue() {
   const pending = useVariants('PENDING_REVIEW');
   const refresh = useRefreshQuestionBank();
   // Cards whose review was refused (e.g. a 409: someone else reviewed it), kept with their
-  // message until the reviewer asks for a refresh. Any other refresh (another card's review, a
-  // `job.updated`) would otherwise drop them from the list, message and all (#308 review).
-  // Kept here by id, not on the card: the card may have left the list before its answer came.
-  const [refused, setRefused] = useState<ReadonlyMap<string, Refusal>>(new Map());
-  const listed = pending.data?.pages.flatMap((p) => p.items) ?? [];
-  const ids = new Set(listed.map((v) => v.id));
-  const kept = [...refused.values()].map((r) => r.variant).filter((v) => !ids.has(v.id));
-  const items = [...listed, ...kept].sort(
-    (a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id),
-  );
-  const keep = (variant: QuestionVariantView, error: Error) => {
-    setRefused((m) => new Map(m).set(variant.id, { variant, error }));
-  };
-  const release = (id: string) => {
-    setRefused((m) => {
-      const next = new Map(m);
-      next.delete(id);
-      return next;
-    });
-  };
+  // message until the reviewer asks for a refresh (#308 review).
+  const refusals = useRefusals();
+  const items = refusals.withKept(pending.data?.pages.flatMap((p) => p.items) ?? []);
   const refreshAll = () => {
-    setRefused(new Map());
+    refusals.clear();
     refresh();
   };
   return (
@@ -224,9 +207,9 @@ function Queue() {
           <li key={v.id}>
             <VariantCard
               variant={v}
-              refusal={refused.get(v.id)?.error}
-              onRefused={keep}
-              onReviewed={release}
+              refusal={refusals.refused.get(v.id)?.error}
+              onRefused={refusals.keep}
+              onReviewed={refusals.release}
               onRefresh={refreshAll}
             />
           </li>
@@ -261,7 +244,7 @@ function OptionList({ options, lang }: { options: QuestionVariantView['options']
   );
 }
 
-/** A refused review: the variant as the card showed it, and why. */
+/** A refused review or withdrawal: the variant as the card or row showed it, and why. */
 interface Refusal {
   variant: QuestionVariantView;
   error: Error;
@@ -403,14 +386,72 @@ function VariantCard({
   );
 }
 
+/** Sorted as the API lists the variants: oldest first, then by id. */
+function byCreation(a: QuestionVariantView, b: QuestionVariantView): number {
+  return a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id);
+}
+
+/**
+ * Rows whose action was refused, kept by id with their message until the user refreshes: any
+ * other refresh (another row's action, a `job.updated`) would otherwise drop a row the server no
+ * longer lists, message and all (#308 review, #450). Kept by id, not on the row: the row may
+ * have left the list before its answer came.
+ */
+function useRefusals() {
+  const [refused, setRefused] = useState<ReadonlyMap<string, Refusal>>(new Map());
+  return {
+    refused,
+    /** The listed variants, plus the refused ones the list has dropped, in the list's order. */
+    withKept: (listed: readonly QuestionVariantView[]): QuestionVariantView[] => {
+      const ids = new Set(listed.map((v) => v.id));
+      const kept = [...refused.values()].map((r) => r.variant).filter((v) => !ids.has(v.id));
+      return [...listed, ...kept].sort(byCreation);
+    },
+    keep: (variant: QuestionVariantView, error: Error): void => {
+      setRefused((m) => new Map(m).set(variant.id, { variant, error }));
+    },
+    release: (id: string): void => {
+      setRefused((m) => {
+        const next = new Map(m);
+        next.delete(id);
+        return next;
+      });
+    },
+    clear: (): void => {
+      setRefused(new Map());
+    },
+  };
+}
+
 /**
  * An approved variant that no KB version holds yet. An FDE can take the approval back, with a
  * reason the API requires (docs/07 §9, #374): it becomes REJECTED and leaves the batch. A 409
- * (batched or withdrawn meanwhile) shows on the row until the list is refreshed.
+ * (batched or withdrawn meanwhile) keeps the row, and its message, until the list is refreshed
+ * (#450).
  */
-function WaitingVariant({ variant }: { variant: QuestionVariantView }) {
-  const withdraw = useReviewVariant();
-  const refresh = useRefreshQuestionBank();
+function WaitingVariant({
+  variant,
+  refusal,
+  onRefused,
+  onWithdrawn,
+  onRefresh,
+}: {
+  variant: QuestionVariantView;
+  /** Why this row's last withdrawal was refused, kept by the batch card until a refresh. */
+  refusal: Error | undefined;
+  onRefused: (variant: QuestionVariantView, error: Error) => void;
+  onWithdrawn: (id: string) => void;
+  /** "Refresh the list": lets the kept rows go and reloads the lists. */
+  onRefresh: () => void;
+}) {
+  const withdraw = useReviewVariant({
+    onRefused: (error) => {
+      onRefused(variant, error);
+    },
+    onReviewed: () => {
+      onWithdrawn(variant.id);
+    },
+  });
   const [asking, setAsking] = useState(false);
   const [reason, setReason] = useState('');
   const label = `${keyText(variant.probe_key)} · ${languageName(variant.language)}`;
@@ -477,10 +518,10 @@ function WaitingVariant({ variant }: { variant: QuestionVariantView }) {
           Withdraw
         </button>
       )}
-      {withdraw.isError && (
+      {refusal !== undefined && !withdraw.isPending && (
         <div className="mt-2">
-          <ProblemAlert error={withdraw.error} title="Could not withdraw the approval" />
-          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={refresh}>
+          <ProblemAlert error={refusal} title="Could not withdraw the approval" />
+          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={onRefresh}>
             Refresh the list
           </button>
         </div>
@@ -493,10 +534,19 @@ function Batch() {
   // What the batch would take, counted by the server (`included=false`), not page 1 filtered here.
   const approved = useVariants('APPROVED', false);
   const batch = useApproveBatch();
+  const refresh = useRefreshQuestionBank();
+  const refusals = useRefusals();
   // A count only from the server's current answer: not "0" while loading, nor a cached count
   // after a failed re-read (TanStack Query keeps the old data then).
   const waiting = approved.isError ? undefined : approved.data?.pages.flatMap((p) => p.items);
   const more = approved.hasNextPage;
+  // The rows: the waiting variants, plus refused withdrawals the list has dropped. Only `waiting`
+  // is counted and sent to "Approve batch": a kept row is no longer the server's.
+  const rows = refusals.withKept(waiting ?? []);
+  const refreshAll = () => {
+    refusals.clear();
+    refresh();
+  };
   return (
     <div className="mt-8 rounded-md bg-surface p-6">
       <h2 className="text-[16px] text-ink">Approve batch</h2>
@@ -513,12 +563,31 @@ function Batch() {
         The batch becomes a candidate KB version, listed on the KB page; promoting it to the live KB
         comes with the shadow evaluations.
       </p>
-      {waiting !== undefined && waiting.length > 0 && (
+      {rows.length > 0 && (
         <ul aria-label="Approved, waiting for a batch" className="mt-3 divide-y divide-line">
-          {waiting.map((v) => (
-            <WaitingVariant key={v.id} variant={v} />
+          {rows.map((v) => (
+            <WaitingVariant
+              key={v.id}
+              variant={v}
+              refusal={refusals.refused.get(v.id)?.error}
+              onRefused={refusals.keep}
+              onWithdrawn={refusals.release}
+              onRefresh={refreshAll}
+            />
           ))}
         </ul>
+      )}
+      {waiting !== undefined && more && (
+        <button
+          type="button"
+          className={`mt-3 ${SECONDARY}`}
+          disabled={approved.isFetchingNextPage}
+          onClick={() => {
+            void approved.fetchNextPage();
+          }}
+        >
+          {approved.isFetchingNextPage ? 'Loading…' : 'Load more'}
+        </button>
       )}
       {approved.isError && (
         <div className="mt-3">

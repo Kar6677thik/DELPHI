@@ -55,7 +55,7 @@ can't be read), says when it ends (a failed one with its error, since an FDE can
 Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review). Draft stays
 disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page), lists those
-variants (probe, language, text), and makes the
+variants (probe, language, text; 100 at a time with "Load more", #450), and makes the
 CANDIDATE, named in its result (the KB page lists it; promoting it is #119's, with the shadow
 evaluations). Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
@@ -69,7 +69,9 @@ for a new CANDIDATE on the KB page. Each waiting variant has "Withdraw" (#374, d
 asks why, and "Withdraw the approval" stays disabled until there is a reason (the API requires
 one), then sends `POST …/review` `{decision: WITHDRAW, reason}`. The variant becomes REJECTED and
 leaves the batch. A refusal (409: a batch holds it now, or it was withdrawn already) shows on its
-row with "Refresh the list". The question probes come from the
+row with "Refresh the list"; like a refused review card, the row and its message stay through any
+other refresh until that button is pressed (#450), and only the variants the server lists are
+counted or batched. The question probes come from the
 ACTIVE version, found by reading `GET /kb/versions` page by page until it turns up.
 Everyone with `view` reads the queue; the controls render only with `fde`.
 
