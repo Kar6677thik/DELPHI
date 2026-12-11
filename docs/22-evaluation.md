@@ -33,7 +33,14 @@ share the bank (payees receive from many customers, balances move), so splitting
 stream would change what it sees. Five policies on 4 workers. The pool's initializer hands each
 worker the dataset and the trained sensing: inherited under `fork` (Linux, macOS), pickled under
 `spawn` where `fork` does not exist (Windows). Both give the same outcomes. CPython's reference
-counts still copy the pages a forked worker reads.
+counts still copy the pages a forked worker reads. Steps 5–7 (queue, labels, Chase rows, metrics)
+run per policy in the parent as soon as that policy's replay ends, one policy at a time
+(`delphi.evaluation.harness.run_and_finish`, #302), each with an evidence oracle over its own
+holds. So the fast policies' steps run while DELPHI is still replaying. They run in the parent,
+not the workers, because building each policy's index and Chase ledger in its worker, next to
+the replay's pages, added about 8 GiB to the `eval` peak. A hold's evidence and outreach answer
+depend only on that hold, so the results are those of one oracle over every policy's holds,
+worked after all the replays.
 
 **Measured (#261, 4 cores, 15 GiB).** RSS and PSS are summed over the parent and its workers,
 sampled every 0.2 s during the replay.
