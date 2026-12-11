@@ -19,7 +19,7 @@ file is in this public repository, so it reveals nothing more (#127).
 | Probabilities | `{hypothesis_key: float}`, 6 decimals |
 | Time | RFC 3339 UTC strings (`…Z`) |
 | Pagination | Keyset: `?limit=50&cursor=<opaque>`; response `{items, next_cursor}`. Max limit 200 |
-| Idempotency | `Idempotency-Key` header (UUID) REQUIRED on: create Guardian session, probe response, evidence request, disposition, chase operation, lien approvals, job creation. The same key and same body returns the stored response, with header `Idempotent-Replayed: true`; the same key with a different body (or endpoint) returns `409 IDEMPOTENCY_CONFLICT`. Bodies are compared after canonicalising JSON (sorted keys, no whitespace). Keys are per user. A missing or non-UUID key is `422 VALIDATION_FAILED`. The response is stored in the same transaction as the request's changes, and concurrent requests with one key are serialised, so the work runs once. An error response is not stored. Keys are kept 24 h. The Guardian's create and probe response are the exception to "the same transaction": their work commits in the session's own steps (doc 08 §2), so concurrent requests with one key wait on an in-process lock for (user, key) while the work runs (the api runs one replica, doc 23 §4), and the key is looked up and its response stored in short transactions of their own. No request holds a database connection while its work takes more, which deadlocked the pool under load (#286). Concurrent requests with one key still run it once; a crash between the work and the store frees the key with the work done |
+| Idempotency | `Idempotency-Key` header (UUID) REQUIRED on: create Guardian session, probe response, evidence request, disposition, chase operation, lien approvals, job creation. The same key and same body returns the stored response, with header `Idempotent-Replayed: true`; the same key with a different body (or endpoint) returns `409 IDEMPOTENCY_CONFLICT`. Bodies are compared after canonicalising JSON (sorted keys, no whitespace). Keys are per user. A missing or non-UUID key is `422 VALIDATION_FAILED`. The response is stored in the same transaction as the request's changes, and concurrent requests with one key are serialised, so the work runs once. An error response is not stored. Keys are kept 24 h. The Guardian's create and probe response are the exception to "the same transaction": their work commits in the session's own steps (doc 08 §2), so concurrent requests with one key wait on an in-process lock for (user, key) while the work runs (the api runs one replica, doc 23 §4), and the key is looked up and its response stored in short transactions of their own. No request holds a database connection while its work takes more, which deadlocked the pool under load (#286). Concurrent requests with one key still run it once; a crash between the work and the store frees the key with the work done. The Chase writes are the other exception to "the stored response": a replay's `graph` is read afresh, not stored (#397, see Chase below) |
 | Concurrency | Mutable aggregates return `ETag: "<version>"`. An **edit** of an aggregate (a disposition, a user change, a draft PATCH) needs `If-Match`; a mismatch returns `412 VERSION_CONFLICT` and a missing one 422. An **action** that appends to it or acts on it needs no `If-Match`, because it never overwrites what another user changed. It is either keyed by `Idempotency-Key` (an evidence request) or guarded by its state (the police alert's send or discard answers 409 once acted on). Either way it answers 409 when the aggregate's state forbids it, and its response carries the new `ETag` (owner decision, #127) |
 | Errors | RFC 9457 `application/problem+json`: `{type, title, status, detail, code, instance, request_id, errors?: [{path, code, message}]}` |
 | Request id | `X-Request-Id` is accepted or generated, and echoed in the response and the logs |
@@ -44,7 +44,7 @@ Permission names refer to doc 19 §3.
 | Method & path | Perm | Notes |
 |---|---|---|
 | GET `/health` | public | `{status:"ok", version:"<git sha>", started_at}`. Liveness; no DB access |
-| GET `/ready` | public | 200 only if the DB is reachable, the migrations are at head and (from M1) an ACTIVE KB exists; else 503 with the failing checks. It deliberately does **not** depend on dataset or models, so the first deploy can become healthy before seeding finishes (doc 23 §4) |
+| GET `/ready` | public | 200 only if the DB is reachable, the migrations are at head and (from M1) an ACTIVE KB exists, and, with `DELPHI_GUARDIAN_POOL_WORKERS` > 0, a Guardian step worker has started (`guardian_pool`, docs/08 §2, #285; a failed start is retried in the background no more often than every `DELPHI_GUARDIAN_POOL_WARM_RETRY_S`); else 503 with the failing checks. It deliberately does **not** depend on dataset or models, so the first deploy can become healthy before seeding finishes (doc 23 §4) |
 | GET `/status` | `view` (every role) | `{dataset_ready, models_ready, seed_job_id, seed_progress, models, models_below_gate}`. The UI shows an "Initialising…" banner with progress until both are true. `seed_job_id` is the latest `GENERATE_DATASET` job until a dataset exists, then the latest `TRAIN_SENSING` job. `models` gives each ACTIVE model's `{version, gate_passed}`; `models_below_gate` lists the kinds activated below their gate (doc 13 §4), for the Overview page's "sensing below quality gate" warning. `models_ready` needs an ACTIVE PRIOR, ANOMALY and MULE model |
 | POST `/auth/login` | public | `{username, password}` → 204 + cookie |
 | POST `/auth/logout` | any | 204 |
@@ -125,7 +125,16 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 
 `ChaseView` carries `ETag: "<version>"` on create, read and lien approval, so a client can tell
 it changed. The Chase actions take no `If-Match`: lien approval is guarded by `Idempotency-Key`,
-and release and close by the lien's or the operation's state. The list, `GET /chase/operations`,
+and release and close by the lien's or the operation's state. A start from a complaint that
+already has an OPEN chase answers 409 `INVALID_STATE_TRANSITION` (#408, doc 10 §1); so does one
+that waits longer than `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000) behind another start for the
+same complaint, with `Retry-After`. While a demo reset is queued or
+running, the four writes answer 409 `INVALID_STATE_TRANSITION` to a new request (#393, doc 14
+§10). One that arrives while the reset holds its locks waits for it first (lock 66, doc 17 §4),
+then checks: 409 if the job is still marked running, or it runs as usual if the job has
+finished. A replay of a stored key answers its stored fields, but its `graph` is read afresh:
+the operation's graph as it is now, empty if a reset has deleted the operation. Their
+`graph` is read after the write commits (#397, doc 10 §7). The list, `GET /chase/operations`,
 is not built yet.
 
 ### Scout, typologies, KB

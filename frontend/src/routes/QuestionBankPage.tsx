@@ -32,6 +32,8 @@ const PRIMARY =
 const SECONDARY =
   'rounded-full border border-control px-4 py-1.5 text-[13px] text-soft transition-colors hover:border-soft hover:text-ink disabled:opacity-50';
 const MAX_CHARS = 300;
+/** The longest withdrawal reason the API takes (`ReviewRequest.reason`, docs/16 "KB"). */
+const MAX_REASON_CHARS = 2000;
 
 /** The question probes of the ACTIVE KB version: the sources the customer answers (docs/07 §9). */
 function useQuestionProbes() {
@@ -401,6 +403,92 @@ function VariantCard({
   );
 }
 
+/**
+ * An approved variant that no KB version holds yet. An FDE can take the approval back, with a
+ * reason the API requires (docs/07 §9, #374): it becomes REJECTED and leaves the batch. A 409
+ * (batched or withdrawn meanwhile) shows on the row until the list is refreshed.
+ */
+function WaitingVariant({ variant }: { variant: QuestionVariantView }) {
+  const withdraw = useReviewVariant();
+  const refresh = useRefreshQuestionBank();
+  const [asking, setAsking] = useState(false);
+  const [reason, setReason] = useState('');
+  const label = `${keyText(variant.probe_key)} · ${languageName(variant.language)}`;
+  const reasonId = `withdraw-${variant.id}`;
+  return (
+    <li aria-label={label} className="py-3">
+      <p className="text-[12px] text-muted">{label}</p>
+      <p lang={variant.language} className="mt-1 text-[14px]">
+        {variant.text}
+      </p>
+      {/* Batch, and so this row, renders only with `fde`. */}
+      {asking ? (
+        <div className="mt-2">
+          <label className="text-[12px] text-muted" htmlFor={reasonId}>
+            Why is the approval taken back?
+          </label>
+          <textarea
+            id={reasonId}
+            disabled={withdraw.isPending}
+            className="mt-1 w-full rounded-md border border-control bg-raised p-2 text-[14px]"
+            rows={2}
+            maxLength={MAX_REASON_CHARS}
+            value={reason}
+            onChange={(e) => {
+              setReason(e.target.value);
+            }}
+          />
+          <div className="mt-2 flex flex-wrap gap-3">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={withdraw.isPending || reason.trim() === ''}
+              onClick={() => {
+                withdraw.mutate({
+                  id: variant.id,
+                  decision: 'WITHDRAW',
+                  edited_text: null,
+                  reason: reason.trim(),
+                });
+              }}
+            >
+              Withdraw the approval
+            </button>
+            <button
+              type="button"
+              className={SECONDARY}
+              disabled={withdraw.isPending}
+              onClick={() => {
+                setAsking(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`mt-2 ${SECONDARY}`}
+          onClick={() => {
+            setAsking(true);
+          }}
+        >
+          Withdraw
+        </button>
+      )}
+      {withdraw.isError && (
+        <div className="mt-2">
+          <ProblemAlert error={withdraw.error} title="Could not withdraw the approval" />
+          <button type="button" className={`mt-2 ${SECONDARY}`} onClick={refresh}>
+            Refresh the list
+          </button>
+        </div>
+      )}
+    </li>
+  );
+}
+
 function Batch() {
   // What the batch would take, counted by the server (`included=false`), not page 1 filtered here.
   const approved = useVariants('APPROVED', false);
@@ -425,6 +513,13 @@ function Batch() {
         The batch becomes a candidate KB version, listed on the KB page; promoting it to the live KB
         comes with the shadow evaluations.
       </p>
+      {waiting !== undefined && waiting.length > 0 && (
+        <ul aria-label="Approved, waiting for a batch" className="mt-3 divide-y divide-line">
+          {waiting.map((v) => (
+            <WaitingVariant key={v.id} variant={v} />
+          ))}
+        </ul>
+      )}
       {approved.isError && (
         <div className="mt-3">
           <ProblemAlert error={approved.error} title="Could not load the approved variants" />

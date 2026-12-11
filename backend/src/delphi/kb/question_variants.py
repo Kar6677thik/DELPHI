@@ -24,6 +24,8 @@ version holding it is ACTIVE (FR-KB-05, docs/15 §1).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -58,7 +60,13 @@ from delphi.kb.model import (
     QuestionOption,
     QuestionVariant,
 )
-from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
+from delphi.kb.store import (
+    KbStatus,
+    active_version,
+    active_version_id,
+    insert_version,
+    kb_versions,
+)
 from delphi.kb.validate import validate_kb
 from delphi.llm.port import Purpose
 from delphi.llm.schemas import VARIANT_MAX_CHARS, QuestionVariants
@@ -96,6 +104,8 @@ question_variants = Table(
     Column("reviewed_at", DateTime(timezone=True)),
     Column("included_in_kb_version", Integer),
     Column("created_at", DateTime(timezone=True), nullable=False),
+    # The question drafted from (``source_sha256``); null for a variant drafted before 0032.
+    Column("source_sha256", Text),
 )
 
 LANGUAGES: tuple[Language, ...] = get_args(Language)
@@ -191,6 +201,23 @@ def canonical_variant(kb: KnowledgeBase, probe_key: str) -> QuestionVariant:
     return english[0]
 
 
+def source_sha256(source: QuestionVariant) -> str:
+    """The revision of a canonical question a variant is drafted from (#376): its text and its
+    options' keys and meanings. A KB that rewords any of them gives another hash."""
+    content = {"text": source.text, "options": [[o.key, o.text] for o in source.options]}
+    canonical = json.dumps(content, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+    return hashlib.sha256(canonical.encode()).hexdigest()
+
+
+def _current_source(kb: KnowledgeBase, probe_key: str) -> str | None:
+    """``source_sha256`` of the probe's canonical question in ``kb``; None when it has none
+    (the batch's KB validation names that variant)."""
+    try:
+        return source_sha256(canonical_variant(kb, probe_key))
+    except NotFoundError:
+        return None
+
+
 def _payload(source: QuestionVariant, probe_key: str, languages: Sequence[str]) -> dict[str, Any]:
     return {
         "probe_key": probe_key,
@@ -209,9 +236,11 @@ def store_drafts(
     drafted: QuestionVariants,
     llm_call_id: UUID,
     job_id: UUID | None,
+    source: str,
 ) -> list[UUID]:
     """Store the model's variants as PENDING_REVIEW: the first one for each language asked for,
-    others dropped. In the caller's transaction."""
+    others dropped, each with ``source``, the ``source_sha256`` of the question drafted from.
+    In the caller's transaction."""
     now = clock.now()
     wanted = set(languages)
     ids: list[UUID] = []
@@ -232,6 +261,7 @@ def store_drafts(
                 llm_call_id=llm_call_id,
                 job_id=job_id,
                 created_at=now,
+                source_sha256=source,
             )
         )
         ids.append(variant_id)
@@ -255,7 +285,9 @@ class QuestionVariantsJob:
     ``{probe_key, languages}``. The model call runs outside any transaction. Idempotent: a retry
     finds the variants an earlier attempt committed (by ``job_id``), and the drafts are written
     only while this attempt still holds the job, so an attempt that lost its lease during the
-    model call doesn't add a second set beside its successor's (#307 review)."""
+    model call doesn't add a second set beside its successor's (#307 review). Nor are they
+    written when the ACTIVE KB changed during the call, as a demo reset that deleted the version
+    they were drafted from does (#372): they would be built from a question no longer asked."""
 
     sessions: sessionmaker[Session]
     clock: Clock
@@ -272,7 +304,7 @@ class QuestionVariantsJob:
             )
             if done:
                 return {"drafted": len(done), "variant_ids": [str(i) for i in done]}
-            _, kb = _active_kb(session)
+            drafted_from, kb = _active_kb(session)
             source = canonical_variant(kb, probe_key)
         generated = self.llm.generate(
             Purpose.QUESTION_VARIANTS, _payload(source, probe_key, languages)
@@ -283,6 +315,14 @@ class QuestionVariantsJob:
         with self.sessions.begin() as session:
             if not ctx.owns(session):
                 return None  # the lease was lost: the attempt that holds the job drafts
+            # The reset locks this table until it commits (docs/14 §10): take the drafts' lock
+            # first, so the check below reads the ACTIVE KB after any reset in flight (#372).
+            session.execute(sql_text("LOCK TABLE delphi.question_variants IN ROW EXCLUSIVE MODE"))
+            if active_version_id(session) != drafted_from:
+                log.info(
+                    "kb.question_variants_kb_changed", probe_key=probe_key, kb_version=drafted_from
+                )
+                return {"drafted": 0, "reason": "the ACTIVE KB changed during the model call"}
             ids = store_drafts(
                 session,
                 self.clock,
@@ -291,6 +331,7 @@ class QuestionVariantsJob:
                 drafted=cast(QuestionVariants, generated.parsed),
                 llm_call_id=generated.call_ids[-1],
                 job_id=ctx.job.id,
+                source=source_sha256(source),
             )
         return {"drafted": len(ids), "variant_ids": [str(i) for i in ids]}
 
@@ -512,6 +553,27 @@ def _offending(
     )
 
 
+def _refuse_reworded(rows: Sequence[Any], kb: KnowledgeBase) -> None:
+    """422 when a variant was drafted from another revision of its question than the ACTIVE
+    KB's (#376, docs/07 §9): its approval was given against wording the KB no longer has, even
+    though its probe and option keys still match. It names each one, for the FDE to withdraw."""
+    current = {p: _current_source(kb, p) for p in {r.probe_key for r in rows}}
+    reworded = [
+        f"variant {r.id} ({r.probe_key}, {r.language})"
+        for r in rows
+        if r.source_sha256 is not None
+        and current[r.probe_key] is not None
+        and r.source_sha256 != current[r.probe_key]
+    ]
+    if reworded:
+        raise DelphiError(
+            "The ACTIVE KB has reworded the question these approved variants were drafted from,"
+            " so no version was made. Withdraw the variants named, draft them again from the"
+            f" current question, and approve the batch again: {_listed(reworded)}.",
+            code=ProblemCode.KB_VALIDATION_FAILED,
+        )
+
+
 def release_rejected(session: Session, kb_version_id: int) -> int:
     """The variants a rejected KB version included wait for the next batch again: their
     ``included_in_kb_version`` is cleared (docs/07 §9, "never lost silently"). The caller
@@ -550,6 +612,7 @@ def approve_batch(
         raise InvalidStateTransitionError("No approved variant is waiting for a KB version.")
     approved = [VariantRecord.of(r) for r in rows]
     parent_id, kb = _active_kb(session)
+    _refuse_reworded(rows, kb)
     candidate, given = with_variants(kb, approved)
     issues = validate_kb(candidate, classifiers)
     if issues:

@@ -426,7 +426,7 @@ describe('/admin demo stories', () => {
     expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
   });
 
-  it('keeps Start chase, and its key, through a failed refresh', async () => {
+  it('shows a failed refresh, and keeps the start and its key through it (#408)', async () => {
     setMockSession('admin');
     let fail = false;
     const keys: (string | null)[] = [];
@@ -449,12 +449,88 @@ describe('/admin demo stories', () => {
     });
     fail = true;
     await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
-    expect(within(ravi).queryByText('Could not read whether S-3 is staged')).toBeNull();
-    await user.click(within(ravi).getByRole('button', { name: 'Start chase' }));
+    expect(await within(ravi).findByText('Could not read whether S-3 is staged')).toBeVisible();
+    expect(within(ravi).queryByRole('button', { name: 'Start chase' })).toBeNull();
+    fail = false;
+    await user.click(within(ravi).getByRole('button', { name: 'Try again' }));
+    // The recovered read mounts Start chase again, with the first request's key.
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
     await waitFor(() => {
       expect(keys).toHaveLength(2);
     });
     expect(keys[1]).toBe(keys[0]);
+  });
+
+  it('shows a failed refresh even with an empty list cached (#408)', async () => {
+    setMockSession('admin');
+    let fail = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', ({ request }) =>
+        fail
+          ? problem(500, 'Internal error', 'INTERNAL', 'The database is away.', request.url)
+          : HttpResponse.json([]),
+      ),
+    );
+    const { queryClient } = renderApp('/admin');
+    const ravi = await raviRow();
+    await waitFor(() => {
+      expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeEnabled();
+    });
+    // S-3 staged meanwhile, and the refresh that would show it fails.
+    fail = true;
+    await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
+    expect(await within(ravi).findByText('Could not read whether S-3 is staged')).toBeVisible();
+    expect(within(ravi).getByRole('button', { name: 'Stage the story' })).toBeDisabled();
+  });
+
+  it('opens the open chase when the server refuses a second one (#408)', async () => {
+    setMockSession('admin');
+    let chased = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([complaint(chased ? { operation_id: OPERATION_ID } : {})]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        chased = true; // started from another tab meanwhile
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          `Complaint ${COMPLAINT_ID} already has an open chase (operation ${OPERATION_ID}).`,
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    expect(await within(ravi).findByRole('link', { name: 'Open the chase' })).toHaveAttribute(
+      'href',
+      `/chase/${OPERATION_ID}`,
+    );
+  });
+
+  it('shows a new complaint no error from the last one’s start (#442 review)', async () => {
+    setMockSession('admin');
+    const NEXT_ID = '01930000-0000-7000-8000-00000000cc02';
+    let restaged = false;
+    server.use(
+      http.get('/api/v1/chase/complaints', () =>
+        HttpResponse.json([restaged ? complaint({ id: NEXT_ID }) : complaint()]),
+      ),
+      http.post('/api/v1/chase/operations', ({ request }) => {
+        restaged = true; // a reset and a new S-3 meanwhile
+        return problem(503, 'Unavailable', 'UNAVAILABLE', 'Try again.', request.url);
+      }),
+    );
+    const { queryClient, user } = renderApp('/admin');
+    const ravi = await raviRow();
+    await user.click(await within(ravi).findByRole('button', { name: 'Start chase' }));
+    await queryClient.refetchQueries({ queryKey: STORY_STATE_KEY });
+    await waitFor(() => {
+      expect(within(ravi).queryByText('Could not start the chase')).toBeNull();
+    });
+    expect(within(ravi).getByRole('button', { name: 'Start chase' })).toBeEnabled();
   });
 
   it('waits for the dataset and the models', async () => {

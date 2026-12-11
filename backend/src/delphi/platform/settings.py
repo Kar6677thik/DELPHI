@@ -101,6 +101,14 @@ class Settings(BaseSettings):
     # ADR-0016 (#285): the api's Guardian steps (start, plan) run in this many worker
     # processes; 0 keeps them on threads in the api process.
     guardian_pool_workers: int = Field(default=0, ge=0, le=16)
+    # How long one start of a pool worker may take before /ready reports it failed (#285).
+    guardian_pool_warm_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    # The least time between a failed start of the pool and the next, however often /ready is
+    # polled (#285): /ready is public and not rate limited.
+    guardian_pool_warm_retry_s: float = Field(default=5.0, gt=0, le=300)
+    # How long the api's shutdown waits for pool workers to finish their step (or a stalled
+    # initializer) before it terminates them (#285).
+    guardian_pool_shutdown_timeout_s: float = Field(default=10.0, gt=0, le=120)
     # Sessions and sign-in (docs/19 §2, docs/16 §1).
     session_idle_h: int = Field(default=12, ge=1, le=24 * 7)
     session_absolute_days: int = Field(default=7, ge=1, le=90)
@@ -167,6 +175,10 @@ class Settings(BaseSettings):
     # bounded after #263): each re-trace reads the operation's ledger, so a batch is small.
     chase_retrace_batch: int = Field(default=10, ge=1, le=200)
     chase_retrace_max_per_run: int = Field(default=50, ge=1, le=2_000)
+    # How long a chase start waits behind another start for the same complaint (docs/10 §1,
+    # #408): past it the start answers 409 with Retry-After, so waiting starts can't hold the
+    # pool's connections while one traces (its statements have their own 30 s timeout).
+    chase_start_lock_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
     # The ACCOUNT_REVIEW sweep (docs/09 §1, #109), bounded after #263: reviews opened per
     # transaction and per run, and how old a complaint may be and still open a review.
     review_sweep_batch: int = Field(default=25, ge=1, le=500)

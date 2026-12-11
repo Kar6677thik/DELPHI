@@ -141,14 +141,10 @@ export function useChaseStoryState(): ChaseStoryState {
       ),
     enabled: victim !== undefined,
   });
-  // An error only when there is nothing to show: a failed background refresh keeps the last
-  // good state, so a mounted "Start chase" keeps its idempotency key (#405 review).
-  const failed =
-    personas.isError && !personas.data
-      ? personas
-      : complaints.isError && !complaints.data
-        ? complaints
-        : null;
+  // A failed read is an error whatever the cache holds (#408): a cached empty list would offer
+  // "Stage the story" for a story already staged. The row holds "Start chase"'s request and its
+  // idempotency key above this state, so they outlive the error (AdminPage's ChaseStory).
+  const failed = personas.isError ? personas : complaints.isError ? complaints : null;
   if (failed) {
     return {
       kind: 'error',

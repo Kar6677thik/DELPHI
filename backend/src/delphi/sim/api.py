@@ -34,7 +34,7 @@ from delphi.platform.jobs import (
     requeue_failed,
 )
 from delphi.platform.labels import labels  # the labels the bank has observed (#159)
-from delphi.platform.locks import DATASET_REQUEST_LOCK_KEY
+from delphi.platform.locks import CHASE_WRITE_LOCK_KEY, DATASET_REQUEST_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.sim.bank import (
     account_scores,
@@ -303,6 +303,15 @@ def _refuse_a_second_dataset(session: Session) -> None:
             f"A dataset is already being generated (job {running}).",
             code=ProblemCode.JOB_ALREADY_RUNNING,
         )
+
+
+def hold_off_reset(session: Session) -> None:
+    """For a chase write (#393), before its first chase table: `CHASE_WRITE_LOCK_KEY`, shared,
+    so chase writes don't wait for one another. The demo reset takes it exclusively before its
+    table locks, so it waits for the writes in flight, and a write that starts while the reset
+    runs waits for it, then meets ``refuse_during_reset``. Without it, a reset queued after the
+    write's check could lock `chase_flows` while the write held `chase_operations`."""
+    session.execute(select(func.pg_advisory_xact_lock_shared(CHASE_WRITE_LOCK_KEY)))
 
 
 def refuse_during_reset(session: Session) -> None:

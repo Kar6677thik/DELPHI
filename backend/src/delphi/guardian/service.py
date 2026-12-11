@@ -417,14 +417,17 @@ class GuardianService:
         self, session_id: UUID, probing_version: int, results: Sequence[PassiveResult]
     ) -> GuardianSessionRecord:
         """The passive phase's apply (ADR-0016): write the probe runs and the posterior, and
-        move the session to PLANNING, unless it is no longer the one the claim moved."""
+        move the session to PLANNING, unless it has left PASSIVE_PROBING (a cancel, or another
+        driver's apply). The first apply wins whichever claim it came from: two drivers that
+        each re-claim (a rolling update's overlap, #428 review) run the same probes on the same
+        payment, and refusing an older claim's results let them invalidate each other forever.
+        ``probing_version`` is the claim's, for the log."""
 
         def apply(s: Session, ctx: _Context) -> GuardianSessionRecord:
-            if (
-                ctx.record.status is not SessionStatus.PASSIVE_PROBING
-                or ctx.record.version != probing_version
-            ):
-                return ctx.record  # cancelled, or claimed by a newer resume: not ours to apply
+            if ctx.record.status is not SessionStatus.PASSIVE_PROBING:
+                return ctx.record  # cancelled, or applied by another driver: not ours to apply
+            if ctx.record.version != probing_version:
+                log.info("guardian.passive_applied_over_newer_claim", session=str(session_id))
             losses = ctx.losses()
             prior = ctx.belief
             belief = prior
