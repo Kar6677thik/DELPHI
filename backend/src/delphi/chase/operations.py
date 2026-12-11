@@ -28,7 +28,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Text, and_, cast, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
-from sqlalchemy.exc import OperationalError
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
 from delphi.chase.graph import store_flows
@@ -257,15 +257,33 @@ def _refuse_a_second_open_chase(
         ) from e
     if lock_timeout_ms is not None:
         session.execute(text("SET LOCAL lock_timeout TO DEFAULT"))
+    found = _open_chase(session, complaint_id)
+    if found is not None:
+        raise _already_open(complaint_id, found)
+
+
+def _open_chase(session: Session, complaint_id: UUID) -> UUID | None:
     o = chase_operations.c
-    found = session.execute(
+    found: UUID | None = session.execute(
         select(o.id).where(o.complaint_id == complaint_id, o.status == "OPEN").limit(1)
     ).scalar_one_or_none()
-    if found is not None:
-        raise InvalidStateTransitionError(
-            f"Complaint {complaint_id} already has an open chase (operation {found}): close it"
-            " before starting another."
-        )
+    return found
+
+
+def _already_open(complaint_id: UUID, found: UUID | None) -> InvalidStateTransitionError:
+    named = f" (operation {found})" if found is not None else ""
+    return InvalidStateTransitionError(
+        f"Complaint {complaint_id} already has an open chase{named}: close it"
+        " before starting another."
+    )
+
+
+ONE_OPEN_CHASE_INDEX = "chase_operations_one_open_idx"  # migration 0033 (#449)
+
+
+def _is_one_open_violation(exc: IntegrityError) -> bool:
+    diag = getattr(exc.orig, "diag", None)
+    return getattr(diag, "constraint_name", None) == ONE_OPEN_CHASE_INDEX
 
 
 def create_operation(
@@ -318,24 +336,33 @@ def create_operation(
     scale = kb.config.time.demo_time_scale if demo_time else 1.0
     reported_at = complained_at or now
     op_id = uuid7(unix_ms=int(now.timestamp() * 1000))
-    session.execute(
-        chase_operations.insert().values(
-            id=op_id,
-            complaint_id=complaint_id,
-            source_payment_ids=[UUID(s.payment_id) for s in sources],
-            status="OPEN",
-            reported_at=reported_at,
-            reported_loss_paise=traced.initial_paise,
-            kb_version_id=version.id,
-            golden_hour_ends_at=reported_at
-            + timedelta(minutes=kb.regulatory.chase.golden_hour_minutes * scale),
-            last_traced_at=now,
-            metrics={},
-            created_by=created_by,
-            created_at=now,
-            version=1,
-        )
-    )
+    try:
+        # The database holds the rule too (#449, migration 0033's partial unique): a start that
+        # took no lock (an api pod from before #442, during a rolling update) and commits first
+        # fails this insert, and the start gets the same 409 as the check above gives.
+        with session.begin_nested():
+            session.execute(
+                chase_operations.insert().values(
+                    id=op_id,
+                    complaint_id=complaint_id,
+                    source_payment_ids=[UUID(s.payment_id) for s in sources],
+                    status="OPEN",
+                    reported_at=reported_at,
+                    reported_loss_paise=traced.initial_paise,
+                    kb_version_id=version.id,
+                    golden_hour_ends_at=reported_at
+                    + timedelta(minutes=kb.regulatory.chase.golden_hour_minutes * scale),
+                    last_traced_at=now,
+                    metrics={},
+                    created_by=created_by,
+                    created_at=now,
+                    version=1,
+                )
+            )
+    except IntegrityError as exc:
+        if complaint_id is None or not _is_one_open_violation(exc):
+            raise
+        raise _already_open(complaint_id, _open_chase(session, complaint_id)) from None
     store_flows(session, op_id, traced)
     for n, c in enumerate(source.candidates(session, kb, traced, now)):
         session.execute(
