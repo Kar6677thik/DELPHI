@@ -11,6 +11,7 @@ import { renderApp } from './renderApp';
 
 const RUN = '01930000-0000-7000-8000-0000000e0001';
 const NEW_RUN = '01930000-0000-7000-8000-0000000e0002';
+const OLD_RUN = '01930000-0000-7000-8000-0000000e0000';
 const JOB = '01930000-0000-7000-8000-0000000j0001';
 
 function estimate(value: number | 'inf' | null, low = value, high = value) {
@@ -183,6 +184,47 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
     expect(await screen.findByRole('table', { name: /ablations/ })).toBeVisible();
     await new Promise((resolve) => setTimeout(resolve, 50));
     expect(picker).toHaveValue(RUN);
+  });
+
+  it('loads older runs page by page and keeps the chosen run (#342)', async () => {
+    const asked: string[] = [];
+    let openedOld = false;
+    server.use(
+      http.get('/api/v1/evaluations', ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        asked.push(params.toString());
+        return HttpResponse.json(
+          params.get('cursor') === 'older'
+            ? { items: [summary(run(OLD_RUN, ['B1', 'B2', 'DELPHI']))], next_cursor: null }
+            : { items: [summary(run(NEW_RUN)), summary(run())], next_cursor: 'older' },
+        );
+      }),
+      http.get(`/api/v1/evaluations/${NEW_RUN}`, () => HttpResponse.json(run(NEW_RUN))),
+      http.get(`/api/v1/evaluations/${RUN}`, () => HttpResponse.json(run())),
+      http.get(`/api/v1/evaluations/${OLD_RUN}`, () => {
+        openedOld = true;
+        return HttpResponse.json(run(OLD_RUN, ['B1', 'B2', 'DELPHI']));
+      }),
+    );
+    const { user } = renderApp('/evaluation');
+    const picker = await screen.findByRole('combobox', { name: 'Run' });
+    expect(picker).toHaveValue(NEW_RUN);
+    expect(within(picker).getAllByRole('option')).toHaveLength(2);
+    await user.selectOptions(picker, RUN);
+    await user.click(screen.getByRole('button', { name: 'Load older runs' }));
+    // The older page is appended, and the run chosen before it loaded stays chosen.
+    await vi.waitFor(() => {
+      expect(within(picker).getAllByRole('option')).toHaveLength(3);
+    });
+    expect(picker).toHaveValue(RUN);
+    expect(asked[0]).toBe('limit=20');
+    expect(asked).toContain('limit=20&cursor=older');
+    expect(screen.queryByRole('button', { name: 'Load older runs' })).toBeNull(); // the last page
+    await user.selectOptions(picker, OLD_RUN);
+    await vi.waitFor(() => {
+      expect(openedOld).toBe(true);
+    });
+    expect(picker).toHaveValue(OLD_RUN);
   });
 
   it('says when the run’s job cannot be read, and reads it again on request (#331)', async () => {

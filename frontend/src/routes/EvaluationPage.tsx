@@ -6,6 +6,7 @@ import {
   EVALUATION_QUERY_KEY,
   type Estimate,
   type EstimateNumber,
+  type EvaluationSummary,
   type EvaluationView,
   reportUrl,
   useEvaluation,
@@ -262,11 +263,18 @@ function RunButton({ onDone }: { onDone: (evaluationId: string) => void }) {
   );
 }
 
+/** A run in the selector: when it ran, on which profile, with which policies. */
+function runLabel(r: EvaluationSummary): string {
+  return `${new Date(r.created_at).toLocaleString()} · ${r.profile} · ${r.policies.join(', ')}`;
+}
+
 /** The evaluation page (docs/22 §6, docs/18 §2 `/evaluation`). */
 export function EvaluationPage() {
   const runs = useEvaluations();
+  // The chosen run is kept by id, so loading older runs leaves it chosen (#342).
   const [chosen, setChosen] = useState<string | null>(null);
-  const latest = runs.data?.items[0]?.id;
+  const items = runs.data?.pages.flatMap((page) => page.items) ?? [];
+  const latest = items[0]?.id;
   const shown = chosen ?? latest;
   return (
     <section aria-labelledby="evaluation-title" className="max-w-[1320px]">
@@ -293,28 +301,40 @@ export function EvaluationPage() {
       <div className="mt-6 space-y-6">
         {runs.isPending && <p className="text-[14px] text-muted">Loading the evaluations…</p>}
         {runs.isError && <ProblemAlert error={runs.error} title="Could not load the evaluations" />}
-        {runs.isSuccess && runs.data.items.length === 0 && (
+        {runs.isSuccess && items.length === 0 && (
           <p className="rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
             No evaluation has run yet. An admin can run one.
           </p>
         )}
-        {runs.isSuccess && runs.data.items.length > 1 && (
-          <label className="flex items-center gap-2 text-[13px] text-muted">
-            Run
-            <select
-              value={shown}
-              onChange={(e) => {
-                setChosen(e.target.value);
-              }}
-              className="rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
-            >
-              {runs.data.items.map((r) => (
-                <option key={r.id} value={r.id}>
-                  {new Date(r.created_at).toLocaleString()} · {r.profile} · {r.policies.join(', ')}
-                </option>
-              ))}
-            </select>
-          </label>
+        {runs.isSuccess && (items.length > 1 || runs.hasNextPage) && (
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="flex items-center gap-2 text-[13px] text-muted">
+              Run
+              <select
+                value={shown}
+                onChange={(e) => {
+                  setChosen(e.target.value);
+                }}
+                className="rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
+              >
+                {items.map((r) => (
+                  <option key={r.id} value={r.id}>{runLabel(r)}</option>
+                ))}
+              </select>
+            </label>
+            {runs.hasNextPage && (
+              <button
+                type="button"
+                className="rounded-full border border-control px-4 py-1.5 text-[13px] text-soft transition-colors hover:border-soft hover:text-ink disabled:opacity-50"
+                disabled={runs.isFetchingNextPage}
+                onClick={() => {
+                  void runs.fetchNextPage();
+                }}
+              >
+                {runs.isFetchingNextPage ? 'Loading…' : 'Load older runs'}
+              </button>
+            )}
+          </div>
         )}
         {shown && <RunDetail id={shown} />}
       </div>
