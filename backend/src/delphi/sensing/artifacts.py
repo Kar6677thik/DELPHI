@@ -25,6 +25,7 @@ Reading a blob checks its SHA-256, so an edited row is refused instead of unpick
 from __future__ import annotations
 
 import hashlib
+import pickle
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -279,6 +280,17 @@ ACCOUNT_REVIEW_PROFILE = "CASE_ACCOUNT_REVIEW"
 GENUINE, MULE = "GENUINE", "MULE"
 
 
+def _active_prior_classes(session: Session, artifact_id: UUID) -> Collection[str]:
+    """The ACTIVE PRIOR artifact's classes. One whose blob fails its SHA-256 or can't be decoded
+    gives the configured classes instead, with an error logged (#477): the Guardian can't score
+    with it either, so the check must not block the rollback or activation that recovers."""
+    try:
+        return PriorModel.classes_of(load_blob(session, artifact_id))
+    except (ArtifactIntegrityError, ValueError, KeyError, EOFError, pickle.UnpicklingError) as exc:
+        log.error("sensing.prior_unreadable", artifact=str(artifact_id), exc_info=exc)
+        return load_sensing_config().prior.classes
+
+
 def model_hypotheses(
     session: Session, *, activating: TrainedModel | None = None
 ) -> dict[str, frozenset[str]]:
@@ -295,7 +307,7 @@ def model_hypotheses(
     if activating is not None and activating.kind is ArtifactKind.PRIOR:
         classes: Collection[str] = PriorModel.classes_of(activating.blob)
     elif (prior := active.get(ArtifactKind.PRIOR)) is not None:
-        classes = PriorModel.classes_of(load_blob(session, prior))
+        classes = _active_prior_classes(session, prior)
     else:
         classes = load_sensing_config().prior.classes
     scorer = ArtifactKind.MULE in active or (

@@ -394,6 +394,36 @@ def test_a_prior_model_that_breaks_the_open_mass_sum_is_not_activated(
     assert _active_prior(env) == [activated.id]
 
 
+@pytest.mark.parametrize("blob", [b"not a model", None], ids=["undecodable", "bad-sha256"])
+def test_an_unreadable_active_prior_does_not_block_an_activation(
+    env: Env,  # noqa: F811
+    blob: bytes | None,
+) -> None:
+    """#477: an ACTIVE PRIOR blob that fails its SHA-256 or can't be decoded counts as the
+    configured classes for the open-mass check, so activating a MULE scorer still works."""
+    full = ("GENUINE", "ATO", "APP_DIGITAL_ARREST", "APP_INVESTMENT")
+    with env.sessions.begin() as s:
+        prior = store_artifact(s, env.clock, _prior_model(env, *full), dataset_id=None, job_id=None)
+    with env.owner.begin() as conn:
+        if blob is None:  # the stored bytes change, the checksum doesn't
+            conn.execute(
+                text("UPDATE delphi.model_artifacts SET blob = blob || '\\x00' WHERE id = :i"),
+                {"i": prior.id},
+            )
+        else:  # undecodable bytes with a matching checksum
+            conn.execute(
+                text(
+                    "UPDATE delphi.model_artifacts SET blob = :b, sha256 = sha256(:b) WHERE id = :i"
+                ),
+                {"b": blob, "i": prior.id},
+            )
+    with env.sessions() as s:
+        assert model_hypotheses(s)["GUARDIAN_PAYMENT"] == set(full)
+    _activate_mule_scorer(env)
+    with env.sessions() as s:
+        assert "MULE" in model_hypotheses(s)["GUARDIAN_PAYMENT"]
+
+
 def test_a_draft_promotion_checks_a_prior_model_activated_while_it_waited(
     env: Env,  # noqa: F811
     as_user: Callable[[], TestClient],

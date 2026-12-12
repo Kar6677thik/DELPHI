@@ -141,6 +141,30 @@ describe('/admin', () => {
     expect(within(table).getAllByRole('button')).toHaveLength(1);
   });
 
+  it('names the kinds a training job left on their previous model (#477)', async () => {
+    setMockSession('admin');
+    const partial = job({
+      result: {
+        artifacts: [{ kind: 'ANOMALY' }],
+        skipped: ['MULE'],
+        not_trained: [{ kind: 'PRIOR', reason: 'It breaks the open-mass sum.' }],
+      },
+    });
+    server.use(
+      http.get('/api/v1/jobs', () => HttpResponse.json({ items: [partial], next_cursor: null })),
+    );
+    renderApp('/admin');
+    const table = await screen.findByRole('table', { name: 'Jobs, newest first' });
+    expect(
+      within(table).getByText(
+        'Prior not trained: It breaks the open-mass sum. Its previous model stays.',
+      ),
+    ).toBeVisible();
+    expect(
+      within(table).getByText(/^Mule not trained: no trainer for this kind yet\./),
+    ).toBeVisible();
+  });
+
   it('filters the jobs and retries a failed one', async () => {
     setMockSession('admin');
     const asked: string[] = [];

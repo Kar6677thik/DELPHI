@@ -246,7 +246,7 @@ and when an artifact is activated; a violation is refused with `KB_VALIDATION_FA
 promotion path (a SHADOW version, a typology draft, a learning candidate) runs the one check in
 `kb.lifecycle` before the old ACTIVE is retired, per profile that builds a prior, with membership
 as the sensing models ACTIVE then give it (#366): for `GUARDIAN_PAYMENT`, the PRIOR artifact's
-classes (its configured classes before one is trained) plus MULE while a MULE scorer is ACTIVE;
+classes (its configured classes before one is trained, or while its blob is unreadable, #477) plus MULE while a MULE scorer is ACTIVE;
 for `CASE_ACCOUNT_REVIEW`, MULE and GENUINE. `CASE_PAYMENT_HOLD` builds no prior. A rollback
 runs the same check, under the sensing models ACTIVE now, not the ones the version served under.
 Activating a sensing artifact runs it the other way round: the ACTIVE KB, under the models as they

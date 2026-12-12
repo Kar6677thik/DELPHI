@@ -276,7 +276,9 @@ disabled without a dataset), each with a fresh `Idempotency-Key`; a 409 shows as
 "Audit chain" runs `GET /admin/audit/verify` only on a click, because it reads every entry: it shows
 "Intact" with the entries checked, or "Broken" with the first bad entry. "Jobs" lists `GET /jobs`
 newest first, filtered by status and type, 25 more at a time: type, status (a live mark while
-running), progress, tries, when it was queued, how long it took, and the error; a FAILED job has
+running), progress, tries, when it was queued, how long it took, and the error. A `TRAIN_SENSING`
+job also names each kind it left on its previous model, from its result's `not_trained` (with
+the reason, such as a refused activation) and `skipped` (#477). A FAILED job has
 "Retry" (`POST /jobs/{id}/retry`). `job.updated` invalidates the `['admin']` queries. "Users"
 lists `GET /admin/users` (the signed-in admin marked "you"): a role select, "Disable" / "Enable"
 (never offered on your own row) and "Reset password" each send `PATCH /admin/users/{id}` with the
