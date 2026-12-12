@@ -43,6 +43,7 @@ PROBE_YIELD_LOCK_KEY = 64  # PROBE_YIELD_DAILY: one refresh of probe_yield_daily
 # two can't deadlock (#393): a reset waits for writes in flight, and a write for the reset.
 CHASE_WRITE_LOCK_KEY = 66
 BACKGROUND_PRUNE_LOCK_KEY = 67  # BACKGROUND_PRUNE: one prune of old background sessions at a time
+STORY_S4_LOCK_KEY = 68  # DEMO_STORY S4: one step at a time; the victims once per seed (docs/14 §10)
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -69,4 +70,5 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "probe_yield": PROBE_YIELD_LOCK_KEY,
     "chase_write": CHASE_WRITE_LOCK_KEY,
     "background_prune": BACKGROUND_PRUNE_LOCK_KEY,
+    "story_s4": STORY_S4_LOCK_KEY,
 }

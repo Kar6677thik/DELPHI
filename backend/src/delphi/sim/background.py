@@ -37,6 +37,7 @@ import math
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 from uuid import NAMESPACE_URL, UUID, uuid5
 
 import numpy as np
@@ -73,7 +74,12 @@ _PAISE_PER_INR = 100
 _FINGERPRINT_BYTES = 16
 _LAYER_ONE = 1
 _AFTER_MARKER = timedelta(microseconds=1)  # the reset deletes rows strictly after its marker
-_FRAUD = (ScenarioType.ATO, ScenarioType.APP_DIGITAL_ARREST, ScenarioType.APP_INVESTMENT)
+_FRAUD = (
+    ScenarioType.ATO,
+    ScenarioType.APP_DIGITAL_ARREST,
+    ScenarioType.APP_INVESTMENT,
+    ScenarioType.UPI_COLLECT_REFUND,
+)
 _COACHABLE = (ScenarioType.APP_DIGITAL_ARREST, ScenarioType.APP_INVESTMENT)
 
 
@@ -263,10 +269,19 @@ def make_background_payment(
     targets: Mapping[ScenarioType, TelemetryTargets],
     thresholds: ClassifierThresholds,
     coached_share: float,
+    scenario: ScenarioType | None = None,
+    payer_account: UUID | None = None,
+    origin: str = LIVE_ORIGIN,
+    params: Mapping[str, Any] = BACKGROUND_PARAMS,
 ) -> BackgroundPayment | None:
-    """Draw one background session and write its payment, telemetry and ground truth."""
-    scenario = draw_scenario(rng, config)
-    payer = _payer(conn, rng)
+    """Draw one background session and write its payment, telemetry and ground truth.
+
+    Story S-4 (``delphi.sim.stories``) names the ``scenario`` and the payer's account (an S-4
+    victim, or None for any non-persona customer), and marks its sessions with its own
+    ``origin`` and scenario ``params``, so the background prune leaves them alone (#379)."""
+    if scenario is None:
+        scenario = draw_scenario(rng, config)
+    payer = _payer(conn, rng) if payer_account is None else _payer_of(conn, payer_account)
     if payer is None:
         return None
     plan = _plan(conn, rng, scenario, payer, payment_id=payment_id, at=at, config=config)
@@ -321,8 +336,8 @@ def make_background_payment(
     )
     # Created at ``at``, as every other row of the session: a seed that commits between the
     # transaction's start and the clock read is before all of them (#385).
-    initiate_payment(conn, request, at, payment_id=payment_id, origin=LIVE_ORIGIN, created_at=at)
-    _write_truth(conn, payment_id, scenario, coached, at)
+    initiate_payment(conn, request, at, payment_id=payment_id, origin=origin, created_at=at)
+    _write_truth(conn, payment_id, scenario, coached, at, params=params)
     return BackgroundPayment(
         payment_id, scenario, payer.account_id, plan.payee, plan.amount_paise, coached
     )
@@ -356,6 +371,20 @@ def _plan(
     mule = _mule(conn, rng, payer)
     if mule is None:
         return None
+    if scenario is ScenarioType.UPI_COLLECT_REFUND:
+        # The victim approves a layer-1 mule's collect request, believing it is a refund
+        # (docs/14 §4): log-uniform in the scenario's range, from the customer's own phone. The
+        # mule asked: the victim never saves it as a payee.
+        refund = config.collect_refund
+        low, high = math.log(refund.amount_inr.min), math.log(refund.amount_inr.max)
+        rupees = round(math.exp(_uniform(rng, low, high)))
+        amount = min(
+            rupees * _PAISE_PER_INR, _rupees(payer.balance_paise * refund.max_balance_share)
+        )
+        device = _newest_device(conn, payer.customer_id, at)
+        if device is None:
+            return None
+        return _Plan(mule, amount, refund.channel, device, False, None, at, payer.home_city)
     if scenario is ScenarioType.ATO:
         ato = fraud.ato
         lead = _minutes(rng, ato.payee_lead_minutes.min, ato.payee_lead_minutes.max)
@@ -401,6 +430,21 @@ def _payer(conn: Connection, rng: np.random.Generator) -> _Payer | None:
     if not count:
         return None
     row = conn.execute(eligible.order_by(a.id).offset(int(rng.integers(count))).limit(1)).one()
+    return _Payer(
+        row.id, row.customer_id, int(row.balance_paise), str(row.income_band), str(row.home_city)
+    )
+
+
+def _payer_of(conn: Connection, account_id: UUID) -> _Payer | None:
+    """The payer behind a named account (S-4's victims), if it is an active home account."""
+    a, c = accounts.c, customers.c
+    row = conn.execute(
+        select(a.id, a.customer_id, a.balance_paise, c.income_band, c.home_city)
+        .join(customers, c.id == a.customer_id)
+        .where(a.id == account_id, a.bank_code == HOME_BANK, a.status == ACTIVE)
+    ).one_or_none()
+    if row is None:
+        return None
     return _Payer(
         row.id, row.customer_id, int(row.balance_paise), str(row.income_band), str(row.home_city)
     )
@@ -549,7 +593,13 @@ def _save_payee(
 
 
 def _write_truth(
-    conn: Connection, payment_id: UUID, scenario: ScenarioType, coached: bool, at: datetime
+    conn: Connection,
+    payment_id: UUID,
+    scenario: ScenarioType,
+    coached: bool,
+    at: datetime,
+    *,
+    params: Mapping[str, Any],
 ) -> None:
     instance = uuid5(BACKGROUND_ID_NAMESPACE, f"{payment_id}:scenario")
     hypothesis = ground_truth_key(scenario)
@@ -558,7 +608,7 @@ def _write_truth(
             id=instance,
             scenario_type=scenario.value,
             hypothesis_key=hypothesis,
-            params=BACKGROUND_PARAMS,
+            params=dict(params),
             started_at=at,
             created_at=at,
         )
