@@ -25,7 +25,6 @@ Reading a blob checks its SHA-256, so an edited row is refused instead of unpick
 from __future__ import annotations
 
 import hashlib
-import pickle
 from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -286,7 +285,7 @@ def _active_prior_classes(session: Session, artifact_id: UUID) -> Collection[str
     with it either, so the check must not block the rollback or activation that recovers."""
     try:
         return PriorModel.classes_of(load_blob(session, artifact_id))
-    except (ArtifactIntegrityError, ValueError, KeyError, EOFError, pickle.UnpicklingError) as exc:
+    except Exception as exc:  # a bad checksum, or anything unpickling garbage can raise
         log.error("sensing.prior_unreadable", artifact=str(artifact_id), exc_info=exc)
         return load_sensing_config().prior.classes
 
