@@ -781,10 +781,20 @@ transaction, with T the job's now:
 - **The complaint** at T in `bank.complaints`: channel `NCRP_1930` (gap), naming the 4 payments
   and their payees.
 - **What was due before T has moved.** The runner then runs the tick's step 1
-  (`advance_transfers`) until it has caught up, so the transfers due before T (and any older
-  backlog) are executed, honouring placed liens. It takes the tick's lock (`SIM_TICK_LOCK_KEY`)
-  before its first write and holds it to the end (#401): a tick already running finishes first,
-  and the catch-up always runs, so the complaint never commits with due transfers unmoved.
+  (`advance_transfers`) on **its own** TRANSFER rows until they have caught up, so the ring's
+  transfers due before T are executed, honouring placed liens. It takes the tick's lock
+  (`SIM_TICK_LOCK_KEY`) before its first write and holds it to the end (#401): a tick already
+  running finishes first, and the catch-up always runs, so the complaint never commits with the
+  story's due transfers unmoved. Any older backlog (a stopped worker's) is left to `SIM_TICK` at
+  its batch pace (§8), so the catch-up is bounded by the story's accounts, not by the backlog,
+  and a long backlog can't make the story's transaction long while it holds the tick's lock.
+  One exception keeps the stored balances in time order: for each account a credit of the
+  story's that is due now goes to, the catch-up also moves every open row crediting that account
+  that is due before the latest such credit, oldest first (#481). In practice that's a bank's
+  cash-out account, which every ring shares, and it matters only when one of the story's
+  cash-outs is already due (a seed override, or a slow tick). With none due, it moves nothing
+  more. Such an older row debits another ring's mule ahead of that mule's own queued rows, so
+  if the credit it forwards hasn't moved yet, it moves only what the mule holds.
 - **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
 - **Once per seed:** S-3 refuses to run again before a demo reset. A second run would date
   its credits before the first run's onward debits, whose stored balances leave them out, and

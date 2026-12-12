@@ -42,7 +42,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, exists, func, select
+from sqlalchemy import Connection, Engine, and_, exists, func, or_, select
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
@@ -56,7 +56,7 @@ from delphi.sim.api import (
 )
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
-from delphi.sim.forwarding import Forwarder, plan_flows
+from delphi.sim.forwarding import Forwarder, Hop, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
@@ -358,8 +358,10 @@ def release(
         ):
             raise ValueError(f"story {name}: the persona cannot fund its payment")
     _write_truth(conn, story, name, payment_ids[0], at, more=payment_ids[1:], started_at=paid_at)
+    scheduled: list[UUID] = []
     for n, hop in enumerate(hops):
         row_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}")
+        scheduled.append(row_id)
         payload = {
             "payer_account_id": str(hop.payer),
             "payee_account_id": str(hop.payee),
@@ -392,11 +394,49 @@ def release(
             created_at=at,
         )
     )
-    # The tick's step 1 now, so the transfers due before T have moved (docs/14 §8); a backlog
-    # older than them moves first, as the tick would move it.
-    while len(advance_transfers(conn, clock, held=held)) == BATCH:
-        pass
+    _catch_up(conn, clock, held, scheduled, hops)
     return result
+
+
+def _catch_up(
+    conn: Connection, clock: Clock, held: HeldPaise, scheduled: Sequence[UUID], hops: Sequence[Hop]
+) -> None:
+    """The tick's step 1 now, for this run's own transfers, so those due before T have moved
+    (docs/14 §8). An older backlog (a stopped worker's) stays with SIM_TICK at its batch pace
+    (#401), except the rows that must move first to keep an account's stored balances in time
+    order: those due before a credit of the story's that is due now, to the same account. Every
+    ring shares one cash-out account per bank (#481)."""
+    only = [*scheduled, *_older_credits(conn, hops, clock.now())]
+    while len(advance_transfers(conn, clock, held=held, only=only)) == BATCH:
+        pass
+
+
+def _older_credits(conn: Connection, hops: Sequence[Hop], now: datetime) -> list[UUID]:
+    """The open TRANSFER rows that credit an account before a credit of the story's to it that
+    is due at ``now``: per account, those due before its latest such credit. With no credit of
+    the story's due, none (#481 review)."""
+    latest: dict[str, datetime] = {}
+    for hop in hops:
+        if hop.at <= now:
+            payee = str(hop.payee)
+            latest[payee] = max(hop.at, latest.get(payee, hop.at))
+    if not latest:
+        return []
+    s = sim_schedule.c
+    return list(
+        conn.execute(
+            select(s.id).where(
+                s.kind == TRANSFER,
+                s.done_at.is_(None),
+                or_(
+                    *(
+                        and_(s.payload["payee_account_id"].astext == payee, s.due_at < before)
+                        for payee, before in sorted(latest.items())
+                    )
+                ),
+            )
+        ).scalars()
+    )
 
 
 @dataclass(frozen=True, slots=True)
