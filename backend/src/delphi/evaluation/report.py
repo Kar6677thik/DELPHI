@@ -431,7 +431,8 @@ def render_report(
             probe = key[len(INFO_YIELD) + 1 : -1]
             lines.append(f"| {probe} | {cell(results[DELPHI][key], Kind.NUMBER)} |")
     unmeasured: list[tuple[str, str]] = []
-    if "golden_hour_recovery_ratio" not in results.get(DELPHI, {}):
+    # Only when no selected policy was chased: a run of B1 alone chases B1's frauds (#430 review).
+    if not any("golden_hour_recovery_ratio" in metrics for metrics in results.values()):
         unmeasured += NO_CHASE
     if _value(results, DELPHI, "dd_pack_completeness") is None:
         unmeasured.append(NO_DD_PACK)
