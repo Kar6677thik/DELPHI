@@ -222,3 +222,12 @@ def test_the_report_shows_the_chase_rows_once_measured() -> None:
         results(), targets=TARGETS, reproducibility=REPRO, on=date(2026, 12, 9)
     )
     assert "this run did not chase the reported frauds" in unchased
+
+
+def test_a_run_without_delphi_that_chased_has_no_unchased_notice() -> None:
+    """#430 review: a run that selects B1 alone still chases B1's frauds, so its report must
+    not say the run did not chase them. DELPHI's golden-hour target stays not measured."""
+    r = {"B1": results()["B1"] | {"golden_hour_recovery_ratio": e(0.05)}}
+    text = render_report(r, targets=TARGETS, reproducibility=REPRO, on=date(2026, 12, 12))
+    assert "did not chase" not in text
+    assert golden(r)[0] is Verdict.NOT_MEASURED
