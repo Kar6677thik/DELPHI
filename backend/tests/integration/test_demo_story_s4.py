@@ -4,41 +4,34 @@ sessions and the fresh payment after promotion, each the step the KB's state cal
 
 from __future__ import annotations
 
-from collections.abc import Callable
 from datetime import timedelta
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 from uuid import UUID, uuid4, uuid5
 
 import pytest
 from sqlalchemy import select, update
 
 from delphi.chase.api import placed_lien_totals
-from delphi.cli import s4_step
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import KbStatus, active_version, insert_version, kb_versions
 from delphi.platform.audit import ActorType, record
+from delphi.platform.errors import InvalidStateTransitionError
 from delphi.platform.jobs import JobRegistry, JobStatus, JobType, enqueue
 from delphi.platform.tables import jobs
-from delphi.platform.wiring import Platform
 from delphi.platform.worker import run_job
+from delphi.sim.api import S4_HYPOTHESIS, S4Step, request_story, s4_step
 from delphi.sim.bank import accounts, customers, payments
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import DEMO_ORIGIN
 from delphi.sim.reset import RESET_ACTION
 from delphi.sim.response_models import load_config
-from delphi.sim.stories import (
-    S4_HYPOTHESIS,
-    STORY_ID_NAMESPACE,
-    DemoStoryJob,
-    S4Step,
-    S4Traffic,
-)
+from delphi.sim.stories import STORY_ID_NAMESPACE, DemoStoryJob, S4Traffic
 from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances
 
 from .test_demo_story import WORKER, Bank, seeded  # noqa: F401 - pytest fixture
 
+AFTER_SEED = timedelta(hours=1)
 UNUSED: Any = None  # S-4's sessions are answered from the response model: no script
 CONFIG = load_persona_config().s4_victims
 REFUND = "UPI_COLLECT_REFUND"
@@ -49,6 +42,7 @@ class Runner:
 
     def __init__(self, bank: Bank, kb: KnowledgeBase, step: S4Step) -> None:
         self.bank, self.step = bank, step
+        bank.clock.advance(AFTER_SEED)  # a session's login must follow the seed's marker
         self.submitted: list[UUID] = []
         self.waits: list[float] = []
         responses = load_config()
@@ -157,11 +151,27 @@ def test_the_victims_step_submits_one_collect_refund_per_victim(
         assert s.params == {"story": "S4", "step": "VICTIMS"}  # not a background session
 
 
-def test_the_victims_step_runs_once_per_seed(seeded: Bank, kb: KnowledgeBase) -> None:  # noqa: F811
+def _request(seeded: Bank) -> None:  # noqa: F811
+    with seeded.sessions.begin() as s:
+        request_story(s, seeded.clock, story="S4", mode="autoplay", idempotency_key=str(uuid4()))
+
+
+def test_the_api_refuses_a_second_victims_step_and_a_step_under_way(
+    seeded: Bank,  # noqa: F811
+    kb: KnowledgeBase,
+) -> None:
     runner = Runner(seeded, kb, "VICTIMS")
-    assert runner.run()["status"] == JobStatus.SUCCEEDED.value
+    _request(seeded)  # queued: the next one waits for it
+    with pytest.raises(InvalidStateTransitionError, match="has a step under way"):
+        _request(seeded)
+    job = seeded.queue.claim(WORKER, frozenset({JobType.DEMO_STORY}))
+    assert job is not None
+    run_job(seeded.queue, runner.registry, job, WORKER)
+    with pytest.raises(InvalidStateTransitionError, match="victims have paid since the seed"):
+        _request(seeded)
+    # The job refuses it too, should two requests race past the api.
     again = runner.run()
-    assert again["status"] == JobStatus.FAILED.value
+    assert again["status"] == JobStatus.QUEUED.value  # retried later, as any failed attempt
     assert "the victims have paid since the seed" in again["error"]
 
 
@@ -238,34 +248,25 @@ def test_a_run_a_demo_reset_overtook_writes_nothing(
             payload={},
         )
     row = runner.run(job_id)
-    assert row["status"] == JobStatus.FAILED.value
+    assert row["status"] != JobStatus.SUCCEEDED.value
+    assert "a demo reset ran after job" in row["error"]
     assert runner.submitted == []
     with seeded.owner.connect() as conn:
         assert not conn.execute(select(payments.c.id).where(payments.c.origin == DEMO_ORIGIN)).all()
 
 
-@pytest.fixture
-def platform(seeded: Bank) -> Platform:  # noqa: F811
-    return cast(Platform, SimpleNamespace(sessions=seeded.sessions))
+def test_the_step_follows_the_kb(seeded: Bank, kb: KnowledgeBase) -> None:  # noqa: F811
+    def step() -> S4Step:
+        with seeded.sessions() as session:
+            return s4_step(session)
 
-
-def _store(seeded: Bank, kb: KnowledgeBase, status: KbStatus) -> int:  # noqa: F811
+    assert step() == "VICTIMS"
     with seeded.sessions.begin() as s:
         active = active_version(s)
         assert active is not None
-        return insert_version(
-            s, seeded.clock, kb, status=status, change_summary="S-4", parent_id=active.id
+        insert_version(
+            s, seeded.clock, kb, status=KbStatus.SHADOW, change_summary="S-4", parent_id=active.id
         )
-
-
-def test_the_step_follows_the_kb(
-    seeded: Bank,  # noqa: F811
-    kb: KnowledgeBase,
-    platform: Platform,
-) -> None:
-    step: Callable[[], S4Step] = lambda: s4_step(platform)  # noqa: E731
-    assert step() == "VICTIMS"
-    _store(seeded, kb, KbStatus.SHADOW)
     assert step() == "SHADOW"
     # Only the hypothesis' key matters to the step: a copy of any typology stands in.
     typology = next(h for h in kb.hypotheses.values() if h.kind == "TYPOLOGY")
@@ -277,11 +278,19 @@ def test_the_step_follows_the_kb(
             }
         }
     )
-    with seeded.owner.begin() as conn:
+    with seeded.owner.begin() as conn:  # as a promotion leaves it: no SHADOW, a new ACTIVE
         conn.execute(
             update(kb_versions)
             .where(kb_versions.c.status.in_([KbStatus.ACTIVE.value, KbStatus.SHADOW.value]))
             .values(status=KbStatus.RETIRED.value)
         )
-    _store(seeded, revealed, KbStatus.ACTIVE)
+    with seeded.sessions.begin() as s:
+        insert_version(
+            s,
+            seeded.clock,
+            revealed,
+            status=KbStatus.ACTIVE,
+            change_summary="S-4",
+            parent_id=active.id,
+        )
     assert step() == "FRESH"

@@ -47,7 +47,6 @@ from delphi.guardian.steps import PoolSteps, install_service
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.canonical import content_sha256
 from delphi.kb.issues import KbValidationError
-from delphi.kb.lifecycle import shadow_version
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
@@ -94,7 +93,14 @@ from delphi.sensing.api import SensingInference
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.jobs import register_sensing_jobs
 from delphi.sensing.mule_scores import MuleSweepLimits
-from delphi.sim.api import PROFILES, dataset_exists, request_dataset, scripted_priors
+from delphi.sim.api import (
+    PROFILES,
+    S4Step,
+    dataset_exists,
+    request_dataset,
+    s4_step,
+    scripted_priors,
+)
 from delphi.sim.background import submit_orphans
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.dataset import generate_dataset
@@ -110,7 +116,7 @@ from delphi.sim.response_models import (
     load_response_models,
 )
 from delphi.sim.stats import dataset_stats, format_report
-from delphi.sim.stories import S4_HYPOTHESIS, S4Step, register_story_job
+from delphi.sim.stories import register_story_job
 
 EXIT_CONFIG_ERROR = 2
 # src/delphi/cli.py → the repository's kb/ (KB v1)
@@ -267,17 +273,10 @@ def _active_kb(platform: Platform) -> KnowledgeBase:
     return active.kb
 
 
-def s4_step(platform: Platform) -> S4Step:
-    """Story S-4's next step from the KB's state (docs/11 §7, docs/14 §10): FRESH once the
-    ACTIVE version has the collect-refund typology, SHADOW while a version is in shadow, else
-    VICTIMS."""
+def _s4_step(platform: Platform) -> S4Step:
+    """Story S-4's next step, read when its job starts (docs/14 §10)."""
     with platform.sessions() as session:
-        active = active_version(session)
-        if active is not None and S4_HYPOTHESIS in active.kb.hypotheses:
-            return "FRESH"
-        if shadow_version(session) is not None:
-            return "SHADOW"
-    return "VICTIMS"
+        return s4_step(session)
 
 
 def _guardian_service(
@@ -507,7 +506,7 @@ def worker_registry(
         customer=customer,
         submit=guardian.submit,
         held=placed_lien_totals,
-        s4_step=partial(s4_step, platform),
+        s4_step=partial(_s4_step, platform),
         thresholds=kb.config.classifiers,
     )
     register_reset_job(

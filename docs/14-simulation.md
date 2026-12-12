@@ -816,8 +816,8 @@ the job starts:
   15 victims approves a collect request from a layer-1 mule (the hidden scenario's draw, §4: the
   channel, the log-uniform amount capped at `max_balance_share` of the balance, the victim's
   newest phone, a login before it, the scenario's telemetry targets). The mule asked, so the
-  victim never saves it as a payee. Once per seed: a second run fails while the victims have a
-  `DEMO` payment, as a second set would double the Scout queue.
+  victim never saves it as a payee. Once per seed, as a second set would double the Scout
+  queue.
 - **SHADOW**, while a version is in shadow: `shadow_sessions` (12) sessions in a random order,
   `shadow_refunds` (3) of them collect-refund from distinct victims and the rest genuine
   routine from non-persona customers (the background sessions' draw), so the demo shadow
@@ -832,6 +832,12 @@ simulated customer answers from the scenario's response model. Ids are keyed by 
 retry submits what its first attempt wrote and reports that attempt's step. A run queued
 before a demo reset that committed writes nothing. The result names the story, the mode, the
 `step`, and the `customer_ids`, `payment_ids` and `session_ids`, in submission order.
+
+The api refuses up front, with 409 `INVALID_STATE_TRANSITION`, a run while an S-4 step is
+queued or running (each step reads the KB when it starts) and the VICTIMS step once a victim
+has a `DEMO` payment. It checks under `STORY_S4_LOCK_KEY`, which the job also takes before its
+own check, so a request that raced past the api fails in the job instead (and is retried, as
+any failed attempt, until the reset or the next step).
 
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and

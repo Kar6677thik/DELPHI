@@ -57,7 +57,7 @@ import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Literal, Protocol, cast, get_args
+from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
 from sqlalchemy import Connection, Engine, exists, func, select
@@ -65,13 +65,16 @@ from sqlalchemy import Connection, Engine, exists, func, select
 from delphi.kb.model import ClassifierThresholds
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
-from delphi.platform.locks import SIM_TICK_LOCK_KEY, STORY_S3_LOCK_KEY
+from delphi.platform.locks import SIM_TICK_LOCK_KEY, STORY_S3_LOCK_KEY, STORY_S4_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.sim.api import (
     RUNNABLE_STORIES,
+    S4,
     DatasetInfo,
+    S4Step,
     StoryMode,
     current_dataset,
+    s4_victims_paid,
 )
 from delphi.sim.background import make_background_payment, reset_since_queued
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
@@ -96,13 +99,8 @@ from delphi.sim.scenarios import SCENARIO_HYPOTHESIS, ScenarioType
 from delphi.sim.tick import BATCH, TRANSFER, HeldPaise, advance_transfers
 from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances, schedule_truth
 
-S4 = "S4"
-S4Step = Literal["VICTIMS", "SHADOW", "FRESH"]
-# Story S-4's next step, from the KB's state (docs/11 §7): FRESH once ACTIVE has the
-# collect-refund typology, SHADOW while a version is in shadow, else VICTIMS.
+# Story S-4's next step, from the KB's state (`delphi.sim.api.s4_step`).
 S4StepFn = Callable[[], S4Step]
-# The hypothesis a promoted S-4 draft adds (docs/11 §7 step 2).
-S4_HYPOTHESIS = SCENARIO_HYPOTHESIS[ScenarioType.UPI_COLLECT_REFUND]
 # A genuine draw can make no payment (docs/14 §4): S-4 tries this many times over per session.
 _S4_TRIES = 4
 
@@ -501,13 +499,13 @@ def reveal(
         )
     if reset_since_queued(conn, job_id):
         raise StoryCancelledError(f"story {S4}: a demo reset ran after job {job_id} was queued")
-    if step == "VICTIMS":
-        paid = select(exists().where(p.payer_account_id.in_(victims), p.origin == DEMO_ORIGIN))
-        if conn.execute(paid).scalar_one():
-            raise ValueError(
-                f"story {S4}: the victims have paid since the seed. Run Scout and put its draft"
-                " in shadow for the next step, or reset the demo"
-            )
+    # The api refuses these up front, under the same lock (`delphi.sim.api`); this guards a race.
+    conn.execute(select(func.pg_advisory_xact_lock(STORY_S4_LOCK_KEY)))
+    if step == "VICTIMS" and s4_victims_paid(conn):
+        raise ValueError(
+            f"story {S4}: the victims have paid since the seed. Run Scout and put its draft"
+            " in shadow for the next step, or reset the demo"
+        )
     rng = keyed_rng(dataset.seed, "story", S4, str(job_id), "sessions")
     tries = iter(ids)
     written: list[tuple[UUID, UUID]] = []
