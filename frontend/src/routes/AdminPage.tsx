@@ -784,6 +784,31 @@ function Jobs() {
   );
 }
 
+interface KindOutcome {
+  kind: string;
+  reason: string | null;
+}
+
+/** A TRAIN_SENSING result's kinds that kept their previous model (#477): `not_trained` (refused
+ * or nothing to learn from, with the reason) and `skipped` (no trainer). */
+function untrainedKinds(result: JobView['result']): KindOutcome[] {
+  if (!result) return [];
+  const notTrained = Array.isArray(result.not_trained) ? (result.not_trained as unknown[]) : [];
+  const skipped = Array.isArray(result.skipped) ? (result.skipped as unknown[]) : [];
+  return [
+    ...notTrained.flatMap((entry) => {
+      if (typeof entry !== 'object' || entry === null) return [];
+      const { kind, reason } = entry as { kind?: unknown; reason?: unknown };
+      return typeof kind === 'string'
+        ? [{ kind, reason: typeof reason === 'string' ? reason : null }]
+        : [];
+    }),
+    ...skipped.flatMap((kind) =>
+      typeof kind === 'string' ? [{ kind, reason: 'no trainer for this kind yet' }] : [],
+    ),
+  ];
+}
+
 function JobRow({
   job,
   retrying,
@@ -806,6 +831,12 @@ function JobRow({
             {job.error}
           </span>
         )}
+        {untrainedKinds(job.result).map(({ kind, reason }) => (
+          <span key={kind} className="mt-1 block max-w-[52ch] text-[12px] break-words text-warning">
+            {keyText(kind)} not trained{reason ? `: ${reason.replace(/\.$/, '')}` : ''}. Its
+            previous model stays.
+          </span>
+        ))}
       </td>
       <td className={`py-3 pr-6 whitespace-nowrap ${STATUS_TONE[job.status]}`}>
         {job.status === 'RUNNING' && (
