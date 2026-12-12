@@ -709,7 +709,7 @@ while the worker was down) is cleared over several runs.
 - `POST /admin/demo/scenarios/{story}/run {mode: "interactive"|"autoplay"}` for stories S-1 to
   S-4. It queues a `DEMO_STORY` job (doc 16), because the story's ids are in the persona
   manifest (`sim_truth`), which only the worker reads. S-1 and S-2 run now (#101), and S-3
-  (#116); S-4 answers 422 until its runner lands.
+  (#116), and S-4 (#119).
 
 **The S-1/S-2 runner** (`delphi.sim.stories`, #101) stages the story's scripted payment from
 `personas.yaml` with the manifest's ids: the persona's home account, the story payee, the
@@ -807,6 +807,31 @@ transaction, with T the job's now:
   reset bank under its old id. It takes `STORY_S3_LOCK_KEY` before that: an S-3 run in flight
   commits first and is deleted, and one that starts after it finds its job CANCELLED and writes
   nothing.
+
+**The S-4 runner** (`delphi.sim.stories.reveal`, #119): the reveal (doc 11 §7), the same in both
+modes, in steps. Each run takes the step the KB's state calls for, which the worker reads when
+the job starts:
+
+- **VICTIMS**, while no version is in shadow and ACTIVE has no `APP_COLLECT_REFUND`: each of the
+  15 victims approves a collect request from a layer-1 mule (the hidden scenario's draw, §4: the
+  channel, the log-uniform amount capped at `max_balance_share` of the balance, the victim's
+  newest phone, a login before it, the scenario's telemetry targets). The mule asked, so the
+  victim never saves it as a payee. Once per seed: a second run fails while the victims have a
+  `DEMO` payment, as a second set would double the Scout queue.
+- **SHADOW**, while a version is in shadow: `shadow_sessions` (12) sessions in a random order,
+  `shadow_refunds` (3) of them collect-refund from distinct victims and the rest genuine
+  routine from non-persona customers (the background sessions' draw), so the demo shadow
+  minimum (10) is met.
+- **FRESH**, once ACTIVE has `APP_COLLECT_REFUND`: one more collect-refund payment from a
+  victim, which the promoted typology should explain.
+
+The payments are written in one transaction, origin `DEMO`, each with its truth (scenario
+`params` `{"story": "S4", "step": …}`, so `BACKGROUND_PRUNE` keeps them). Then they go to the
+worker's Guardian runner one every `interval_s` (2 s, `personas.yaml` `s4_victims`); the
+simulated customer answers from the scenario's response model. Ids are keyed by the job, so a
+retry submits what its first attempt wrote and reports that attempt's step. A run queued
+before a demo reset that committed writes nothing. The result names the story, the mode, the
+`step`, and the `customer_ids`, `payment_ids` and `session_ids`, in submission order.
 
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and

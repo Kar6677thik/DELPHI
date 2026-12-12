@@ -40,7 +40,6 @@ from delphi.platform.jobs import get_job
 from delphi.platform.wiring import Platform
 from delphi.sim.api import (
     PHONE_STORIES,
-    RUNNABLE_STORIES,
     StoryMode,
     StoryName,
     request_reset,
@@ -60,12 +59,7 @@ class StoryRunRequest(BaseModel):
 
 
 def _ready(request: Request, story: StoryName, mode: StoryMode) -> None:
-    """422 for a story that does not run yet; 503 NOT_INITIALISED until the story can run."""
-    if story not in RUNNABLE_STORIES:
-        raise DelphiError(
-            f"Story {story} cannot be run yet: only {', '.join(RUNNABLE_STORIES)} run so far.",
-            code=ProblemCode.VALIDATION_FAILED,
-        )
+    """503 NOT_INITIALISED until the story can run."""
     require_initialised(request)
     platform: Platform = request.app.state.platform
     if not platform.settings.simulation_enabled:
@@ -93,11 +87,13 @@ def run_story(
     key: IdempotencyKey,
     request: Request,
 ) -> JSONResponse:
-    """Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the
-    story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
-    `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
-    payments released 10 minutes earlier and the complaint filed now; no chase starts until an
-    investigator starts one. 422 for S4 (a later release) or an unknown mode; 409
+    """Queue a `DEMO_STORY` job (202 with the job). Its result names the story's customer
+    and, for S1 and S2, in `autoplay` the payment and its WORKER session, in `interactive` the
+    `payment` to pay from the mock phone. For S3, in either mode, it names the payments
+    released 10 minutes earlier and the complaint filed now; no chase starts until an
+    investigator starts one. For S4, in either mode, the next step the KB's state calls for
+    (`step`: VICTIMS, SHADOW or FRESH) and its `customer_ids`, `payment_ids` and
+    `session_ids` (docs/14 §10). 422 for an unknown story or mode; 409
     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
     earlier S3 run is in flight or its payments are still in the bank (once per seed); 503
     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1

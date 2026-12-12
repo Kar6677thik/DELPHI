@@ -1,4 +1,4 @@
-"""The demo story runner, `DEMO_STORY` (docs/14 §6, §10, #101, #116): stories S-1 to S-3.
+"""The demo story runner, `DEMO_STORY` (docs/14 §6, §10, #101, #116, #119): stories S-1 to S-4.
 
 The job stages a story's scripted payment from `sim/config/personas.yaml` for its persona, with
 the ids from the dataset's persona manifest (`sim_truth`, so this runs only in the worker, as
@@ -32,18 +32,37 @@ payments from those credits (`delphi.sim.forwarding`, drawn from ``keyed_rng(dat
 "story", name, "flow", n)``) as the TRANSFER rows `SIM_TICK` executes; files the complaint at T;
 and runs the tick's transfer step (holding the tick's lock), so what fell due before T has
 moved. It starts no chase (docs/10 §1): an investigator does, from the complaint.
+
+S-4 (#119, docs/11 §7) is the same in both modes too, and runs in steps, each run the one the
+KB's state calls for (``S4StepFn``, read by the worker's composition root):
+
+- **VICTIMS** (nothing in shadow, no collect-refund typology ACTIVE): each of the 15 victims
+  approves a collect request from a layer-1 mule, as the hidden `UPI_COLLECT_REFUND` scenario
+  draws it (`delphi.sim.background`); once per seed, as a second set would double the Scout
+  queue.
+- **SHADOW** (a version in shadow): ``shadow_sessions`` mixed sessions, ``shadow_refunds`` of
+  them collect-refund (distinct victims) and the rest genuine routine, for the shadow minimum.
+- **FRESH** (ACTIVE has the scenario's hypothesis): one more victim's collect-refund payment.
+
+All of a run's payments are written in one transaction (origin `DEMO`, their truth marked
+``{"story": "S4"}``, so the background prune keeps them), then submitted to the worker's
+Guardian runner one every ``interval_s``; the simulated customer answers from the scenario's
+response model. Ids are keyed by the job, so a retry submits what its first attempt wrote; a
+run that a demo reset overtook writes nothing.
 """
 
 from __future__ import annotations
 
+import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
-from typing import Any, Protocol, cast, get_args
+from typing import Any, Literal, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
 from sqlalchemy import Connection, Engine, exists, func, select
 
+from delphi.kb.model import ClassifierThresholds
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
 from delphi.platform.locks import SIM_TICK_LOCK_KEY, STORY_S3_LOCK_KEY
@@ -54,11 +73,13 @@ from delphi.sim.api import (
     StoryMode,
     current_dataset,
 )
+from delphi.sim.background import make_background_payment, reset_since_queued
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
 from delphi.sim.forwarding import Forwarder, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
+from delphi.sim.jobs import LeaseLostError
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
 from delphi.sim.persona_config import (
     COOLING_OFF,
@@ -69,9 +90,21 @@ from delphi.sim.persona_config import (
 )
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import DEMO_ORIGIN, PaymentRequest, PhoneTelemetry, initiate_payment
-from delphi.sim.scenarios import SCENARIO_HYPOTHESIS
+from delphi.sim.response_models import TelemetryTargets, load_config
+from delphi.sim.rng import keyed_rng
+from delphi.sim.scenarios import SCENARIO_HYPOTHESIS, ScenarioType
 from delphi.sim.tick import BATCH, TRANSFER, HeldPaise, advance_transfers
 from delphi.sim.truth import payment_truth, persona_manifests, scenario_instances, schedule_truth
+
+S4 = "S4"
+S4Step = Literal["VICTIMS", "SHADOW", "FRESH"]
+# Story S-4's next step, from the KB's state (docs/11 §7): FRESH once ACTIVE has the
+# collect-refund typology, SHADOW while a version is in shadow, else VICTIMS.
+S4StepFn = Callable[[], S4Step]
+# The hypothesis a promoted S-4 draft adds (docs/11 §7 step 2).
+S4_HYPOTHESIS = SCENARIO_HYPOTHESIS[ScenarioType.UPI_COLLECT_REFUND]
+# A genuine draw can make no payment (docs/14 §4): S-4 tries this many times over per session.
+_S4_TRIES = 4
 
 # The namespace of the ids a story keys (its payment, its truth, S-2's new phone).
 STORY_ID_NAMESPACE = UUID("4f0c2a52-1d8e-4b7a-9a43-6d2b5e8c1f70")
@@ -400,17 +433,134 @@ def release(
 
 
 @dataclass(frozen=True, slots=True)
+class S4Traffic:
+    """What S-4's sessions are drawn with: the background sessions' inputs (docs/14 §5)."""
+
+    targets: Mapping[ScenarioType, TelemetryTargets]
+    thresholds: ClassifierThresholds
+    coached_share: float
+
+
+@dataclass(frozen=True, slots=True)
+class Reveal:
+    """S-4: the step a run took and the payments it wrote, in submission order."""
+
+    customer_ids: tuple[UUID, ...]
+    payment_ids: tuple[UUID, ...]
+    step: str
+
+
+def _s4_plan(
+    rng: Any, config: PersonaConfig, victims: Sequence[UUID], step: S4Step
+) -> list[tuple[ScenarioType, UUID | None]]:
+    """Each session's scenario and payer account (None: any non-persona customer)."""
+    refund = ScenarioType.UPI_COLLECT_REFUND
+    if step == "VICTIMS":
+        return [(refund, v) for v in victims]
+    if step == "FRESH":
+        return [(refund, victims[int(rng.integers(len(victims)))])]
+    cfg = config.s4_victims
+    chosen = rng.choice(len(victims), size=cfg.shadow_refunds, replace=False)
+    plan: list[tuple[ScenarioType, UUID | None]] = [(refund, victims[int(i)]) for i in chosen]
+    plan += [(ScenarioType.GENUINE_ROUTINE, None)] * (cfg.shadow_sessions - cfg.shadow_refunds)
+    order = rng.permutation(len(plan))
+    return [plan[int(i)] for i in order]
+
+
+def reveal(
+    conn: Connection,
+    config: PersonaConfig,
+    generator: GeneratorConfig,
+    traffic: S4Traffic,
+    *,
+    job_id: UUID,
+    step: S4Step,
+    at: datetime,
+) -> Reveal:
+    """Write S-4's ``step`` (docs/14 §10) as job ``job_id``, at ``at``. A retry returns what its
+    first attempt wrote; a run a demo reset overtook writes nothing (`StoryCancelledError`); a
+    second VICTIMS run since the seed is refused (ValueError)."""
+    dataset, manifest = _manifest(conn, config)
+    victims = [manifest.accounts[k] for k in config.s4_victims.victim_keys()]
+    plan = _s4_plan(keyed_rng(dataset.seed, "story", S4, str(job_id)), config, victims, step)
+    ids = [uuid5(STORY_ID_NAMESPACE, f"{job_id}:s4:{n}") for n in range(len(plan) * _S4_TRIES)]
+    p, t = payments.c, scenario_instances.c
+    made = conn.execute(
+        select(p.id, p.payer_account_id, t.params)
+        .join(payment_truth, payment_truth.c.payment_id == p.id)
+        .join(scenario_instances, t.id == payment_truth.c.scenario_instance_id)
+        .where(p.id.in_(ids))
+    ).all()
+    if made:  # a retry: its first attempt wrote them all, in one transaction
+        order = {i: n for n, i in enumerate(ids)}
+        found = sorted(made, key=lambda r: order[r.id])
+        return Reveal(
+            _customers(conn, [r.payer_account_id for r in found]),
+            tuple(r.id for r in found),
+            str(found[0].params["step"]),
+        )
+    if reset_since_queued(conn, job_id):
+        raise StoryCancelledError(f"story {S4}: a demo reset ran after job {job_id} was queued")
+    if step == "VICTIMS":
+        paid = select(exists().where(p.payer_account_id.in_(victims), p.origin == DEMO_ORIGIN))
+        if conn.execute(paid).scalar_one():
+            raise ValueError(
+                f"story {S4}: the victims have paid since the seed. Run Scout and put its draft"
+                " in shadow for the next step, or reset the demo"
+            )
+    rng = keyed_rng(dataset.seed, "story", S4, str(job_id), "sessions")
+    tries = iter(ids)
+    written: list[tuple[UUID, UUID]] = []
+    for scenario, payer in plan:
+        for _ in range(_S4_TRIES):
+            made_one = make_background_payment(
+                conn,
+                rng,
+                payment_id=next(tries),
+                at=at,
+                config=generator,
+                targets=traffic.targets,
+                thresholds=traffic.thresholds,
+                coached_share=traffic.coached_share,
+                scenario=scenario,
+                payer_account=payer,
+                origin=DEMO_ORIGIN,
+                params={"story": S4, "step": step},
+            )
+            if made_one is not None:
+                written.append((made_one.payment_id, made_one.payer_account_id))
+                break
+    if not written:
+        raise ValueError(f"story {S4}: no session of step {step} could be made")
+    return Reveal(_customers(conn, [a for _, a in written]), tuple(i for i, _ in written), step)
+
+
+def _customers(conn: Connection, account_ids: Sequence[UUID]) -> tuple[UUID, ...]:
+    owners = dict(
+        conn.execute(
+            select(accounts.c.id, accounts.c.customer_id).where(accounts.c.id.in_(account_ids))
+        ).all()
+    )
+    return tuple(owners[a] for a in account_ids)
+
+
+@dataclass(frozen=True, slots=True)
 class DemoStoryJob:
     sim_engine: Engine  # as delphi_sim: it reads the persona manifest and writes ground truth
     clock: Clock
     customer: ScriptRegistry
     submit: StorySubmit
     held: HeldPaise  # the placed liens per account (Chase's), honoured by S-3's transfers
+    s4_step: S4StepFn | None = None  # S-4's next step; None: S-4 does not run here
+    s4_traffic: S4Traffic | None = None
     config: PersonaConfig = field(default_factory=load_persona_config)
     generator: GeneratorConfig = field(default_factory=load_generator_config)
+    sleep: Callable[[float], None] = time.sleep
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         params = StoryParams.of(ctx.job.params)
+        if params.story == S4:
+            return self._reveal(ctx, params)
         story = self.config.stories[params.story]
         if story.complaint_channel is not None:  # S-3: the same in both modes
             with self.sim_engine.begin() as conn:
@@ -451,6 +601,37 @@ class DemoStoryJob:
         session_id = self.submit(payment_id)
         return {**result, "payment_id": str(payment_id), "session_id": str(session_id)}
 
+    def _reveal(self, ctx: JobContext, params: StoryParams) -> Mapping[str, Any]:
+        """S-4's next step: its payments, then each submitted, one every ``interval_s``."""
+        if self.s4_step is None or self.s4_traffic is None:
+            raise ValueError(f"story {S4} does not run in this worker")
+        step = self.s4_step()
+        with self.sim_engine.begin() as conn:
+            run = reveal(
+                conn,
+                self.config,
+                self.generator,
+                self.s4_traffic,
+                job_id=ctx.job.id,
+                step=step,
+                at=self.clock.now(),
+            )
+        sessions: list[str] = []
+        for n, payment_id in enumerate(run.payment_ids):
+            if n:
+                self.sleep(self.config.s4_victims.interval_s)
+            sessions.append(str(self.submit(payment_id)))
+            if not ctx.report((n + 1) / len(run.payment_ids)):
+                raise LeaseLostError(f"lost the lease on job {ctx.job.id} during story {S4}")
+        return {
+            "story": S4,
+            "mode": params.mode,
+            "step": run.step,
+            "customer_ids": [str(c) for c in run.customer_ids],
+            "payment_ids": [str(p) for p in run.payment_ids],
+            "session_ids": sessions,
+        }
+
 
 def register_story_job(
     registry: JobRegistry,
@@ -460,13 +641,29 @@ def register_story_job(
     customer: ScriptRegistry,
     submit: StorySubmit,
     held: HeldPaise,
+    s4_step: S4StepFn | None = None,
+    thresholds: ClassifierThresholds | None = None,
 ) -> None:
     """Add the `DEMO_STORY` handler. The worker's composition root wires ``submit`` to its
-    Guardian runner, ``customer`` to the simulated customer that runner's channel asks, and
-    ``held`` to Chase's placed liens (as `SIM_TICK`'s)."""
+    Guardian runner, ``customer`` to the simulated customer that runner's channel asks,
+    ``held`` to Chase's placed liens (as `SIM_TICK`'s), and, for S-4, ``s4_step`` to the KB's
+    state and ``thresholds`` to the ACTIVE KB's classifier thresholds (as the background
+    sessions' telemetry)."""
+    traffic = None
+    if s4_step is not None and thresholds is not None:
+        responses = load_config()
+        traffic = S4Traffic(
+            responses.telemetry_targets, thresholds, responses.coached_victims.share
+        )
     registry.register(
         JobType.DEMO_STORY,
         DemoStoryJob(
-            sim_engine=sim_engine, clock=clock, customer=customer, submit=submit, held=held
+            sim_engine=sim_engine,
+            clock=clock,
+            customer=customer,
+            submit=submit,
+            held=held,
+            s4_step=s4_step if traffic is not None else None,
+            s4_traffic=traffic,
         ),
     )

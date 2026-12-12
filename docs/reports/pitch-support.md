@@ -174,9 +174,10 @@ as an admin, who also has `demo:drive`) and the projector.
 
 ### 4.3 Gaps the rehearsal will meet
 
-- **S-4 has no runner.** `POST /admin/demo/scenarios/S4/run` answers 422 until it lands
-  (docs/14 §10), and ENG-S4 is a known failure (TD-6). The slot above is narration over
-  `/scout`, not the story.
+- **S-4 runs from the API only.** `POST /admin/demo/scenarios/S4/run` plays the story's next
+  step (docs/14 §10, #119), but `/admin` has no S-4 card yet, and ENG-S4 is a known failure
+  (TD-6): few of the victims' sessions may reach the Scout queue until #359 settles. The slot
+  above is narration over `/scout`, not the story.
 - **No one-click "play all stories".** Each story is started by hand, as above. The spec asks
   for "a 7-minute autoplay script for all stories" (docs/25 M9) without saying it must be one
   button; this page is that script. A sequencer is a follow-up if the owner wants one.

@@ -148,10 +148,10 @@ DatasetProfile = Literal["test", "demo", "eval"]
 PROFILES: tuple[str, ...] = get_args(DatasetProfile)
 _ACTIVE = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 
-# The demo stories (docs/14 §6, §10) and how each is played; S-4 runs in a later release.
+# The demo stories (docs/14 §6, §10) and how each is played.
 StoryName = Literal["S1", "S2", "S3", "S4"]
 STORIES: tuple[str, ...] = get_args(StoryName)
-RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2", "S3")
+RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2", "S3", "S4")
 # The stories the presenter's phone pays in `interactive` mode (S-3's payment was made earlier).
 PHONE_STORIES: tuple[str, ...] = ("S1", "S2")
 # The stories that run once per seed (docs/14 §10): S-3's payments were released before T.
@@ -202,7 +202,7 @@ def scripted_priors() -> dict[str, dict[str, float]]:
     return {
         name: dict(stories[name].scripted_prior or {})
         for name in RUNNABLE_STORIES
-        if stories[name].scripted_prior
+        if name in stories and stories[name].scripted_prior
     }
 
 
