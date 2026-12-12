@@ -358,8 +358,10 @@ def release(
         ):
             raise ValueError(f"story {name}: the persona cannot fund its payment")
     _write_truth(conn, story, name, payment_ids[0], at, more=payment_ids[1:], started_at=paid_at)
+    scheduled: list[UUID] = []
     for n, hop in enumerate(hops):
         row_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}")
+        scheduled.append(row_id)
         payload = {
             "payer_account_id": str(hop.payer),
             "payee_account_id": str(hop.payee),
@@ -392,9 +394,10 @@ def release(
             created_at=at,
         )
     )
-    # The tick's step 1 now, so the transfers due before T have moved (docs/14 §8); a backlog
-    # older than them moves first, as the tick would move it.
-    while len(advance_transfers(conn, clock, held=held)) == BATCH:
+    # The tick's step 1 now, for this run's own transfers only, so those due before T have
+    # moved (docs/14 §8). An older backlog (a stopped worker's) stays with SIM_TICK at its batch
+    # pace: the loop is bounded by the story's hops, not by the backlog (#401).
+    while len(advance_transfers(conn, clock, held=held, only=scheduled)) == BATCH:
         pass
     return result
 

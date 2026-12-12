@@ -29,7 +29,7 @@ from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
 from delphi.sim.phone import PaymentRequest, initiate_payment
 from delphi.sim.stories import STORY_ID_NAMESPACE, DemoStoryJob, register_story_job
-from delphi.sim.tick import TRANSFER
+from delphi.sim.tick import BATCH, TRANSFER, advance_transfers
 from delphi.sim.truth import payment_truth, persona_manifests, schedule_truth
 
 from ._db import pending_on_advisory_lock
@@ -346,12 +346,82 @@ def test_s3_waits_for_a_tick_in_flight_then_catches_up(seeded: Bank) -> None:  #
     assert not story.is_alive()
     job = done[0]
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    own = _transfers(job["id"], job["result"]["transfers_scheduled"])
     with seeded.owner.connect() as conn:
         left = conn.execute(
             select(func.count()).where(
-                sim_schedule.c.kind == TRANSFER,
+                sim_schedule.c.id.in_(own),
                 sim_schedule.c.done_at.is_(None),
                 sim_schedule.c.due_at <= seeded.clock.now(),
             )
         ).scalar_one()
     assert left == 0
+
+
+def test_s3_moves_only_its_own_transfers_and_leaves_a_backlog_to_the_tick(
+    seeded: Bank,  # noqa: F811
+) -> None:
+    """#401 item 4: a backlog older than the story (a stopped worker's), bigger than a tick's
+    batch, stays with SIM_TICK. S-3's catch-up moves only its own due transfers, so its
+    transaction is bounded by the story's hops, and its own ledger is still complete."""
+    manifest = _manifest(seeded)
+    taken = {manifest.accounts["RAVI"]} | {a for layer in manifest.rings["RING_7"] for a in layer}
+    with seeded.owner.connect() as conn:
+        payer, payee = conn.execute(
+            select(accounts.c.id)
+            .where(accounts.c.id.not_in(taken))
+            .order_by(accounts.c.id)
+            .limit(2)
+        ).scalars()
+    t0 = seeded.clock.now()
+    backlog = [uuid4() for _ in range(BATCH + 1)]
+    with seeded.owner.begin() as conn:
+        conn.execute(
+            sim_schedule.insert(),
+            [
+                {
+                    "id": row_id,
+                    "due_at": t0 - timedelta(hours=1),  # older than the story's payments
+                    "kind": TRANSFER,
+                    "payload": {
+                        "payer_account_id": str(payer),
+                        "payee_account_id": str(payee),
+                        "amount_paise": 1,
+                        "channel": "UPI_PUSH",
+                    },
+                    "created_at": t0 - timedelta(hours=2),
+                }
+                for row_id in backlog
+            ],
+        )
+
+    job = run_s3(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+    def open_rows(ids: list[UUID]) -> int:
+        with seeded.owner.connect() as conn:
+            return int(
+                conn.execute(
+                    select(func.count()).where(
+                        sim_schedule.c.id.in_(ids), sim_schedule.c.done_at.is_(None)
+                    )
+                ).scalar_one()
+            )
+
+    own = _transfers(job["id"], job["result"]["transfers_scheduled"])
+    with seeded.owner.connect() as conn:
+        due = list(
+            conn.execute(
+                select(sim_schedule.c.id).where(
+                    sim_schedule.c.id.in_(own), sim_schedule.c.due_at <= t0
+                )
+            ).scalars()
+        )
+    assert due and open_rows(due) == 0  # the story's own ledger is complete (item 3)
+    assert open_rows(backlog) == len(backlog)  # the backlog is the tick's
+    ticks = []  # SIM_TICK step 1, at its batch pace, until it has caught up
+    while not ticks or ticks[-1] == BATCH:
+        with seeded.owner.begin() as conn:
+            ticks.append(len(advance_transfers(conn, seeded.clock, held=placed_lien_totals)))
+    assert len(ticks) >= 2 and ticks[0] == BATCH  # more than one tick's worth
+    assert open_rows(backlog) == 0
