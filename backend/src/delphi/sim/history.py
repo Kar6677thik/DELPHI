@@ -21,9 +21,11 @@ import bisect
 import heapq
 import math
 from collections import Counter, defaultdict
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
+from itertools import islice
+from typing import overload
 from uuid import UUID
 
 import numpy as np
@@ -111,6 +113,57 @@ class LedgerEntry:
     at: datetime
 
 
+_EXECUTED = "EXECUTED"
+
+
+class HistoryLedger(Sequence[LedgerEntry]):
+    """The history's ledger entries, derived from its payments when read, not kept (#302: they
+    were about a sixth of generation's peak memory, docs/22 §1). Each executed payment moves
+    its amount from payer to payee at ``executed_at``, in the history's order, giving a debit
+    and a credit, each with the account's balance after the payment, as the pass stored them.
+    The opening balances come from the end ones, walked back over the same payments."""
+
+    __slots__ = ("_balances", "_payments")
+
+    def __init__(self, payments: Sequence[Payment], balances: Mapping[UUID, int]) -> None:
+        self._payments = payments
+        self._balances = balances  # at the end of the history
+
+    def _executed(self) -> Iterator[Payment]:
+        return (p for p in self._payments if p.status == _EXECUTED)
+
+    def __iter__(self) -> Iterator[LedgerEntry]:
+        balance = dict(self._balances)
+        for p in reversed(self._payments):  # back to the opening balances
+            if p.status == _EXECUTED:
+                balance[p.payer_account_id] += p.amount_paise
+                balance[p.payee_account_id] -= p.amount_paise
+        for p in self._executed():
+            payer, payee, amount = p.payer_account_id, p.payee_account_id, p.amount_paise
+            balance[payer] -= amount
+            balance[payee] += amount
+            at = p.executed_at
+            assert at is not None  # an executed history payment has its time
+            yield LedgerEntry(payer, p.id, -amount, balance[payer], at)
+            yield LedgerEntry(payee, p.id, amount, balance[payee], at)
+
+    def __len__(self) -> int:
+        return 2 * sum(1 for _ in self._executed())
+
+    @overload
+    def __getitem__(self, index: int) -> LedgerEntry: ...
+    @overload
+    def __getitem__(self, index: slice) -> Sequence[LedgerEntry]: ...
+    def __getitem__(self, index: int | slice) -> LedgerEntry | Sequence[LedgerEntry]:
+        """For the odd lookup (the writer reads the first entry's fields), not for a loop."""
+        if isinstance(index, int) and index >= 0:
+            entry = next(islice(self, index, None), None)
+            if entry is None:
+                raise IndexError(index)
+            return entry
+        return tuple(self)[index]
+
+
 @dataclass(frozen=True, slots=True)
 class PaymentTruth:
     payment_id: UUID
@@ -136,7 +189,6 @@ class WindowStream:
 class History:
     payroll_accounts: tuple[Account, ...]
     payments: tuple[Payment, ...]
-    ledger: tuple[LedgerEntry, ...]
     telemetry: tuple[SessionTelemetry, ...]
     scenario_instances: tuple[ScenarioInstance, ...]
     payment_truth: tuple[PaymentTruth, ...]
@@ -153,6 +205,11 @@ class History:
     cash_out_accounts: tuple[Account, ...] = ()  # one per bank, where cash-outs go
     registry_listings: tuple[RegistryListing, ...] = ()  # true listings of mule accounts
     account_labels: tuple[ScheduledLabel, ...] = ()  # their REGISTRY_LISTING labels
+
+    @property
+    def ledger(self) -> HistoryLedger:
+        """The history's ledger entries, derived from its payments (``HistoryLedger``)."""
+        return HistoryLedger(self.payments, self.balances)
 
 
 @dataclass(frozen=True, slots=True)
@@ -1270,12 +1327,12 @@ class _Rows:
     """The rows the pass writes, payment by payment."""
 
     payments: list[Payment] = field(default_factory=list)
-    ledger: list[LedgerEntry] = field(default_factory=list)
     telemetry: list[SessionTelemetry] = field(default_factory=list)
     truth: list[PaymentTruth] = field(default_factory=list)
     logins: list[LoginEvent] = field(default_factory=list)
 
-    def add(self, intent: _Intent, decision: PaymentDecision, balances: Mapping[UUID, int]) -> None:
+    def add(self, intent: _Intent, decision: PaymentDecision) -> None:
+        """Its ledger entries are not kept: ``History.ledger`` derives them (#302)."""
         executed = decision is PaymentDecision.RELEASED
         self.payments.append(
             Payment(
@@ -1293,14 +1350,6 @@ class _Rows:
         )
         if intent.login is not None:
             self.logins.append(intent.login)
-        if executed:
-            self.ledger.extend(
-                LedgerEntry(account, intent.id, delta, balances[account], intent.at)
-                for account, delta in (
-                    (intent.payer, -intent.amount_paise),
-                    (intent.payee, intent.amount_paise),
-                )
-            )
         if intent.telemetry is not None:
             self.telemetry.append(intent.telemetry)
         self.truth.append(
@@ -1364,7 +1413,7 @@ def _run(planner: _Planner, intents: list[_Intent], *, context: _RunContext) -> 
             registry.credit(intent.payee, intent.at)
             if intent.flow is None:  # a victim's payment starts a flow
                 schedule(forwarder.arrive(intent.payee, intent.amount_paise, intent.at))
-        rows.add(intent, decision, bank.balances)
+        rows.add(intent, decision)
         if intent.decided:
             scheduled = _labels(planner, intent, decision, context.label_config)
             labels.extend(scheduled)
@@ -1377,7 +1426,6 @@ def _run(planner: _Planner, intents: list[_Intent], *, context: _RunContext) -> 
     return History(
         payroll_accounts=planner.payroll,
         payments=tuple(rows.payments),
-        ledger=tuple(rows.ledger),
         telemetry=tuple(rows.telemetry),
         scenario_instances=tuple(context.instances),
         payment_truth=tuple(rows.truth),
