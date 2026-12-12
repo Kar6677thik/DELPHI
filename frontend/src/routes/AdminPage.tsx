@@ -16,6 +16,8 @@ import {
   CHASE_STORY,
   isFinished,
   resetOutcome,
+  REVEAL_STORY,
+  revealOutcome,
   STORIES,
   STORY_STATE_KEY,
   useJob,
@@ -351,6 +353,7 @@ function DemoStories({ ready }: { ready: boolean }) {
           </li>
         ))}
         <ChaseStory ready={ready} />
+        <RevealStory ready={ready} />
       </ul>
       {!ready && (
         <p className="mt-4 text-[12px] text-muted">
@@ -469,6 +472,62 @@ function ChaseStory({ ready }: { ready: boolean }) {
       {failed && (
         <p role="alert" className="mt-2 text-[12px] text-negative">
           The story did not stage: {failed.error ?? failed.status.toLowerCase()}.
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** What each S-4 step did, and what the presenter does next (docs/11 §7). */
+const REVEAL_DONE = {
+  VICTIMS: 'The victims are paying. Once their sessions end, run Scout on the Scout page.',
+  SHADOW:
+    'Sessions for the shadow are under way. Promote the draft as a second user once the shadow minimum is met.',
+  FRESH: 'A fresh collect-refund payment is under way: the promoted typology should explain it.',
+} as const;
+
+/**
+ * S-4 (docs/11 §7, docs/14 §10, #119): each run plays the step the KB's state calls for, so the
+ * one button follows the story through Scout, shadow and promotion.
+ */
+function RevealStory({ ready }: { ready: boolean }) {
+  const run = useRunStory();
+  const job = useJob(run.data?.id ?? null);
+  const running = run.isPending || (job.data !== undefined && !isFinished(job.data));
+  const outcome = revealOutcome(job.data);
+  const failed =
+    job.data && isFinished(job.data) && job.data.status !== 'SUCCEEDED' ? job.data : null;
+  return (
+    <li className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h3 className="text-[14px] text-ink">{REVEAL_STORY.title}</h3>
+          <p className="mt-1 text-[12px] text-muted">{REVEAL_STORY.note}</p>
+        </div>
+        <button
+          type="button"
+          className={PRIMARY}
+          disabled={running || !ready}
+          onClick={() => {
+            run.mutate({ story: REVEAL_STORY.name, mode: 'autoplay' });
+          }}
+        >
+          {running ? 'Running…' : 'Run the next step'}
+        </button>
+      </div>
+      <p role="status" className="mt-2 text-[12px] text-soft">
+        {outcome
+          ? `${keyText(outcome.step)}: ${String(outcome.sessions)} ${outcome.sessions === 1 ? 'session' : 'sessions'} started. ${REVEAL_DONE[outcome.step]}`
+          : ''}
+      </p>
+      {run.isError && (
+        <div className="mt-2">
+          <ProblemAlert error={run.error} title="Could not run the story" />
+        </div>
+      )}
+      {failed && (
+        <p role="alert" className="mt-2 text-[12px] text-negative">
+          The step did not run: {failed.error ?? failed.status.toLowerCase()}.
         </p>
       )}
     </li>
