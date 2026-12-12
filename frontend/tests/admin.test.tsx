@@ -639,6 +639,60 @@ describe('/admin demo stories', () => {
     expect(within(ravi).getByRole('button', { name: 'Start chase' })).toBeEnabled();
   });
 
+  it('runs S-4’s next step and says what it did, or why it did not (#119)', async () => {
+    setMockSession('admin');
+    const FIRST = '01930000-0000-7000-8000-000000000054';
+    const SECOND = '01930000-0000-7000-8000-000000000055';
+    const sent: unknown[] = [];
+    server.use(
+      http.get('/api/v1/jobs', () => HttpResponse.json({ items: [], next_cursor: null })),
+      http.post('/api/v1/admin/demo/scenarios/S4/run', async ({ request }) => {
+        sent.push(await request.json());
+        const id = sent.length === 1 ? FIRST : SECOND;
+        return HttpResponse.json(job({ id, type: 'DEMO_STORY', status: 'QUEUED' }), {
+          status: 202,
+        });
+      }),
+      http.get(`/api/v1/jobs/${FIRST}`, () =>
+        HttpResponse.json(
+          job({
+            id: FIRST,
+            type: 'DEMO_STORY',
+            status: 'SUCCEEDED',
+            result: { story: 'S4', step: 'VICTIMS', session_ids: Array(15).fill(FIRST) },
+          }),
+        ),
+      ),
+      http.get(`/api/v1/jobs/${SECOND}`, () =>
+        HttpResponse.json(
+          job({
+            id: SECOND,
+            type: 'DEMO_STORY',
+            status: 'FAILED',
+            error: 'story S4: the victims have paid since the seed',
+          }),
+        ),
+      ),
+    );
+    const { user } = renderApp('/admin');
+    const card = await screen.findByRole('region', { name: 'Demo stories' });
+    const reveal = within(card).getByText('S-4 The reveal').closest('li');
+    if (!reveal) throw new Error('no S-4 row');
+    const next = within(reveal).getByRole('button', { name: 'Run the next step' });
+    await waitFor(() => {
+      expect(next).toBeEnabled();
+    });
+    await user.click(next);
+    expect(
+      await within(reveal).findByText(/^Victims: 15 sessions started\. .*run Scout/),
+    ).toBeVisible();
+    expect(sent).toEqual([{ mode: 'autoplay' }]);
+    await user.click(within(reveal).getByRole('button', { name: 'Run the next step' }));
+    expect(await within(reveal).findByRole('alert')).toHaveTextContent(
+      'The step did not run: story S4: the victims have paid since the seed.',
+    );
+  });
+
   it('waits for the dataset and the models', async () => {
     setMockSession('admin');
     server.use(

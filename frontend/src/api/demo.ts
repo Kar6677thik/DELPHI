@@ -23,7 +23,7 @@ type Schemas = components['schemas'];
  * pays with from the mock phone.
  */
 
-/** The stories that run so far (the server answers 422 for the others). */
+/** The stories the phone can play too. */
 export const STORIES = [
   { name: 'S1', title: 'S-1 Kamala', note: 'A digital-arrest call: ₹4,80,000 to a new payee.' },
   { name: 'S2', title: 'S-2 Arjun', note: 'A genuine hospital bill, from a new phone.' },
@@ -41,7 +41,36 @@ export const CHASE_STORY = {
   victim: 'RAVI',
 } as const;
 
-export type StoryName = (typeof STORIES)[number]['name'] | typeof CHASE_STORY.name;
+/**
+ * S-4 (docs/11 §7, docs/14 §10, #119) runs in steps, each the one the KB's state calls for: the
+ * victims' collect-refund payments, then sessions for a draft in shadow, then, once the typology
+ * is promoted, one fresh payment.
+ */
+export const REVEAL_STORY = {
+  name: 'S4',
+  title: 'S-4 The reveal',
+  note: 'Collect-refund scams KB v1 has no typology for. Each run plays the next step: the 15 victims pay; with a draft in shadow, 12 sessions for the shadow; once it is promoted, one fresh payment.',
+} as const;
+
+export type StoryName =
+  (typeof STORIES)[number]['name'] | typeof CHASE_STORY.name | typeof REVEAL_STORY.name;
+
+/** The S-4 step a finished job played, and how many sessions it started. */
+export interface RevealOutcome {
+  step: 'VICTIMS' | 'SHADOW' | 'FRESH';
+  sessions: number;
+}
+
+const REVEAL_STEPS: ReadonlySet<string> = new Set(['VICTIMS', 'SHADOW', 'FRESH']);
+
+export function revealOutcome(job: JobView | undefined): RevealOutcome | null {
+  if (job?.status !== 'SUCCEEDED' || !isRecord(job.result)) return null;
+  const { step, session_ids: sessions } = job.result;
+  if (typeof step !== 'string' || !REVEAL_STEPS.has(step) || !Array.isArray(sessions)) {
+    return null;
+  }
+  return { step: step as RevealOutcome['step'], sessions: sessions.length };
+}
 export type StoryMode = Schemas['StoryRunRequest']['mode'];
 
 /** How often an unfinished job is read again, in milliseconds. */
