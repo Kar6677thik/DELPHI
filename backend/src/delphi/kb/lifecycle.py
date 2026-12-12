@@ -18,7 +18,7 @@
   behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
   question-bank batch's CANDIDATE waits for its own guarded promotion.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
-  becomes RETIRED.
+  becomes RETIRED. It runs the open-mass check too, under the sensing models ACTIVE now (#464).
 - **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
   question-bank batch put in it wait for the next batch again.
 
@@ -150,7 +150,9 @@ def require_active_parent(session: Session, version_id: int) -> None:
 ModelHypotheses = Mapping[str, Collection[str]]
 
 
-def _check_open_mass(session: Session, version_id: int, model_hypotheses: ModelHypotheses) -> None:
+def _check_open_mass(
+    session: Session, version_id: int, model_hypotheses: ModelHypotheses, verb: str = "promoted"
+) -> None:
     """docs/06 §11, before the old ACTIVE is retired: 422 ``KB_VALIDATION_FAILED`` when the
     version's KB-only typologies would share more than 0.9 of the open mass."""
     version = get_version(session, version_id)
@@ -158,7 +160,7 @@ def _check_open_mass(session: Session, version_id: int, model_hypotheses: ModelH
     issues = open_mass_sum_issues(version.kb, model_hypotheses)
     if issues:
         raise DelphiError(
-            f"KB version {version_id} cannot be promoted: "
+            f"KB version {version_id} cannot be {verb}: "
             + "; ".join(f"{i.path}: {i.message}" for i in issues)
             + " (docs/06 §11). Lower an open_mass_share, or train a sensing model that covers "
             "one of them.",
@@ -301,9 +303,17 @@ def activate_candidate(
 
 
 def rollback(
-    session: Session, clock: Clock, version_id: int, *, by: UUID, reason: str
+    session: Session,
+    clock: Clock,
+    version_id: int,
+    *,
+    by: UUID,
+    reason: str,
+    model_hypotheses: ModelHypotheses,
 ) -> StoredVersion:
-    """RETIRED → ACTIVE again (docs/07 §1), with a reason; the current ACTIVE is retired."""
+    """RETIRED → ACTIVE again (docs/07 §1), with a reason; the current ACTIVE is retired. 422
+    ``KB_VALIDATION_FAILED`` when the version breaks the open-mass sum under the sensing models
+    ACTIVE now, which may differ from the ones it served under (docs/06 §11, #464)."""
     if not reason.strip():
         raise DelphiError("A rollback needs a reason.", code=ProblemCode.VALIDATION_FAILED)
     lifecycle_lock(session)
@@ -319,6 +329,7 @@ def rollback(
             code=ProblemCode.INVALID_STATE_TRANSITION,
         )
     active = _active(session)
+    _check_open_mass(session, version_id, model_hypotheses, "rolled back to")
     now = clock.now()
     _retire(session, active, now)
     session.execute(

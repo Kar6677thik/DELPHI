@@ -11,6 +11,13 @@ one, and decides what becomes ACTIVE:
   ``gate_passed = false``, because the demo must always have a model; ``/status`` reports it so
   the Overview page shows "sensing below quality gate".
 
+An activation must keep the ACTIVE KB valid: under the sensing models ACTIVE once it lands, the
+KB-only typologies' open_mass_share values must still sum to at most 0.9 (docs/06 §11, #464).
+A PRIOR model with fewer classes leaves more typologies KB-only. Otherwise ``store_artifact``
+raises 422 ``KB_VALIDATION_FAILED`` and the caller's transaction stores nothing: the current
+artifact stays ACTIVE. It takes the KB lifecycle lock first, as a KB promotion does, so the two
+checks never pass against each other's old state.
+
 Each activation publishes ``artifact.activated``, so the api and the worker reload the model.
 Reading a blob checks its SHA-256, so an edited row is refused instead of unpickled.
 """
@@ -18,7 +25,7 @@ Reading a blob checks its SHA-256, so an edited row is refused instead of unpick
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -43,12 +50,18 @@ from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session
 
+from delphi.kb.lifecycle import lifecycle_lock
+from delphi.kb.store import active_version
+from delphi.kb.validate import open_mass_sum_issues
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
+from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
 from delphi.platform.locks import MODEL_ARTIFACT_LOCK_KEY
 from delphi.platform.logging import get_logger
+from delphi.sensing.config import load_sensing_config
+from delphi.sensing.prior import PriorModel
 
 log = get_logger(__name__)
 
@@ -154,7 +167,11 @@ def store_artifact(
     dataset_id: UUID | None,
     job_id: UUID | None,
 ) -> StoredArtifact:
-    """Store ``model`` in the caller's transaction and apply the gate rules (module docstring)."""
+    """Store ``model`` in the caller's transaction and apply the gate rules (module docstring).
+    422 ``KB_VALIDATION_FAILED`` when activating it would break the ACTIVE KB's open-mass sum."""
+    # Before any read: a KB promotion holds it while it reads the ACTIVE models (docs/06 §11),
+    # and the demo reset takes it before its table locks.
+    lifecycle_lock(session)
     session.execute(select(func.pg_advisory_xact_lock(MODEL_ARTIFACT_LOCK_KEY)))
     a = model_artifacts.c
     now = clock.now()
@@ -166,6 +183,8 @@ def store_artifact(
         or 0
     ) + 1
     activate = model.gate_passed or current is None
+    if activate:
+        _check_open_mass(session, model)
     if activate and current is not None:
         session.execute(
             update(model_artifacts)
@@ -251,3 +270,55 @@ def load_blob(conn: Connection | Session, artifact_id: UUID) -> bytes:
     if hashlib.sha256(blob).digest() != bytes(row.sha256):
         raise ArtifactIntegrityError(f"model artifact {artifact_id}: the blob fails its SHA-256")
     return blob
+
+
+# The profiles that build a prior from ``p_model`` (docs/06 §11). CASE_PAYMENT_HOLD builds none:
+# a payment case opens from its session's posterior.
+GUARDIAN_PROFILE = "GUARDIAN_PAYMENT"
+ACCOUNT_REVIEW_PROFILE = "CASE_ACCOUNT_REVIEW"
+GENUINE, MULE = "GENUINE", "MULE"
+
+
+def model_hypotheses(
+    session: Session, *, activating: TrainedModel | None = None
+) -> dict[str, frozenset[str]]:
+    """The hypotheses each prior-building profile's ``p_model`` covers under the sensing models
+    ACTIVE now, or once ``activating`` replaces the ACTIVE one of its kind (docs/06 §11):
+
+    - ``GUARDIAN_PAYMENT``: the PRIOR artifact's classes, plus MULE while a MULE scorer is
+      ACTIVE (``with_payer_mule``). Before a PRIOR model is trained, the configured classes it will
+      have: the Guardian scores nothing until then.
+    - ``CASE_ACCOUNT_REVIEW``: MULE and GENUINE, from the mule scorer (or its docs/13 §6
+      fallback).
+    """
+    active = active_artifact_ids(session)
+    if activating is not None and activating.kind is ArtifactKind.PRIOR:
+        classes: Collection[str] = PriorModel.classes_of(activating.blob)
+    elif (prior := active.get(ArtifactKind.PRIOR)) is not None:
+        classes = PriorModel.classes_of(load_blob(session, prior))
+    else:
+        classes = load_sensing_config().prior.classes
+    scorer = ArtifactKind.MULE in active or (
+        activating is not None and activating.kind is ArtifactKind.MULE
+    )
+    return {
+        GUARDIAN_PROFILE: frozenset(classes) | ({MULE} if scorer else frozenset()),
+        ACCOUNT_REVIEW_PROFILE: frozenset({MULE, GENUINE}),
+    }
+
+
+def _check_open_mass(session: Session, model: TrainedModel) -> None:
+    """docs/06 §11 (#464): refuse an activation that would leave the ACTIVE KB's KB-only
+    typologies sharing more than 0.9 of the open mass."""
+    kb = active_version(session)
+    if kb is None:  # before ``delphi migrate`` loads KB v1: nothing to keep valid
+        return
+    issues = open_mass_sum_issues(kb.kb, model_hypotheses(session, activating=model))
+    if issues:
+        raise DelphiError(
+            f"A {model.kind.value} model with these classes cannot be activated under KB version "
+            f"{kb.id}: "
+            + "; ".join(f"{i.path}: {i.message}" for i in issues)
+            + " (docs/06 §11). Lower an open_mass_share, or train a model that covers one of them.",
+            code=ProblemCode.KB_VALIDATION_FAILED,
+        )

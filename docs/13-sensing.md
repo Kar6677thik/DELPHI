@@ -305,6 +305,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   The matured window runs from the history's start to the cutoff minus the maturity. A kind
   with nothing to learn from (no labelled payment in that window) is recorded under
   `not_trained` with its reason, and the job goes on to the next kind: retrying could not help.
+  So is a model whose activation would break the ACTIVE KB's open-mass sum (docs/06 §11, #464):
+  it is not stored, and the current model stays ACTIVE.
   On `test`, seed plus training take about 5 s.
 - The model is loaded at api/worker start and on an `artifact.activated` event. Inference
   p95 ≤ 20 ms per payment (NFR-03).
