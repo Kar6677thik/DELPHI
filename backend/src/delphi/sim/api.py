@@ -24,6 +24,7 @@ from sqlalchemy import Connection, and_, cast, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.orm import Session
 
+from delphi.kb.store import KbStatus, active_version, kb_versions
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, InvalidStateTransitionError, ProblemCode
 from delphi.platform.jobs import (
@@ -39,6 +40,7 @@ from delphi.platform.locks import (
     CHASE_WRITE_LOCK_KEY,
     DATASET_REQUEST_LOCK_KEY,
     STORY_S3_LOCK_KEY,
+    STORY_S4_LOCK_KEY,
 )
 from delphi.platform.tables import jobs
 from delphi.sim.bank import (
@@ -72,6 +74,7 @@ from delphi.sim.payments import (
 )
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.phone import (
+    DEMO_ORIGIN,
     PHONE_CHANNELS,
     PayChannel,
     PaymentRequest,
@@ -82,6 +85,7 @@ from delphi.sim.phone import (
     phone_personas,
 )
 from delphi.sim.population import HOME_BANK
+from delphi.sim.scenarios import SCENARIO_HYPOTHESIS, ScenarioType
 
 # The read-only `bank` tables re-exported for feature modules, and this facade's own API.
 __all__ = [
@@ -92,6 +96,8 @@ __all__ = [
     "PHONE_STORIES",
     "PROFILES",
     "RUNNABLE_STORIES",
+    "S4",
+    "S4_HYPOTHESIS",
     "STATUS_FOR_DECISION",
     "STORIES",
     "Baseline",
@@ -105,6 +111,7 @@ __all__ = [
     "PaymentView",
     "Persona",
     "PhoneTelemetry",
+    "S4Step",
     "StoryMode",
     "StoryName",
     "account_scores",
@@ -156,6 +163,10 @@ RUNNABLE_STORIES: tuple[str, ...] = ("S1", "S2", "S3", "S4")
 PHONE_STORIES: tuple[str, ...] = ("S1", "S2")
 # The stories that run once per seed (docs/14 §10): S-3's payments were released before T.
 ONCE_PER_SEED_STORIES: tuple[str, ...] = ("S3",)
+S4 = "S4"
+S4Step = Literal["VICTIMS", "SHADOW", "FRESH"]
+# The hypothesis a promoted S-4 draft adds (docs/11 §7 step 2).
+S4_HYPOTHESIS = SCENARIO_HYPOTHESIS[ScenarioType.UPI_COLLECT_REFUND]
 StoryMode = Literal["interactive", "autoplay"]
 
 
@@ -358,6 +369,8 @@ def request_story(
     refuse_during_reset(session)
     if story in ONCE_PER_SEED_STORIES:
         _refuse_a_second_run(session, story)
+    if story == S4:
+        _refuse_an_s4_step(session)
     return enqueue(
         session,
         clock,
@@ -366,6 +379,56 @@ def request_story(
         params={"story": story, "mode": mode},
         created_by=created_by,
     )
+
+
+def s4_step(conn: Connection | Session) -> S4Step:
+    """Story S-4's next step from the KB's state (docs/11 §7, docs/14 §10): FRESH once the
+    ACTIVE version has the collect-refund typology, SHADOW while a version is in shadow, else
+    VICTIMS."""
+    active = active_version(conn)
+    if active is not None and S4_HYPOTHESIS in active.kb.hypotheses:
+        return "FRESH"
+    shadow = select(exists().where(kb_versions.c.status == KbStatus.SHADOW.value))
+    if conn.execute(shadow).scalar_one():
+        return "SHADOW"
+    return "VICTIMS"
+
+
+def s4_victims_paid(conn: Connection | Session) -> bool:
+    """Whether an S-4 victim has a `DEMO` payment, i.e. S-4's first step ran since the seed."""
+    prefix = load_persona_config().s4_victims.key_prefix
+    paid = (
+        select(payments.c.id)
+        .join(accounts, accounts.c.id == payments.c.payer_account_id)
+        .join(customers, customers.c.id == accounts.c.customer_id)
+        .where(customers.c.persona_key.startswith(f"{prefix}_", autoescape=True))
+        .where(payments.c.origin == DEMO_ORIGIN)
+    )
+    return bool(conn.execute(select(exists(paid))).scalar_one())
+
+
+def _refuse_an_s4_step(session: Session) -> None:
+    """409 INVALID_STATE_TRANSITION while an S-4 step is queued or running (each step reads the
+    KB when it starts), and for the victims' step once they have paid since the seed (a second
+    set would double the Scout queue). Under ``STORY_S4_LOCK_KEY``, as the step itself."""
+    session.execute(select(func.pg_advisory_xact_lock(STORY_S4_LOCK_KEY)))
+    j = jobs.c
+    running = session.execute(
+        select(j.id).where(
+            j.type == JobType.DEMO_STORY.value,
+            j.params["story"].astext == S4,
+            j.status.in_(_ACTIVE),
+        )
+    ).first()
+    if running is not None:
+        raise InvalidStateTransitionError(
+            f"Story {S4} has a step under way (job {running.id}); run the next one after it."
+        )
+    if s4_step(session) == "VICTIMS" and s4_victims_paid(session):
+        raise InvalidStateTransitionError(
+            f"Story {S4}'s victims have paid since the seed: run the Scout and put its draft in"
+            " shadow for the next step, or reset the demo."
+        )
 
 
 def _refuse_a_second_run(session: Session, story: str) -> None:

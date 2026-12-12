@@ -276,7 +276,8 @@ export interface paths {
          *     (`step`: VICTIMS, SHADOW or FRESH) and its `customer_ids`, `payment_ids` and
          *     `session_ids` (docs/14 §10). 422 for an unknown story or mode; 409
          *     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
-         *     earlier S3 run is in flight or its payments are still in the bank (once per seed); 503
+         *     earlier S3 run is in flight or its payments are still in the bank (once per seed), and for
+         *     S4 while a step is in flight or its victims have paid already (its next step VICTIMS); 503
          *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
          *     and S2 interactive) while this process has no Guardian runner.
          */
