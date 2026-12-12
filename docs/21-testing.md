@@ -84,6 +84,13 @@ test.
 The journeys share one stack and one bank, and E2E-RESET deletes what the others made, so the
 spec files run one at a time (`workers: 1` in `frontend/playwright.config.ts`).
 
+**E2E-S4 (#119).** `frontend/e2e/story-s4.spec.ts` has the first half so far: from a reset bank,
+the admin clicks S-4's "Run the next step" on `/admin` (the 15 victims), waits for their sessions
+to end, and runs the Scout from `/scout`, which must cluster at least 10 of them (docs/11 §7). It
+is a known failure ([TD-6](tech-debt.md), #359), marked `test.fail`, as ENG-S4 is strict `xfail`.
+It logs each session's P(UNEXPLAINED), so a run shows how far the story is. The rest of the journey
+(edit, backtest, shadow, promote as a second user, the fresh payment) follows once it passes.
+
 **E2E-S5 (#125).** `frontend/e2e/evaluation.spec.ts`: the admin clicks "Run an evaluation (test
 profile)" on `/evaluation`, and within 3 minutes the results table shows B1, B2 and DELPHI with a
 cell per metric. The run generates `test` in memory (doc 22 §1 step 8), so it needs no `test`

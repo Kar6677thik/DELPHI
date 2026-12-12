@@ -7,8 +7,10 @@ import { ADMIN, ADMIN_PASSWORD, signIn } from './session';
 // /admin (the 15 victims' collect-refund payments), the Guardian decides their sessions, and the
 // FDE runs the Scout, which must find them as one cluster. The rest of the journey (edit the
 // draft, backtest, shadow, promote as a second user, the fresh payment) follows once the
-// victims' sessions reach the Scout queue: TD-6 / #359. Each session's P(UNEXPLAINED) is logged,
-// so a run shows how far it is.
+// victims' sessions reach the Scout queue: TD-6 / #359. Until then it is a known failure, marked
+// `test.fail` as ENG-S4 is strict `xfail` (the owner's decision on #36): the day the Scout finds
+// the cluster, this turns red, and the mark comes off. Each session's P(UNEXPLAINED) is logged,
+// so a run shows how far it is (first CI run: 6 of 15 queued, no cluster).
 // The stack needs the demo dataset with its personas and trained models (ci.yml e2e job).
 
 /** docs/14 §6: the collect-refund victims S-4's first step pays from. */
@@ -36,6 +38,7 @@ test('E2E-S4: the victims’ sessions are queued and the Scout clusters them', a
   page,
   baseURL,
 }) => {
+  test.fail(true, 'TD-6 / #359: too few victims reach the Scout queue for a cluster');
   test.setTimeout(8 * 60_000);
   await signIn(page, ADMIN, ADMIN_PASSWORD);
   await resetToSeed(page, baseURL);
