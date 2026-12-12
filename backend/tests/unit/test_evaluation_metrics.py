@@ -138,6 +138,17 @@ def test_every_ci_brackets_its_value_and_a_rerun_is_identical() -> None:
             assert e.low <= e.value <= e.high, name
 
 
+def test_the_bootstrap_draws_customers_by_id_not_by_row_order() -> None:
+    """docs/22 §4: every policy uses the same seed, so replicate b resamples the same customers
+    under each policy. The draw is keyed by the customer, not by where its rows come in a
+    policy's outcomes, so the same stream in another order gives the same CIs."""
+    outcomes, labels = _micro_stream()
+    shuffled = [outcomes[i] for i in (3, 0, 4, 2, 1)]
+    assert evaluate_policy(shuffled, labels, kb_hypotheses=KB_V1, config=CONFIG) == evaluate_policy(
+        outcomes, labels, kb_hypotheses=KB_V1, config=CONFIG
+    )
+
+
 def test_the_bootstrap_resamples_customers_not_payments() -> None:
     """A customer's payments move together: with one customer whose frauds are all stopped and
     one whose frauds all execute, a replicate's recall can only be 0, ½ or 1."""
