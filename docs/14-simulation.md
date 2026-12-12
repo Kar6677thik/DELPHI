@@ -788,11 +788,12 @@ transaction, with T the job's now:
   story's due transfers unmoved. Any older backlog (a stopped worker's) is left to `SIM_TICK` at
   its batch pace (§8), so the catch-up is bounded by the story's accounts, not by the backlog,
   and a long backlog can't make the story's transaction long while it holds the tick's lock.
-  One exception keeps the stored balances in time order: the catch-up also moves every open row
-  due before the story's earliest one that credits an account one of its rows credits, oldest
-  first (#481). In practice that's a bank's cash-out account, which every ring shares, and it
-  matters only when one of the story's cash-outs is already due (a seed override, or a slow
-  tick). Such an older row debits another ring's mule ahead of that mule's own queued rows, so
+  One exception keeps the stored balances in time order: for each account a credit of the
+  story's that is due now goes to, the catch-up also moves every open row crediting that account
+  that is due before the latest such credit, oldest first (#481). In practice that's a bank's
+  cash-out account, which every ring shares, and it matters only when one of the story's
+  cash-outs is already due (a seed override, or a slow tick). With none due, it moves nothing
+  more. Such an older row debits another ring's mule ahead of that mule's own queued rows, so
   if the credit it forwards hasn't moved yet, it moves only what the mule holds.
 - **No chase starts** (doc 10 §1, §5 step 8): an investigator starts one from the complaint.
 - **Once per seed:** S-3 refuses to run again before a demo reset. A second run would date
