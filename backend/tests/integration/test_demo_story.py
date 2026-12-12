@@ -56,6 +56,7 @@ from delphi.probes.api import (
     passive_executor,
     passive_fetchers,
 )
+from delphi.probes.classifiers import SessionBehaviourObs
 from delphi.sim import api as bank
 from delphi.sim.background import LIVE_ORIGIN, submit_orphans
 from delphi.sim.bank import payments
@@ -65,7 +66,7 @@ from delphi.sim.jobs import register_sim_jobs
 from delphi.sim.payments import PaymentStatus
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.phone import initiate_payment
-from delphi.sim.response_models import load_response_models
+from delphi.sim.response_models import ResponseModels, load_response_models
 from delphi.sim.stories import DemoStoryJob, _write_truth, register_story_job, stage
 from delphi.sim.truth import payment_truth, scenario_instances
 
@@ -255,6 +256,40 @@ def test_s2_autoplay_releases_after_the_biometric(seeded: Bank, kb: KnowledgeBas
         payment = bank.get_payment(s, UUID(result["payment_id"]))
     assert payment is not None and payment.status == "EXECUTED"
     assert payment.amount_paise == 180_000 * 100 and payment.channel == "UPI_PUSH"
+
+
+def test_s2_still_releases_when_a_passive_probe_times_out(
+    seeded: Bank, kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#473: a passive probe that misses its timeout (a busy machine) has no update, and the
+    planner then asks Arjun a cooling-off too. His script answers it (he waits it out), so S-2
+    still releases. The response model's draw is forced to its worst outcome, which held S-2:
+    only the script can answer this cooling-off."""
+
+    def timed_out(self: SimSessionTelemetry, request: object) -> SessionBehaviourObs:
+        raise TimeoutError("the adapter missed passive_adapter_timeout_ms")
+
+    def worst(self: ResponseModels, rng: object, scenario: object, probe: str, **kw: object) -> str:
+        if probe == "COOLING_OFF":
+            return "PERSISTED_OR_ESCALATED"
+        return drawn(self, rng, scenario, probe, **kw)  # type: ignore[arg-type]
+
+    drawn = ResponseModels.sample_answer
+    monkeypatch.setattr(SimSessionTelemetry, "session_behaviour", timed_out)
+    monkeypatch.setattr(ResponseModels, "sample_answer", worst)
+    guardian, customer = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    guardian.start()
+    try:
+        job = _run_story(seeded, guardian, customer, story="S2", mode="autoplay")
+        assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+        decided = _decided(seeded, UUID(job["result"]["session_id"]))
+    finally:
+        guardian.stop()
+    passive = {r.probe_key: r.status for r in _runs(seeded, decided["id"], "PASSIVE")}
+    assert passive["SESSION_BEHAVIOUR"] == "ERROR"
+    active = {r.probe_key: r.outcome for r in _runs(seeded, decided["id"], "ACTIVE")}
+    assert active.get("COOLING_OFF") == "WAITED_NORMALLY"  # the script's, not the draw's
+    assert decided["decision"] == "RELEASE"
 
 
 MAX_TICKS = 30  # Poisson(0.5) background payments a tick: none at all in 30 is e^-15

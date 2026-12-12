@@ -263,8 +263,27 @@ in `evaluation/config.yaml`:
   - *one feedback pass*: cheaper, but its decisions would not match its releases.
 
   Then a payer with a released hold and a later payment the balance can no longer fund is short
-  in the replay and in the ledger alike. A released hold still adds nothing to the payee's
-  earlier payments in later views (`payee_earlier_payments`); that is a separate gap.
+  in the replay and in the ledger alike.
+
+  **A known gap, kept (#472).** A released hold adds nothing to the payee's earlier payments in
+  later views (`payee_earlier_payments`, `payee_earlier_customers`), though the live adapter
+  counts a RELEASED payment. Only DELPHI's BENEFICIARY_INTEL reads them. Counting them could only
+  move a payee from `CLEAN_UNKNOWN` to `CLEAN_KNOWN_ENTITY`, and a cleaner payee only makes DELPHI
+  more permissive. So the gap errs on the careful side: it never releases a payment that counting
+  them would hold.
+
+  Its size was measured on `eval`'s settings at 4,000 customers, on 5e94f26 (after #469). Each
+  decision's payee history was recounted as the live adapter counts it: a released hold counts
+  once its case released it, at its initiation time, and its payer counts once.
+  - Of DELPHI's 85,091 decisions, 1,298 (1.5%) came after a released hold to the same payee.
+  - On 2 of those (0.002% of all decisions), BENEFICIARY_INTEL's outcome would change.
+  - Both were RELEASE decisions on `GENUINE_ROUTINE` payments, so no hold, decline or fraud
+    outcome moves. At most, DELPHI is slightly more careful on a payment it releases anyway.
+
+  The script is on #472. Closing the gap (option 1) means counting released holds in the
+  replay's `paid_into` and setting `Delphi.reads_money`, which runs DELPHI's long replay to a
+  fixed point too. That is the fix if the probe ever reads anything a payee's inflow can make
+  less clean.
 - **Labels:** every disposition gives an `INVESTIGATOR_DISPOSITION` label, and a coercion or
   denial answer gives an `OUTREACH_CONFIRMED` label. Both are known when the case is disposed,
   in every policy: the baselines' coverage is limited by their backlog.

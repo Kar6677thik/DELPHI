@@ -117,6 +117,9 @@ stories:
     answers:
       - {probe: BIOMETRIC_STEP_UP, answer: MATCH, after_s: 2}       # gap: 2 s
       - {probe: PURPOSE_QUESTION, answer: MEDICAL, after_s: 5}
+      # Asked only when a passive probe misses its timeout: Arjun waits it out, so S-2 releases
+      # whichever passive probes land (#473). It arrives at its deadline, as a drawn one does.
+      - {probe: COOLING_OFF, answer: WAITED_NORMALLY}
   S3:   # docs/14 §6, docs/21 ENG-S3
     customer: RAVI
     payee: RING_7
