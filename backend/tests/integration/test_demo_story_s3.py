@@ -24,6 +24,7 @@ from delphi.platform.locks import SIM_TICK_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
 from delphi.sim.bank import accounts, complaints, ledger_entries, payments, sim_schedule
+from delphi.sim.forwarding import CASH_OUT
 from delphi.sim.payments import cancel_payment
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
@@ -356,6 +357,25 @@ def test_s3_waits_for_a_tick_in_flight_then_catches_up(seeded: Bank) -> None:  #
             )
         ).scalar_one()
     assert left == 0
+
+
+def test_s3_moves_no_cash_out_when_it_commits(seeded: Bank) -> None:  # noqa: F811
+    """#481 review: S-3 catches up on its own rows only, so a cash-out of its own moved then could
+    credit a bank's shared cash-out account before an older one still in the backlog, and that
+    account's stored balances would be out of time order. The money reaches cash-out only after
+    a dwell at every layer of Ring-7, far longer than the story's 10 minutes, and the draws are
+    the seed's, so no cash-out of S-3's is due when it commits (the demo seed's S-3 has none)."""
+    t0 = seeded.clock.now()
+    job = run_s3(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    own = _transfers(job["id"], job["result"]["transfers_scheduled"])
+    with seeded.owner.connect() as conn:
+        rows = conn.execute(
+            select(sim_schedule.c.due_at, sim_schedule.c.payload).where(sim_schedule.c.id.in_(own))
+        ).all()
+    due = [r for r in rows if r.due_at <= t0]
+    assert due  # the catch-up has rows to move
+    assert all(r.payload["channel"] != CASH_OUT for r in due)
 
 
 def test_s3_moves_only_its_own_transfers_and_leaves_a_backlog_to_the_tick(
