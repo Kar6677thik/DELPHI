@@ -56,7 +56,7 @@ from delphi.sim.api import (
 )
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
-from delphi.sim.forwarding import Forwarder, plan_flows
+from delphi.sim.forwarding import Forwarder, Hop, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
@@ -394,12 +394,34 @@ def release(
             created_at=at,
         )
     )
-    # The tick's step 1 now, for this run's own transfers only, so those due before T have
-    # moved (docs/14 §8). An older backlog (a stopped worker's) stays with SIM_TICK at its batch
-    # pace: the loop is bounded by the story's hops, not by the backlog (#401).
-    while len(advance_transfers(conn, clock, held=held, only=scheduled)) == BATCH:
+    # The tick's step 1 now, for this run's own transfers, so those due before T have moved
+    # (docs/14 §8). An older backlog (a stopped worker's) stays with SIM_TICK at its batch pace:
+    # the loop is bounded by the story's accounts, not by the backlog (#401). Only the older rows
+    # that credit an account the story credits move with it, oldest first, so that account's
+    # stored balances stay in time order: every ring shares one cash-out account per bank (#481).
+    only = [*scheduled, *_older_credits(conn, hops)]
+    while len(advance_transfers(conn, clock, held=held, only=only)) == BATCH:
         pass
     return result
+
+
+def _older_credits(conn: Connection, hops: Sequence[Hop]) -> list[UUID]:
+    """The open TRANSFER rows due before the story's earliest one that credit an account one of
+    its rows credits (in practice, a bank's shared cash-out account)."""
+    if not hops:
+        return []
+    s = sim_schedule.c
+    credited = sorted({str(hop.payee) for hop in hops})
+    return list(
+        conn.execute(
+            select(s.id).where(
+                s.kind == TRANSFER,
+                s.done_at.is_(None),
+                s.due_at < min(hop.at for hop in hops),
+                s.payload["payee_account_id"].astext.in_(credited),
+            )
+        ).scalars()
+    )
 
 
 @dataclass(frozen=True, slots=True)

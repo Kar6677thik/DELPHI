@@ -5,7 +5,8 @@ onward transfers, and the complaint at T. No chase starts: an investigator start
 from __future__ import annotations
 
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
+from itertools import pairwise
 from typing import Any
 from uuid import UUID, uuid4, uuid5
 
@@ -23,8 +24,10 @@ from delphi.platform.jobs import Job, JobContext, JobRegistry, JobStatus, JobTyp
 from delphi.platform.locks import SIM_TICK_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
+from delphi.sim import stories
 from delphi.sim.bank import accounts, complaints, ledger_entries, payments, sim_schedule
-from delphi.sim.forwarding import CASH_OUT
+from delphi.sim.forwarding import CASH_OUT, Forwarder
+from delphi.sim.generator_config import load_generator_config
 from delphi.sim.payments import cancel_payment
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.personas import PersonaManifest, load_manifest
@@ -360,11 +363,11 @@ def test_s3_waits_for_a_tick_in_flight_then_catches_up(seeded: Bank) -> None:  #
 
 
 def test_s3_moves_no_cash_out_when_it_commits(seeded: Bank) -> None:  # noqa: F811
-    """#481 review: S-3 catches up on its own rows only, so a cash-out of its own moved then could
-    credit a bank's shared cash-out account before an older one still in the backlog, and that
-    account's stored balances would be out of time order. The money reaches cash-out only after
-    a dwell at every layer of Ring-7, far longer than the story's 10 minutes, and the draws are
-    the seed's, so no cash-out of S-3's is due when it commits (the demo seed's S-3 has none)."""
+    """#481 review: with the shipped config no cash-out of S-3's is due when it commits, so its
+    catch-up credits no shared cash-out account. The money reaches cash-out only after a dwell
+    at every layer of Ring-7, far longer than the story's 10 minutes, and the draws are the
+    seed's (the demo seed's S-3 has no cash-out). When one is due, the next test's rule
+    applies."""
     t0 = seeded.clock.now()
     job = run_s3(seeded)
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
@@ -376,6 +379,105 @@ def test_s3_moves_no_cash_out_when_it_commits(seeded: Bank) -> None:  # noqa: F8
     due = [r for r in rows if r.due_at <= t0]
     assert due  # the catch-up has rows to move
     assert all(r.payload["channel"] != CASH_OUT for r in due)
+
+
+class _Later:
+    """A clock running ``by`` ahead: S-3's catch-up as a slow tick or a custom seed can leave
+    it, with cash-outs of its own due (#481 review)."""
+
+    def __init__(self, clock: Any, by: timedelta) -> None:
+        self.clock, self.by = clock, by
+
+    def now(self) -> datetime:
+        return self.clock.now() + self.by
+
+
+def _in_time_order(bank: Bank, account: UUID) -> bool:
+    """Every stored balance is the one before it plus the entry's own move, in time order."""
+    with bank.owner.connect() as conn:
+        entries = conn.execute(
+            select(ledger_entries.c.delta_paise, ledger_entries.c.balance_after_paise)
+            .where(ledger_entries.c.account_id == account)
+            .order_by(ledger_entries.c.at, ledger_entries.c.id)
+        ).all()
+    return all(
+        before.balance_after_paise + entry.delta_paise == entry.balance_after_paise
+        for before, entry in pairwise(entries)
+    )
+
+
+def test_s3_moves_an_older_credit_to_its_cash_out_account_first(
+    seeded: Bank,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#481 review: every ring shares one cash-out account per bank. A cash-out of S-3's that is
+    due when it commits moves with every older queued credit to the same account, oldest first,
+    so that account's stored balances stay in time order. An older row to an account S-3 does
+    not credit stays with the tick."""
+    generator = load_generator_config()
+    t0 = seeded.clock.now()
+    sinks = Forwarder(generator, [], {}, seed=generator.profiles["test"].seed, start=t0)
+    cash_out = [a.id for a in sinks.cash_accounts.values()]
+    manifest = _manifest(seeded)
+    ring = {a for layer in manifest.rings["RING_7"] for a in layer}
+    taken = ring | set(cash_out) | {manifest.accounts["RAVI"]}
+    with seeded.owner.connect() as conn:
+        assert conn.execute(  # the history's cash-out accounts, the ones S-3 pays into
+            select(func.count()).where(accounts.c.id.in_(cash_out))
+        ).scalar_one() == len(cash_out)
+        payer, elsewhere = conn.execute(
+            select(accounts.c.id)
+            .where(accounts.c.id.not_in(taken), accounts.c.balance_paise >= 10_000)
+            .order_by(accounts.c.id)
+            .limit(2)
+        ).scalars()
+    older = {account: uuid4() for account in cash_out}
+    unrelated = uuid4()
+    with seeded.owner.begin() as conn:
+        conn.execute(
+            sim_schedule.insert(),
+            [
+                {
+                    "id": row_id,
+                    "due_at": t0 - timedelta(hours=1),  # before every row of the story's
+                    "kind": TRANSFER,
+                    "payload": {
+                        "payer_account_id": str(payer),
+                        "payee_account_id": str(payee),
+                        "amount_paise": 100,
+                        "channel": CASH_OUT if payee in older else "UPI_PUSH",
+                    },
+                    "created_at": t0 - timedelta(hours=2),
+                }
+                for payee, row_id in [*older.items(), (elsewhere, unrelated)]
+            ],
+        )
+    later = _Later(seeded.clock, timedelta(hours=2))
+    real = stories.advance_transfers
+    monkeypatch.setattr(
+        stories, "advance_transfers", lambda conn, _clock, **kw: real(conn, later, **kw)
+    )
+
+    job = run_s3(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    own = _transfers(job["id"], job["result"]["transfers_scheduled"])
+    with seeded.owner.connect() as conn:
+        rows = conn.execute(
+            select(sim_schedule.c.id, sim_schedule.c.payload, sim_schedule.c.done_at).where(
+                sim_schedule.c.id.in_([*own, *older.values(), unrelated])
+            )
+        ).all()
+    by_id = {r.id: r for r in rows}
+    moved_cash_outs = [
+        by_id[i] for i in own if by_id[i].payload["channel"] == CASH_OUT and by_id[i].done_at
+    ]
+    assert moved_cash_outs  # the later clock made a cash-out of S-3's due
+    credited = {UUID(r.payload["payee_account_id"]) for i in own for r in [by_id[i]]}
+    for account, row_id in older.items():  # moved with the story iff it credits the same account
+        assert (by_id[row_id].done_at is not None) == (account in credited)
+    assert by_id[unrelated].done_at is None  # the rest of the backlog is the tick's
+    for r in moved_cash_outs:
+        assert _in_time_order(seeded, UUID(r.payload["payee_account_id"]))
 
 
 def test_s3_moves_only_its_own_transfers_and_leaves_a_backlog_to_the_tick(
