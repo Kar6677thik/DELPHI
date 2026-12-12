@@ -147,8 +147,9 @@ class TrainSensingJob:
                 # current model stays ACTIVE. Deterministic, as above: the other kinds go on.
                 not_trained.append({"kind": kind.value, "reason": exc.detail})
                 log.warning("sensing.activation_refused", kind=kind.value, reason=exc.detail)
-                continue
-            stored.append(_summary(artifact))
+            else:
+                stored.append(_summary(artifact))
+            # After a refusal too: a worker that lost the job stops before the next kind.
             if not ctx.report((i + 1) / len(kinds)):
                 raise LeaseLostError(f"job {ctx.job.id} is no longer this worker's")
         return {

@@ -607,6 +607,9 @@ def promote_typology_draft(
     models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
+        # Before the models are read: a sensing model activating meanwhile then waits, and the
+        # check sees the models this promotion commits against (#464).
+        lifecycle_lock(session)
         row = promote_draft(
             session,
             platform.clock,

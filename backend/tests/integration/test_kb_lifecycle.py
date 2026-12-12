@@ -394,6 +394,40 @@ def test_a_prior_model_that_breaks_the_open_mass_sum_is_not_activated(
     assert _active_prior(env) == [activated.id]
 
 
+def test_a_draft_promotion_checks_a_prior_model_activated_while_it_waited(
+    env: Env,  # noqa: F811
+    as_user: Callable[[], TestClient],
+    candidate: UUID,  # noqa: F811
+) -> None:
+    """#476 review: with a MULE scorer ACTIVE, the draft's typology (0.5) is the only KB-only
+    one, so it passes; a PRIOR model without APP_INVESTMENT passes on its own too. Together they
+    are 1.0. The promotion waits for the activation, then reads the models it commits against,
+    so it is refused rather than passing against the old PRIOR."""
+    _activate_mule_scorer(env)
+    editor = as_user()
+    _backtested(env, editor, candidate, share=None)
+    version_id = _shadow(editor, candidate).json()["shadow_kb_version_id"]
+    _evaluations(env, version_id, MINIMUM)
+    approver = as_user()
+    results: list[Any] = []
+    racer = threading.Thread(
+        target=lambda: results.append(_post(approver, f"{DRAFTS}/{candidate}/promote"))
+    )
+    with env.sessions.begin() as s:  # holds the lifecycle lock until it commits
+        narrow = _prior_model(env, "GENUINE", "ATO", "APP_DIGITAL_ARREST")
+        activated = store_artifact(s, env.clock, narrow, dataset_id=None, job_id=None)
+        racer.start()
+        assert _waiting_on_lifecycle_lock(env), "the promotion did not wait for the lock"
+    racer.join(10)
+    [answer] = results
+    assert answer.status_code == 422 and answer.json()["code"] == "KB_VALIDATION_FAILED"
+    assert "APP_INVESTMENT" in answer.json()["detail"]
+    assert _active_prior(env) == [activated.id]
+    with env.sessions() as s:
+        active = active_version(s)
+    assert active is not None and active.id == env.kb_version_id
+
+
 def test_a_rollback_that_breaks_the_open_mass_sum_is_refused(
     env: Env,  # noqa: F811
     as_user: Callable[[], TestClient],
