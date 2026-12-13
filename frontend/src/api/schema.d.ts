@@ -268,13 +268,16 @@ export interface paths {
         put?: never;
         /**
          * Run Story
-         * @description Queue a `DEMO_STORY` job for S1, S2 or S3 (202 with the job). Its result names the
-         *     story's customer and, for S1 and S2, in `autoplay` the payment and its WORKER session, in
-         *     `interactive` the `payment` to pay from the mock phone. For S3, in either mode, it names the
-         *     payments released 10 minutes earlier and the complaint filed now; no chase starts until an
-         *     investigator starts one. 422 for S4 (a later release) or an unknown mode; 409
+         * @description Queue a `DEMO_STORY` job (202 with the job). Its result names the story's customer
+         *     and, for S1 and S2, in `autoplay` the payment and its WORKER session, in `interactive` the
+         *     `payment` to pay from the mock phone. For S3, in either mode, it names the payments
+         *     released 10 minutes earlier and the complaint filed now; no chase starts until an
+         *     investigator starts one. For S4, in either mode, the next step the KB's state calls for
+         *     (`step`: VICTIMS, SHADOW or FRESH) and its `customer_ids`, `payment_ids` and
+         *     `session_ids` (docs/14 §10). 422 for an unknown story or mode; 409
          *     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
-         *     earlier S3 run is in flight or its payments are still in the bank (once per seed); 503
+         *     earlier S3 run is in flight or its payments are still in the bank (once per seed), and for
+         *     S4 while a step is in flight or its victims have paid already (its next step VICTIMS); 503
          *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
          *     and S2 interactive) while this process has no Guardian runner.
          */

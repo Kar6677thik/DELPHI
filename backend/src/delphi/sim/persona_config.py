@@ -39,6 +39,18 @@ class PersonaCustomer(_Frozen):
 class S4Victims(_Frozen):
     count: int = Field(ge=0)
     key_prefix: str
+    interval_s: float = Field(ge=0)
+    shadow_sessions: int = Field(ge=0)
+    shadow_refunds: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _refunds(self) -> S4Victims:
+        if self.shadow_refunds > min(self.shadow_sessions, self.count):
+            raise ValueError("s4_victims: more shadow refunds than shadow sessions or victims")
+        return self
+
+    def victim_keys(self) -> tuple[str, ...]:
+        return tuple(f"{self.key_prefix}_{n:02d}" for n in range(1, self.count + 1))
 
 
 class PersonaRing(_Frozen):
@@ -147,11 +159,7 @@ class PersonaConfig(_Frozen):
     @property
     def keys(self) -> tuple[str, ...]:
         """Every persona customer's key, the S-4 victims included, in generation order."""
-        victims = self.s4_victims
-        return (
-            *(c.key for c in self.customers),
-            *(f"{victims.key_prefix}_{n:02d}" for n in range(1, victims.count + 1)),
-        )
+        return (*(c.key for c in self.customers), *self.s4_victims.victim_keys())
 
 
 def load_persona_config(path: Path = PERSONA_CONFIG_FILE) -> PersonaConfig:

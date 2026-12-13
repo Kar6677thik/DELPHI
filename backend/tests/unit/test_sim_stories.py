@@ -14,13 +14,14 @@ from delphi.sim.scenarios import ScenarioType
 from delphi.sim.stories import StoryParams, even_split, scripted_steps
 
 
-def test_s1_to_s3_run_in_either_mode() -> None:
+def test_s1_to_s4_run_in_either_mode() -> None:
     assert StoryParams.of({"story": "S2", "mode": "autoplay"}) == StoryParams("S2", "autoplay")
     assert StoryParams.of({"story": "S3", "mode": "interactive"}) == StoryParams(
         "S3", "interactive"
     )
+    assert StoryParams.of({"story": "S4", "mode": "autoplay"}) == StoryParams("S4", "autoplay")
     for params, message in (
-        ({"story": "S4", "mode": "autoplay"}, "story must be"),
+        ({"story": "S5", "mode": "autoplay"}, "story must be"),
         ({"story": "S1", "mode": "replay"}, "mode must be"),
         ({}, "story must be"),
     ):
