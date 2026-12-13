@@ -470,24 +470,24 @@ def _queue(bank: Bank, payer: UUID, rows: list[tuple[UUID, UUID, datetime]]) -> 
         )
 
 
-def test_s3_moves_an_older_credit_to_its_cash_out_account_first(
+def test_s3_moves_the_whole_due_backlog_when_an_older_credit_shares_its_account(
     seeded: Bank,  # noqa: F811
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """#481 review: every ring shares one cash-out account per bank. A credit of S-3's that is
-    due when it commits moves with every older queued credit to the same account, oldest first,
-    so that account's stored balances stay in time order. That holds per account and per due
-    credit, so a queued credit between two of the story's moves too; a queued credit later than
-    the story's last due credit to that account, or to an account it doesn't credit, stays with
-    the tick."""
+    """#481 review: every ring shares one cash-out account per bank. When a credit of S-3's is
+    due as it commits and an older open row credits the same account (here queued cash-outs,
+    one before the story and others between its moves), the catch-up moves the whole due
+    backlog in the tick's order, so every account's stored balances stay in time order and no
+    row moves ahead of its payer's own queued credit. Rows not due yet stay with the tick."""
     t0 = seeded.clock.now()
     cash_out = _cash_out_accounts(seeded)
     payer, elsewhere = _outside(seeded, 2)  # elsewhere: credited by no row of the story's
-    minutes = [-60, *range(10, 111, 10)]  # before the story, then between and after its moves
+    minutes = [-60, *range(10, 111, 10), 180]  # before, between and after the story's moves
     queued = [(uuid4(), a, t0 + timedelta(minutes=m)) for a in cash_out for m in minutes]
     unrelated = uuid4()
     _queue(seeded, payer, [*queued, (unrelated, elsewhere, t0 - timedelta(hours=1))])
     later = _Later(seeded.clock, timedelta(hours=2))  # S-3's catch-up as a slow one: cash-outs due
+    now = later.now()
     real = stories._catch_up
     monkeypatch.setattr(stories, "_catch_up", lambda conn, _clock, *a: real(conn, later, *a))
 
@@ -495,31 +495,33 @@ def test_s3_moves_an_older_credit_to_its_cash_out_account_first(
     assert job["status"] == JobStatus.SUCCEEDED, job["error"]
     own = _transfers(job["id"], job["result"]["transfers_scheduled"])
     mine = [row_id for row_id, _, _ in queued]
+    s = sim_schedule.c
     with seeded.owner.connect() as conn:
-        rows = conn.execute(
-            select(
-                sim_schedule.c.id,
-                sim_schedule.c.payload,
-                sim_schedule.c.due_at,
-                sim_schedule.c.done_at,
-            ).where(sim_schedule.c.id.in_([*own, *mine, unrelated]))
-        ).all()
-    by_id = {r.id: r for r in rows}
-    moved = [by_id[i] for i in own if by_id[i].done_at is not None]
-    last_credit: dict[UUID, datetime] = {}
-    for r in moved:
-        payee = UUID(r.payload["payee_account_id"])
-        last_credit[payee] = max(r.due_at, last_credit.get(payee, r.due_at))
-    assert set(cash_out) & set(last_credit)  # the later clock made a cash-out of S-3's due
-    for row_id in mine:  # moved with the story iff due before its last due credit to the account
-        r = by_id[row_id]
-        before = last_credit.get(UUID(r.payload["payee_account_id"]))
-        assert (r.done_at is not None) == (before is not None and r.due_at < before), r.due_at
-    first = min(r.due_at for r in moved)
-    assert any(by_id[i].done_at and by_id[i].due_at > first for i in mine)  # one between moves
-    assert any(by_id[i].done_at is None for i in mine)  # one after the story's last credit
-    assert by_id[unrelated].done_at is None  # the rest of the backlog is the tick's
-    for account in set(cash_out) & set(last_credit):
+        rows = {
+            r.id: r
+            for r in conn.execute(
+                select(s.id, s.payload, s.due_at, s.done_at).where(
+                    s.id.in_([*own, *mine, unrelated])
+                )
+            )
+        }
+        left_due = conn.execute(
+            select(func.count()).where(s.kind == TRANSFER, s.done_at.is_(None), s.due_at <= now)
+        ).scalar_one()
+    cash_outs = [rows[i] for i in own if rows[i].payload["channel"] == CASH_OUT]
+    due = [r for r in cash_outs if r.due_at <= now]
+    assert due and all(r.done_at for r in due)  # the later clock made cash-outs of S-3's due
+    assert any(  # an older queued credit to the same account, between the story's moves
+        rows[i].due_at > t0
+        and rows[i].due_at < r.due_at
+        and rows[i].payload["payee_account_id"] == r.payload["payee_account_id"]
+        for i in mine
+        for r in due
+    )
+    assert left_due == 0  # the whole due backlog moved, the unrelated row and the history's too
+    assert rows[unrelated].done_at is not None
+    assert all((rows[i].done_at is not None) == (rows[i].due_at <= now) for i in mine)
+    for account in [*cash_out, payer]:
         assert _in_time_order(seeded, account)
 
 

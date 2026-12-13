@@ -42,7 +42,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, and_, exists, func, or_, select
+from sqlalchemy import Connection, Engine, and_, exists, func, literal, or_, select, tuple_
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
@@ -401,42 +401,47 @@ def release(
 def _catch_up(
     conn: Connection, clock: Clock, held: HeldPaise, scheduled: Sequence[UUID], hops: Sequence[Hop]
 ) -> None:
-    """The tick's step 1 now, for this run's own transfers, so those due before T have moved
-    (docs/14 §8). An older backlog (a stopped worker's) stays with SIM_TICK at its batch pace
-    (#401), except the rows that must move first to keep an account's stored balances in time
-    order: those due before a credit of the story's that is due now, to the same account. Every
-    ring shares one cash-out account per bank (#481)."""
-    only = [*scheduled, *_older_credits(conn, hops, clock.now())]
+    """The tick's step 1 now, so the story's transfers due before T have moved (docs/14 §8).
+    Normally only its own rows: an older backlog (a stopped worker's) stays with SIM_TICK at its
+    batch pace (#401). But if an older open row credits an account that a credit of the story's
+    due now goes to (in practice a bank's shared cash-out account, with a seed override or a
+    slow tick), the story's rows alone would put that account's stored balances out of time
+    order, and that row alone could move less than it should, its payer's own incoming credit
+    still queued. Then the catch-up moves the whole due backlog in order, as the tick does
+    (#481 review). The shipped seeds never reach that case."""
+    own = list(zip(scheduled, hops, strict=True))
+    only = None if _older_credit_due(conn, own, clock.now()) else scheduled
     while len(advance_transfers(conn, clock, held=held, only=only)) == BATCH:
         pass
 
 
-def _older_credits(conn: Connection, hops: Sequence[Hop], now: datetime) -> list[UUID]:
-    """The open TRANSFER rows that credit an account before a credit of the story's to it that
-    is due at ``now``: per account, those due before its latest such credit. With no credit of
-    the story's due, none (#481 review)."""
-    latest: dict[str, datetime] = {}
-    for hop in hops:
+def _older_credit_due(conn: Connection, rows: Sequence[tuple[UUID, Hop]], now: datetime) -> bool:
+    """Whether an open TRANSFER row that isn't the story's credits an account before a credit of
+    the story's to it that is due at ``now``: before, in the tick's ``(due_at, id)`` order, the
+    latest such credit to that account."""
+    latest: dict[str, tuple[datetime, UUID]] = {}
+    for row, hop in rows:
         if hop.at <= now:
             payee = str(hop.payee)
-            latest[payee] = max(hop.at, latest.get(payee, hop.at))
+            latest[payee] = max((hop.at, row), latest.get(payee, (hop.at, row)))
     if not latest:
-        return []
+        return False
     s = sim_schedule.c
-    return list(
-        conn.execute(
-            select(s.id).where(
-                s.kind == TRANSFER,
-                s.done_at.is_(None),
-                or_(
-                    *(
-                        and_(s.payload["payee_account_id"].astext == payee, s.due_at < before)
-                        for payee, before in sorted(latest.items())
-                    )
-                ),
+    older = exists().where(
+        s.kind == TRANSFER,
+        s.done_at.is_(None),
+        s.id.not_in([row for row, _ in rows]),
+        or_(
+            *(
+                and_(
+                    s.payload["payee_account_id"].astext == payee,
+                    tuple_(s.due_at, s.id) < tuple_(literal(at), literal(row)),
+                )
+                for payee, (at, row) in sorted(latest.items())
             )
-        ).scalars()
+        ),
     )
+    return bool(conn.execute(select(older)).scalar_one())
 
 
 @dataclass(frozen=True, slots=True)
