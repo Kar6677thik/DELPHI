@@ -41,7 +41,15 @@ customers:
 
 # docs/14 §6, §8: 15 collect-refund victims created at seed time, with no history of the scam;
 # otherwise drawn like any customer.
-s4_victims: {count: 15, key_prefix: S4_VICTIM}
+s4_victims:
+  count: 15
+  key_prefix: S4_VICTIM
+  # The DEMO_STORY S4 runner (docs/14 §10): one victim's payment every interval_s; once the
+  # draft is in shadow, shadow_sessions mixed sessions (shadow_refunds of them collect-refund),
+  # so the demo shadow minimum (10) is met.
+  interval_s: 2
+  shadow_sessions: 12
+  shadow_refunds: 3
 
 rings:
   # S-1: "a freshly opened layer-1 mule account at XBK2, not yet listed", with phone FRI LOW,

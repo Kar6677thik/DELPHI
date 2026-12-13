@@ -93,7 +93,14 @@ from delphi.sensing.api import SensingInference
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.jobs import register_sensing_jobs
 from delphi.sensing.mule_scores import MuleSweepLimits
-from delphi.sim.api import PROFILES, dataset_exists, request_dataset, scripted_priors
+from delphi.sim.api import (
+    PROFILES,
+    S4Step,
+    dataset_exists,
+    request_dataset,
+    s4_step,
+    scripted_priors,
+)
 from delphi.sim.background import submit_orphans
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.dataset import generate_dataset
@@ -264,6 +271,12 @@ def _active_kb(platform: Platform) -> KnowledgeBase:
     if active is None:
         raise SettingsError("no ACTIVE KB version: run `delphi migrate` first (docs/07 §1)")
     return active.kb
+
+
+def _s4_step(platform: Platform) -> S4Step:
+    """Story S-4's next step, read when its job starts (docs/14 §10)."""
+    with platform.sessions() as session:
+        return s4_step(session)
 
 
 def _guardian_service(
@@ -493,6 +506,8 @@ def worker_registry(
         customer=customer,
         submit=guardian.submit,
         held=placed_lien_totals,
+        s4_step=partial(_s4_step, platform),
+        thresholds=kb.config.classifiers,
     )
     register_reset_job(
         registry,

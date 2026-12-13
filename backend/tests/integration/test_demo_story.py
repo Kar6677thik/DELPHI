@@ -563,14 +563,11 @@ def initialised(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(demo_router, "require_initialised", lambda _request: None)
 
 
-def test_the_endpoint_needs_demo_drive_and_a_runnable_story(seeded: Bank) -> None:
+def test_the_endpoint_needs_demo_drive_and_a_known_story(seeded: Bank) -> None:
     with _client(seeded, Role.VIEWER, simulation_enabled=True) as viewer:
         refused = viewer.post(f"{API}/S2/run", json={"mode": "autoplay"}, headers=_key())
         assert refused.status_code == 403
     with _client(seeded, Role.INVESTIGATOR, simulation_enabled=True) as client:
-        later = client.post(f"{API}/S4/run", json={"mode": "autoplay"}, headers=_key())
-        assert later.status_code == 422 and later.json()["code"] == "VALIDATION_FAILED"
-        assert "cannot be run yet" in later.json()["detail"]
         assert (
             client.post(f"{API}/S9/run", json={"mode": "autoplay"}, headers=_key()).status_code
             == 422
@@ -578,8 +575,9 @@ def test_the_endpoint_needs_demo_drive_and_a_runnable_story(seeded: Bank) -> Non
         bad_mode = client.post(f"{API}/S1/run", json={"mode": "replay"}, headers=_key())
         assert bad_mode.status_code == 422
         # the models are not trained in this bank: not initialised yet
-        early = client.post(f"{API}/S1/run", json={"mode": "autoplay"}, headers=_key())
-        assert early.status_code == 503 and early.json()["code"] == "NOT_INITIALISED"
+        for story in ("S1", "S4"):
+            early = client.post(f"{API}/{story}/run", json={"mode": "autoplay"}, headers=_key())
+            assert early.status_code == 503 and early.json()["code"] == "NOT_INITIALISED"
 
 
 def test_the_endpoint_needs_the_simulation_and_for_interactive_a_runner(
