@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import time
 from collections import Counter
-from datetime import timedelta
+from datetime import datetime, timedelta
 from uuid import UUID
 
 import pytest
@@ -15,7 +15,7 @@ from delphi.kb.model import ClassifierThresholds, KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
 from delphi.sim.export import canonical_export, canonical_tables, dataset_sha256
 from delphi.sim.generator_config import GeneratorConfig, LegacyPolicyConfig, load_generator_config
-from delphi.sim.history import IST, Payment
+from delphi.sim.history import IST, HistoryLedger, LedgerEntry, Payment
 from delphi.sim.labels import LabelSource, PaymentDecision
 from delphi.sim.legacy_policy import decide_b1, payee_is_new
 from delphi.sim.logins import device_prefix24
@@ -325,3 +325,40 @@ def test_nothing_starts_before_the_history(long_test: Dataset) -> None:
     assert all(login.at >= start for login in history.logins)
     assert all(p.added_at >= start for p in history.payees)
     assert all(d.first_seen_at >= start for d in history.devices)
+
+
+def test_the_ledger_is_derived_from_the_payments_as_the_pass_stored_it() -> None:
+    """#302: the history keeps no ledger entries. Each executed payment gives a debit then a
+    credit, in the history's order, each with the account's balance after the payment, starting
+    from the opening balances the end ones walk back to. A held payment moves nothing; a
+    self-transfer leaves the balance as it was on both entries."""
+    a, b, c = UUID(int=1), UUID(int=2), UUID(int=3)
+    t = datetime(2026, 5, 1, 4, 0, tzinfo=IST)
+
+    def paid(n: int, payer: UUID, payee: UUID, amount: int, status: str = "EXECUTED") -> Payment:
+        at = t + timedelta(minutes=n)
+        executed = at if status == "EXECUTED" else None
+        return Payment(
+            UUID(int=100 + n), payer, payee, amount, "UPI", at, None, status, "SIM", executed
+        )
+
+    payments = (
+        paid(1, a, b, 300),
+        paid(2, b, c, 9_999, status="HELD"),  # no money moves
+        paid(3, b, b, 50),  # to itself
+        paid(4, c, a, 70),
+    )
+    # Opening a=1,000, b=0, c=200: a pays 300 to b, b to itself, c pays 70 to a.
+    ledger = HistoryLedger(payments, {a: 770, b: 300, c: 130})
+    assert list(ledger) == [
+        LedgerEntry(a, UUID(int=101), -300, 700, t + timedelta(minutes=1)),
+        LedgerEntry(b, UUID(int=101), 300, 300, t + timedelta(minutes=1)),
+        LedgerEntry(b, UUID(int=103), -50, 300, t + timedelta(minutes=3)),
+        LedgerEntry(b, UUID(int=103), 50, 300, t + timedelta(minutes=3)),
+        LedgerEntry(c, UUID(int=104), -70, 130, t + timedelta(minutes=4)),
+        LedgerEntry(a, UUID(int=104), 70, 770, t + timedelta(minutes=4)),
+    ]
+    assert len(ledger) == 6 and ledger[0] == next(iter(ledger)) and ledger[-1] == list(ledger)[5]
+    with pytest.raises(IndexError):
+        ledger[6]
+    assert list(ledger) == list(ledger)  # read again: the same entries

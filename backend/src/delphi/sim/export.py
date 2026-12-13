@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from enum import Enum
@@ -47,7 +47,7 @@ def _rows(items: Iterable[DataclassInstance], key: Callable[[Row], Any]) -> list
     return sorted(({k: _value(v) for k, v in asdict(item).items()} for item in items), key=key)
 
 
-def dataset_records(dataset: Dataset) -> dict[str, list[DataclassInstance]]:
+def dataset_records(dataset: Dataset) -> dict[str, Sequence[DataclassInstance]]:
     """Every generated row, per `bank` / `sim_truth` table, in no particular order. Accounts
     carry their end-of-history balances; the live/eval window's undecided sessions join the
     history's payments, telemetry, logins and truth."""
@@ -76,7 +76,7 @@ def dataset_records(dataset: Dataset) -> dict[str, list[DataclassInstance]]:
         "sim_phone_risk": list(dataset.phone_risk),
         "sim_schedule": list(history.schedule),
         "payments": [*history.payments, *(window.payments if window else ())],
-        "ledger_entries": list(history.ledger),
+        "ledger_entries": history.ledger,  # derived as it is read (#302)
         "session_telemetry": [*history.telemetry, *(window.telemetry if window else ())],
         "login_events": [*history.logins, *(window.logins if window else ())],
         "crm_events": list(history.crm_events),
