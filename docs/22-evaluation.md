@@ -43,7 +43,9 @@ holds. So the fast policies' steps run while DELPHI is still replaying. They run
 not the workers, because building each policy's index and Chase ledger in its worker, next to
 the replay's pages, added about 8 GiB to the `eval` peak. A hold's evidence and outreach answer
 depend only on that hold, so the results are those of one oracle over every policy's holds,
-worked after all the replays.
+worked after all the replays. What every oracle reads alike, the reference window's transfers and
+the devices' fingerprints (`evidence.ReferenceWindow`), is built once per run, not per policy
+(#302).
 
 **Measured (#261, 4 cores, 15 GiB).** RSS and PSS are summed over the parent and its workers,
 sampled every 0.2 s during the replay.
@@ -77,6 +79,8 @@ an inherited object copies its page.
   `test`: a forked worker copies most of what it reads. Before the replay forks, the parent
   freezes its objects (`gc.freeze`) and builds one `ReplayBase` (stream, truth, events and the
   bank's history) that every policy's bank forks from, so the workers no longer walk the history.
+  It also holds each stream payment's OTP draw, the same for every policy, so no replay draws
+  it again (#302). At a tenth of `eval` the draws take 1.5 MiB, and the reference window 7.6 MiB.
 - **The runtime target is not met yet:** `eval` takes 63 minutes on Kaggle's 4 cores, about 40
   minutes on the server's if the 1.6× holds, against ≤ 30. Generation (914 s) and training
   (1,023 s) run on one core before the replay starts. The 4.5 GiB budget in step 1 is the

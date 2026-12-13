@@ -4,6 +4,7 @@ the customer, and identical outcomes for identical seeds."""
 
 from __future__ import annotations
 
+import copy
 import dataclasses
 from collections.abc import Sequence
 from datetime import UTC, datetime, timedelta
@@ -13,7 +14,15 @@ import pytest
 
 from delphi.evaluation.chase import policy_ledger
 from delphi.evaluation.outcomes import Decision, FinalStatus, PaymentOutcome
-from delphi.evaluation.replay import B1, BankState, Inflow, PolicyDecision, PolicyView, replay
+from delphi.evaluation.replay import (
+    B1,
+    BankState,
+    Inflow,
+    PolicyDecision,
+    PolicyView,
+    ReplayBase,
+    replay,
+)
 from delphi.evaluation.stream import eval_stream, otp_would_pass, stream_truth
 from delphi.kb.model import KnowledgeBase
 from delphi.platform.clock import VirtualClock
@@ -63,6 +72,23 @@ def test_b1_replays_identically_and_decides_every_payment(
         held = o.final_status is FinalStatus.HELD
         assert held == (o.decision is Decision.HOLD_FOR_REVIEW) == (o.held_at is not None)
         assert o.probes == () and o.dd_pack_complete is None  # B1 asks nothing, builds no pack
+
+
+def test_the_otp_draws_made_once_give_every_replay_the_same_outcomes(
+    dataset: Dataset, kb: KnowledgeBase, models: ResponseModels
+) -> None:
+    """#302: a base built with the run's seed and models draws each stream payment's OTP once,
+    for every policy. A replay from it gives the outcomes of a replay that draws its own; with
+    another seed or other models it draws its own."""
+    drawn = ReplayBase.of(dataset, seed=SEED, models=models)
+    assert drawn.otp is not None and len(drawn.otp.passes) == len(eval_stream(dataset))
+    own = replay(dataset, _b1(kb), seed=SEED, models=models)
+    assert replay(drawn, _b1(kb), seed=SEED, models=models) == own
+    other = replay(dataset, _b1(kb), seed=SEED + 1, models=models)
+    assert [o.otp_would_pass for o in other] != [o.otp_would_pass for o in own]  # seed matters
+    assert replay(drawn, _b1(kb), seed=SEED + 1, models=models) == other
+    assert replay(drawn, _b1(kb), seed=SEED, models=copy.copy(models)) == own
+    assert ReplayBase.of(dataset).otp is None  # no seed or models: no draws
 
 
 class _Recorder:
