@@ -42,7 +42,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, exists, func, select
+from sqlalchemy import Connection, Engine, and_, exists, func, literal, or_, select, tuple_
 
 from delphi.platform.clock import Clock
 from delphi.platform.jobs import JobContext, JobRegistry, JobStatus, JobType
@@ -56,7 +56,7 @@ from delphi.sim.api import (
 )
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
-from delphi.sim.forwarding import Forwarder, plan_flows
+from delphi.sim.forwarding import Forwarder, Hop, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.payments import PaymentStatus, apply_guardian_decision
@@ -358,8 +358,10 @@ def release(
         ):
             raise ValueError(f"story {name}: the persona cannot fund its payment")
     _write_truth(conn, story, name, payment_ids[0], at, more=payment_ids[1:], started_at=paid_at)
+    scheduled: list[UUID] = []
     for n, hop in enumerate(hops):
         row_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}")
+        scheduled.append(row_id)
         payload = {
             "payer_account_id": str(hop.payer),
             "payee_account_id": str(hop.payee),
@@ -392,11 +394,54 @@ def release(
             created_at=at,
         )
     )
-    # The tick's step 1 now, so the transfers due before T have moved (docs/14 §8); a backlog
-    # older than them moves first, as the tick would move it.
-    while len(advance_transfers(conn, clock, held=held)) == BATCH:
-        pass
+    _catch_up(conn, clock, held, scheduled, hops)
     return result
+
+
+def _catch_up(
+    conn: Connection, clock: Clock, held: HeldPaise, scheduled: Sequence[UUID], hops: Sequence[Hop]
+) -> None:
+    """The tick's step 1 now, so the story's transfers due before T have moved (docs/14 §8).
+    Normally only its own rows: an older backlog (a stopped worker's) stays with SIM_TICK at its
+    batch pace (#401). But if an older open row credits an account that a credit of the story's
+    due now goes to (in practice a bank's shared cash-out account, with a seed override or a
+    slow tick), the story's rows alone would put that account's stored balances out of time
+    order, and that row alone could move less than it should, its payer's own incoming credit
+    still queued. Then the catch-up moves the whole due backlog in order, as the tick does
+    (#481 review). The shipped seeds never reach that case."""
+    own = list(zip(scheduled, hops, strict=True))
+    only = None if _older_credit_due(conn, own, clock.now()) else scheduled
+    while len(advance_transfers(conn, clock, held=held, only=only)) == BATCH:
+        pass
+
+
+def _older_credit_due(conn: Connection, rows: Sequence[tuple[UUID, Hop]], now: datetime) -> bool:
+    """Whether an open TRANSFER row that isn't the story's credits an account before a credit of
+    the story's to it that is due at ``now``: before, in the tick's ``(due_at, id)`` order, the
+    latest such credit to that account."""
+    latest: dict[str, tuple[datetime, UUID]] = {}
+    for row, hop in rows:
+        if hop.at <= now:
+            payee = str(hop.payee)
+            latest[payee] = max((hop.at, row), latest.get(payee, (hop.at, row)))
+    if not latest:
+        return False
+    s = sim_schedule.c
+    older = exists().where(
+        s.kind == TRANSFER,
+        s.done_at.is_(None),
+        s.id.not_in([row for row, _ in rows]),
+        or_(
+            *(
+                and_(
+                    s.payload["payee_account_id"].astext == payee,
+                    tuple_(s.due_at, s.id) < tuple_(literal(at), literal(row)),
+                )
+                for payee, (at, row) in sorted(latest.items())
+            )
+        ),
+    )
+    return bool(conn.execute(select(older)).scalar_one())
 
 
 @dataclass(frozen=True, slots=True)
