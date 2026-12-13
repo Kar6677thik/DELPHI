@@ -446,6 +446,21 @@ def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Even
 
 
 @dataclass(frozen=True, slots=True)
+class OtpDraws:
+    """Each stream payment's ``otp_would_pass`` for one seed and one set of response models:
+    the same for every policy, so drawn once, before the workers fork, not in every replay
+    (#302)."""
+
+    seed: int
+    models: ResponseModels
+    passes: Mapping[UUID, bool]
+
+    def of_run(self, seed: int, models: ResponseModels) -> Mapping[UUID, bool] | None:
+        """The draws, if they were drawn for this seed and these models."""
+        return self.passes if seed == self.seed and models is self.models else None
+
+
+@dataclass(frozen=True, slots=True)
 class ReplayBase:
     """What every policy's replay starts from, built once (#302). Built in the parent before
     the replay workers fork, it is shared by them: a worker that built its own walked the whole
@@ -456,17 +471,30 @@ class ReplayBase:
     truth: Mapping[UUID, PaymentTruth]
     bank: BankState
     events: tuple[_Event, ...]  # in the order the replay takes them
+    otp: OtpDraws | None = None
 
     @staticmethod
-    def of(dataset: Dataset) -> ReplayBase:
+    def of(
+        dataset: Dataset, *, seed: int | None = None, models: ResponseModels | None = None
+    ) -> ReplayBase:
+        """Given the run's ``seed`` and ``models``, the OTP draws are made here too."""
         stream = eval_stream(dataset)
         # The replay only takes events, never adds one, so their sorted order is the heap's.
         events = tuple(sorted(pending_events(dataset, stream)))
+        truth = stream_truth(dataset)
+        otp = None
+        if seed is not None and models is not None:
+            passes = {
+                i.payment.id: otp_would_pass(seed, models, i.payment.id, truth[i.payment.id])
+                for i in stream
+            }
+            otp = OtpDraws(seed, models, passes)
         return ReplayBase(
             dataset.population.history_end,
-            stream_truth(dataset),
+            truth,
             BankState.at_history_end(dataset).fork(),
             events,
+            otp,
         )
 
 
@@ -485,6 +513,7 @@ def replay(
     on its own fork of its bank."""
     base = dataset if isinstance(dataset, ReplayBase) else ReplayBase.of(dataset)
     truth = base.truth
+    otp = base.otp.of_run(seed, models) if base.otp is not None else None
     bank = base.bank.fork()
     clock = VirtualClock(base.history_end)
     outcomes: list[PaymentOutcome] = []
@@ -515,7 +544,7 @@ def replay(
             )
 
         decided = policy.decide(view, ask)
-        outcome = _outcome(bank, view, decided, truth, seed=seed, models=models)
+        outcome = _outcome(bank, view, decided, truth, seed=seed, models=models, otp=otp)
         if outcome.final_status is FinalStatus.HELD:
             held.add(outcome.payment_id)
         outcomes.append(outcome)
@@ -530,6 +559,7 @@ def _outcome(
     *,
     seed: int,
     models: ResponseModels,
+    otp: Mapping[UUID, bool] | None = None,
 ) -> PaymentOutcome:
     t = truth[view.payment_id]
     decision = decided.decision
@@ -549,7 +579,11 @@ def _outcome(
         vulnerable=view.vulnerable,
         amount_paise=view.amount_paise,
         scenario=t.scenario,
-        otp_would_pass=otp_would_pass(seed, models, view.payment_id, t),
+        otp_would_pass=(
+            otp_would_pass(seed, models, view.payment_id, t)
+            if otp is None
+            else otp[view.payment_id]
+        ),
         decision=decision,
         decided_at=decided.decided_at,
         final_status=status,

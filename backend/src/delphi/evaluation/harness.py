@@ -110,7 +110,7 @@ def run_and_finish[T](
     names = [p.name for p in policies]
     if len(set(names)) != len(names):
         raise ValueError("policy names must be unique")
-    base = ReplayBase.of(dataset)
+    base = ReplayBase.of(dataset, seed=seed, models=models)  # with the OTP draws (#302)
     by_name = {p.name: p for p in policies}
 
     def again_for(name: str) -> Again | None:

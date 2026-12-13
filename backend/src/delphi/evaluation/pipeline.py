@@ -45,7 +45,7 @@ from delphi.engine import CompiledProfile, compile_profile
 from delphi.evaluation.chase import chase_policy, chase_world, history_tail
 from delphi.evaluation.config import EvaluationConfig
 from delphi.evaluation.delphi_policy import Delphi
-from delphi.evaluation.evidence import build_oracle
+from delphi.evaluation.evidence import ReferenceWindow, build_oracle
 from delphi.evaluation.harness import WORKERS, Again, run_and_finish
 from delphi.evaluation.metrics import Estimate, evaluate_policy
 from delphi.evaluation.outcomes import FinalStatus, LabelRecord, PaymentOutcome
@@ -166,13 +166,21 @@ class _Finish:
     payments: Mapping[UUID, Payment]  # the stream's payments, by id
     tail: tuple[LedgerMove, ...]  # the history's last ledger entries (``history_tail``)
     labels: LabelConfig
+    reference: ReferenceWindow  # every policy's oracle reads it alike: built once (#302)
 
     def settle(
         self, name: str, outcomes: tuple[PaymentOutcome, ...]
     ) -> tuple[list[PaymentOutcome], list[LabelRecord]]:
         """Steps 4–5: the policy's holds worked through its queue, and settled."""
         held = {o.payment_id for o in outcomes if o.decision in QUEUED_DECISIONS}
-        oracle = build_oracle(self.dataset, self.kb, self.models, seed=self.seed, payments=held)
+        oracle = build_oracle(
+            self.dataset,
+            self.kb,
+            self.models,
+            seed=self.seed,
+            payments=held,
+            reference=self.reference,
+        )
         prior = sensing_prior(self.guardian, self.sensing)
         investigate, order = investigation(
             name, self.case, self.kb, oracle, self.config, seed=self.seed
@@ -295,6 +303,7 @@ def evaluate_dataset(
         payments,
         tuple(history_tail(dataset)),
         load_label_config(),
+        ReferenceWindow.of(dataset),
     )
     finished = run_and_finish(dataset, chosen, finish, seed=seed, models=models, workers=workers)
     return Evaluation(
