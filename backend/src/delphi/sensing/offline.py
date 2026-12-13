@@ -79,6 +79,45 @@ def _frame(conn: Connection, query: Select[Any]) -> pd.DataFrame:
     return _normalised(pd.DataFrame(result.fetchall(), columns=list(result.keys())))
 
 
+# A UUID's text is 8-4-4-4-12 lowercase hex digits: where each of its 32 digits goes.
+_HEX_DIGITS = np.frombuffer(b"0123456789abcdef", dtype=np.uint8)
+_DIGIT_AT = np.array([*range(8), *range(9, 13), *range(14, 18), *range(19, 23), *range(24, 36)])
+
+
+def _uuid_strings(ids: Sequence[UUID]) -> list[str]:
+    """``[str(u) for u in ids]`` in one numpy pass: ``str`` per id was most of building the
+    frames on `eval` (#302)."""
+    if not ids:
+        return []
+    raw = np.frombuffer(b"".join(u.bytes for u in ids), dtype=np.uint8).reshape(len(ids), 16)
+    digits = np.empty((len(ids), 32), dtype=np.uint8)
+    digits[:, 0::2] = _HEX_DIGITS[raw >> 4]
+    digits[:, 1::2] = _HEX_DIGITS[raw & 0x0F]
+    text = np.full((len(ids), 36), ord("-"), dtype=np.uint8)
+    text[:, _DIGIT_AT] = digits
+    strings: list[str] = text.view("S36").ravel().astype(str).tolist()
+    return strings
+
+
+def _id_strings(values: pd.Series[Any]) -> pd.Series[Any]:
+    """Each value as its ``str`` if it is a UUID, else missing: the Series the per-value
+    ``map`` gave, its inferred dtype included. Each distinct id is converted once, keyed by its
+    128-bit int, which hashes in C where a UUID's ``__hash__`` is Python: a payer or payee
+    column repeats a few thousand accounts (#302)."""
+    first: dict[int, int] = {}
+    distinct: list[UUID] = []
+    codes = np.full(len(values), -1, dtype=np.intp)  # -1: not a UUID
+    for n, value in enumerate(values.tolist()):
+        if isinstance(value, UUID):
+            code = first.get(value.int)
+            if code is None:
+                code = first[value.int] = len(distinct)
+                distinct.append(value)
+            codes[n] = code
+    names = np.array([*_uuid_strings(distinct), None], dtype=object)
+    return pd.Series(names[codes], index=values.index, name=values.name)  # dtype as map's
+
+
 def _normalised(frame: pd.DataFrame) -> pd.DataFrame:
     for column in frame.columns:  # ids as strings, as the online path keys them
         if frame[column].dtype != object:  # numbers, times, strings: no UUID or list inside
@@ -86,7 +125,7 @@ def _normalised(frame: pd.DataFrame) -> pd.DataFrame:
         # One pass over the column's value types, not a pandas map per check (#302).
         kinds = set(map(type, frame[column]))
         if any(issubclass(kind, UUID) for kind in kinds):
-            frame[column] = frame[column].map(lambda v: str(v) if isinstance(v, UUID) else None)
+            frame[column] = _id_strings(frame[column])
         elif any(issubclass(kind, list) for kind in kinds):  # uuid[] columns
             frame[column] = frame[column].map(lambda v: tuple(str(i) for i in v or ()))
     return frame

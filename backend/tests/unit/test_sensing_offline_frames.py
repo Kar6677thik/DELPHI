@@ -4,12 +4,12 @@ from __future__ import annotations
 
 from collections import namedtuple
 from datetime import UTC, datetime
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import numpy as np
 import pandas as pd
 
-from delphi.sensing.offline import FRAME_COLUMNS, _Grouped, frames_from_records
+from delphi.sensing.offline import FRAME_COLUMNS, _Grouped, _id_strings, frames_from_records
 
 A, B = UUID(int=1), UUID(int=2)
 AT = datetime(2026, 7, 1, tzinfo=UTC)
@@ -63,3 +63,23 @@ def test_grouped_keeps_each_customers_rows_in_frame_order() -> None:
         assert ints.tolist() == list(g["at_us"])
     assert grouped.values("c3", "city") == []
     assert grouped.ints("c3", "at_us").tolist() == []
+
+
+def test_ids_become_the_same_strings_as_str_each_converted_once() -> None:
+    """#302: the frames' ids are converted per distinct id, in one numpy pass. The column is the
+    one the per-value ``map`` gave: the same values, missing ones and inferred dtype."""
+    rng = np.random.default_rng(302)
+    ids = [UUID(int=0), UUID(int=2**128 - 1), *(UUID(bytes=rng.bytes(16)) for _ in range(200))]
+    ids += [uuid4() for _ in range(50)]
+
+    def per_value(column: pd.Series[object]) -> pd.Series[object]:
+        return column.map(lambda v: str(v) if isinstance(v, UUID) else None)
+
+    for values in (
+        [*ids, *ids[:40], None, float("nan"), "not-an-id", *ids[::-7]],
+        [*ids, *ids[::3]],  # no missing value
+        [None, None],
+        [],
+    ):
+        column = pd.Series(values, index=range(10, 10 + len(values)), name="payer", dtype=object)
+        pd.testing.assert_series_equal(_id_strings(column), per_value(column))
