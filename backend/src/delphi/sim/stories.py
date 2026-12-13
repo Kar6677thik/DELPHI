@@ -60,7 +60,7 @@ from datetime import datetime, timedelta
 from typing import Any, Protocol, cast, get_args
 from uuid import UUID, uuid5
 
-from sqlalchemy import Connection, Engine, exists, func, select
+from sqlalchemy import Connection, Engine, and_, exists, func, literal, or_, select, tuple_
 
 from delphi.kb.model import ClassifierThresholds
 from delphi.platform.clock import Clock
@@ -79,7 +79,7 @@ from delphi.sim.api import (
 from delphi.sim.background import make_background_payment, reset_since_queued
 from delphi.sim.bank import accounts, complaints, devices, payments, sim_schedule
 from delphi.sim.customer import AnswerStep
-from delphi.sim.forwarding import Forwarder, plan_flows
+from delphi.sim.forwarding import Forwarder, Hop, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import MULE_FORWARDING_REASON
 from delphi.sim.jobs import LeaseLostError
@@ -389,8 +389,10 @@ def release(
         ):
             raise ValueError(f"story {name}: the persona cannot fund its payment")
     _write_truth(conn, story, name, payment_ids[0], at, more=payment_ids[1:], started_at=paid_at)
+    scheduled: list[UUID] = []
     for n, hop in enumerate(hops):
         row_id = uuid5(STORY_ID_NAMESPACE, f"{job_id}:transfer:{n}")
+        scheduled.append(row_id)
         payload = {
             "payer_account_id": str(hop.payer),
             "payee_account_id": str(hop.payee),
@@ -423,11 +425,166 @@ def release(
             created_at=at,
         )
     )
-    # The tick's step 1 now, so the transfers due before T have moved (docs/14 §8); a backlog
-    # older than them moves first, as the tick would move it.
-    while len(advance_transfers(conn, clock, held=held)) == BATCH:
-        pass
+    _catch_up(conn, clock, held, scheduled, hops)
     return result
+
+
+def _catch_up(
+    conn: Connection, clock: Clock, held: HeldPaise, scheduled: Sequence[UUID], hops: Sequence[Hop]
+) -> None:
+    """The tick's step 1 now, so the story's transfers due before T have moved (docs/14 §8).
+    Normally only its own rows: an older backlog (a stopped worker's) stays with SIM_TICK at its
+    batch pace (#401). But if an older open row credits an account that a credit of the story's
+    due now goes to (in practice a bank's shared cash-out account, with a seed override or a
+    slow tick), the story's rows alone would put that account's stored balances out of time
+    order, and that row alone could move less than it should, its payer's own incoming credit
+    still queued. Then the catch-up moves the whole due backlog in order, as the tick does
+    (#481 review). The shipped seeds never reach that case."""
+    own = list(zip(scheduled, hops, strict=True))
+    only = None if _older_credit_due(conn, own, clock.now()) else scheduled
+    while len(advance_transfers(conn, clock, held=held, only=only)) == BATCH:
+        pass
+
+
+def _older_credit_due(conn: Connection, rows: Sequence[tuple[UUID, Hop]], now: datetime) -> bool:
+    """Whether an open TRANSFER row that isn't the story's credits an account before a credit of
+    the story's to it that is due at ``now``: before, in the tick's ``(due_at, id)`` order, the
+    latest such credit to that account."""
+    latest: dict[str, tuple[datetime, UUID]] = {}
+    for row, hop in rows:
+        if hop.at <= now:
+            payee = str(hop.payee)
+            latest[payee] = max((hop.at, row), latest.get(payee, (hop.at, row)))
+    if not latest:
+        return False
+    s = sim_schedule.c
+    older = exists().where(
+        s.kind == TRANSFER,
+        s.done_at.is_(None),
+        s.id.not_in([row for row, _ in rows]),
+        or_(
+            *(
+                and_(
+                    s.payload["payee_account_id"].astext == payee,
+                    tuple_(s.due_at, s.id) < tuple_(literal(at), literal(row)),
+                )
+                for payee, (at, row) in sorted(latest.items())
+            )
+        ),
+    )
+    return bool(conn.execute(select(older)).scalar_one())
+
+
+@dataclass(frozen=True, slots=True)
+class S4Traffic:
+    """What S-4's sessions are drawn with: the background sessions' inputs (docs/14 §5)."""
+
+    targets: Mapping[ScenarioType, TelemetryTargets]
+    thresholds: ClassifierThresholds
+    coached_share: float
+
+
+@dataclass(frozen=True, slots=True)
+class Reveal:
+    """S-4: the step a run took and the payments it wrote, in submission order."""
+
+    customer_ids: tuple[UUID, ...]
+    payment_ids: tuple[UUID, ...]
+    step: str
+
+
+def _s4_plan(
+    rng: Any, config: PersonaConfig, victims: Sequence[UUID], step: S4Step
+) -> list[tuple[ScenarioType, UUID | None]]:
+    """Each session's scenario and payer account (None: any non-persona customer)."""
+    refund = ScenarioType.UPI_COLLECT_REFUND
+    if step == "VICTIMS":
+        return [(refund, v) for v in victims]
+    if step == "FRESH":
+        return [(refund, victims[int(rng.integers(len(victims)))])]
+    cfg = config.s4_victims
+    chosen = rng.choice(len(victims), size=cfg.shadow_refunds, replace=False)
+    plan: list[tuple[ScenarioType, UUID | None]] = [(refund, victims[int(i)]) for i in chosen]
+    plan += [(ScenarioType.GENUINE_ROUTINE, None)] * (cfg.shadow_sessions - cfg.shadow_refunds)
+    order = rng.permutation(len(plan))
+    return [plan[int(i)] for i in order]
+
+
+def reveal(
+    conn: Connection,
+    config: PersonaConfig,
+    generator: GeneratorConfig,
+    traffic: S4Traffic,
+    *,
+    job_id: UUID,
+    step: S4Step,
+    at: datetime,
+) -> Reveal:
+    """Write S-4's ``step`` (docs/14 §10) as job ``job_id``, at ``at``. A retry returns what its
+    first attempt wrote; a run a demo reset overtook writes nothing (`StoryCancelledError`); a
+    second VICTIMS run since the seed is refused (ValueError)."""
+    dataset, manifest = _manifest(conn, config)
+    victims = [manifest.accounts[k] for k in config.s4_victims.victim_keys()]
+    plan = _s4_plan(keyed_rng(dataset.seed, "story", S4, str(job_id)), config, victims, step)
+    ids = [uuid5(STORY_ID_NAMESPACE, f"{job_id}:s4:{n}") for n in range(len(plan) * _S4_TRIES)]
+    p, t = payments.c, scenario_instances.c
+    made = conn.execute(
+        select(p.id, p.payer_account_id, t.params)
+        .join(payment_truth, payment_truth.c.payment_id == p.id)
+        .join(scenario_instances, t.id == payment_truth.c.scenario_instance_id)
+        .where(p.id.in_(ids))
+    ).all()
+    if made:  # a retry: its first attempt wrote them all, in one transaction
+        order = {i: n for n, i in enumerate(ids)}
+        found = sorted(made, key=lambda r: order[r.id])
+        return Reveal(
+            _customers(conn, [r.payer_account_id for r in found]),
+            tuple(r.id for r in found),
+            str(found[0].params["step"]),
+        )
+    if reset_since_queued(conn, job_id):
+        raise StoryCancelledError(f"story {S4}: a demo reset ran after job {job_id} was queued")
+    # The api refuses these up front, under the same lock (`delphi.sim.api`); this guards a race.
+    conn.execute(select(func.pg_advisory_xact_lock(STORY_S4_LOCK_KEY)))
+    if step == "VICTIMS" and s4_victims_paid(conn):
+        raise ValueError(
+            f"story {S4}: the victims have paid since the seed. Run Scout and put its draft"
+            " in shadow for the next step, or reset the demo"
+        )
+    rng = keyed_rng(dataset.seed, "story", S4, str(job_id), "sessions")
+    tries = iter(ids)
+    written: list[tuple[UUID, UUID]] = []
+    for scenario, payer in plan:
+        for _ in range(_S4_TRIES):
+            made_one = make_background_payment(
+                conn,
+                rng,
+                payment_id=next(tries),
+                at=at,
+                config=generator,
+                targets=traffic.targets,
+                thresholds=traffic.thresholds,
+                coached_share=traffic.coached_share,
+                scenario=scenario,
+                payer_account=payer,
+                origin=DEMO_ORIGIN,
+                params={"story": S4, "step": step},
+            )
+            if made_one is not None:
+                written.append((made_one.payment_id, made_one.payer_account_id))
+                break
+    if not written:
+        raise ValueError(f"story {S4}: no session of step {step} could be made")
+    return Reveal(_customers(conn, [a for _, a in written]), tuple(i for i, _ in written), step)
+
+
+def _customers(conn: Connection, account_ids: Sequence[UUID]) -> tuple[UUID, ...]:
+    owners = dict(
+        conn.execute(
+            select(accounts.c.id, accounts.c.customer_id).where(accounts.c.id.in_(account_ids))
+        ).all()
+    )
+    return tuple(owners[a] for a in account_ids)
 
 
 @dataclass(frozen=True, slots=True)

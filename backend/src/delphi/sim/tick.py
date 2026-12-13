@@ -18,7 +18,7 @@ Step 3 (the CFCFRMS acknowledgements) is done by ``CHASE_RETRACE`` (#113).
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
@@ -68,18 +68,21 @@ def _move(conn: Connection, account_id: UUID, delta: int) -> int:
     )
 
 
-def advance_transfers(conn: Connection, clock: Clock, *, held: HeldPaise) -> list[Moved]:
+def advance_transfers(
+    conn: Connection, clock: Clock, *, held: HeldPaise, only: Collection[UUID] | None = None
+) -> list[Moved]:
     """Execute the TRANSFER rows due now (oldest first, at most ``BATCH``); nothing while
-    another tick holds the lock."""
+    another tick holds the lock. ``only`` limits it to those rows (S-3's own, #401)."""
     if not conn.execute(select(func.pg_try_advisory_xact_lock(SIM_TICK_LOCK_KEY))).scalar_one():
         return []
     s = sim_schedule.c
+    due = select(s.id, s.due_at, s.payload).where(
+        s.kind == TRANSFER, s.done_at.is_(None), s.due_at <= clock.now()
+    )
+    if only is not None:
+        due = due.where(s.id.in_(list(only)))
     rows = conn.execute(
-        select(s.id, s.due_at, s.payload)
-        .where(s.kind == TRANSFER, s.done_at.is_(None), s.due_at <= clock.now())
-        .order_by(s.due_at, s.id)
-        .limit(BATCH)
-        .with_for_update(skip_locked=True)
+        due.order_by(s.due_at, s.id).limit(BATCH).with_for_update(skip_locked=True)
     ).all()
     payers = {UUID(str(r.payload["payer_account_id"])) for r in rows}
     # The same per-account locks as a lien's approval and acknowledgement (FR-CHS-05), taken
