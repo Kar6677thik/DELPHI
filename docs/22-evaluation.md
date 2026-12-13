@@ -7,10 +7,13 @@ and the numbers for the pitch.
 
 1. Generate the `eval` profile (seed 7): 20,000 customers, 150 days of history under the legacy
    policy, and a 30-day evaluation stream. The dataset is held in memory while it is generated
-   and written, with a peak RSS budget of < 4.5 GiB (measured 3.77 GiB, #58). That does not fit
+   and written, with a peak budget of < 4.5 GiB for generation (measured 3.77 GiB RSS, #58).
+   The history keeps no `ledger_entries`: they are derived from its payments, in order, when
+   they're read (`delphi.sim.history.HistoryLedger`, #302), which cut generation's peak
+   committed memory by about 15% at 2,000 customers. The whole run has no fixed budget: it must
+   fit the machine it runs on with `DELPHI_EVAL_WORKERS` workers (the notes below). Neither fits
    the home server (doc 23 §4), where `DELPHI_DATASET_PROFILES` excludes `eval`: evaluation
-   runs on a laptop or in CI. If a change pushes the peak over the budget, derive
-   `ledger_entries` from the payments at write time first.
+   runs on a laptop or in CI.
 2. Train sensing on the history labels observed at day 150, over the matured window (doc 13 §4).
 3. Replay the **identical** evaluation stream through each policy with a `VirtualClock`
    (discrete events, no waiting). Each policy gets its own copy of the bank state, because
@@ -77,7 +80,8 @@ an inherited object copies its page.
 - **The runtime target is not met yet:** `eval` takes 63 minutes on Kaggle's 4 cores, about 40
   minutes on the server's if the 1.6× holds, against ≤ 30. Generation (914 s) and training
   (1,023 s) run on one core before the replay starts. The 4.5 GiB budget in step 1 is the
-  generation's, which peaks at 4.64 GiB PSS in these runs.
+  generation's, which peaked at 4.64 GiB PSS in these runs, before the ledger was derived
+  (#302). Times are judged on the server's cores; the owner measures them.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
   (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 20 GiB for `eval` on 4 workers, #302). `DELPHI_EVAL_WORKERS` (default 4) sets the
