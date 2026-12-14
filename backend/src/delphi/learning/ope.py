@@ -284,6 +284,10 @@ def logged_probe(
         raise RebuildMismatchError(
             f"session {session_id}: logged greedy {action}, rebuilt a* is {greedy}"
         )
+    if not pool:
+        # A stop threshold below 1 paise can store a lower-tier net of −0.6 as −1 and the
+        # planner's positive nets as 0: the rebuilt a* is then negative and E is empty (#333).
+        raise RebuildMismatchError(f"session {session_id}: the rebuilt E is empty (a* is {greedy})")
     expected = (1.0 - epsilon) * (1.0 if action == greedy else 0.0) + epsilon / len(pool)
     if action not in pool or abs(propensity - expected) > PROPENSITY_TOLERANCE:
         raise RebuildMismatchError(
