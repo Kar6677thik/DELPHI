@@ -20,7 +20,7 @@ which carry none on.
 from __future__ import annotations
 
 from collections.abc import Iterable, Sequence
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -44,8 +44,15 @@ def visible_until(now: datetime, lag_minutes: float) -> datetime:
     return now - timedelta(minutes=lag_minutes)
 
 
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+
+
 def to_us(at: datetime) -> int:
-    return (at - datetime(1970, 1, 1, tzinfo=at.tzinfo)) // timedelta(microseconds=1)
+    """Microseconds since the Unix epoch. An aware datetime in any zone gives its instant (the
+    simulator dates scheduled transfers in IST); a naive one is read as UTC (ADR-0014)."""
+    return ((at if at.tzinfo is not None else at.replace(tzinfo=UTC)) - _EPOCH) // timedelta(
+        microseconds=1
+    )
 
 
 def _entries() -> Any:

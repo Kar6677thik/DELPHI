@@ -25,6 +25,9 @@ MULE_SWEEP_LOCK_KEY = 54  # rescoring accounts into account_scores (docs/13 §6)
 # approvals or acknowledgements cannot both use the same headroom (FR-CHS-05). The class is a
 # separate namespace from the one-key locks above (their high half is 0).
 LIEN_ACCOUNT_LOCK_CLASS = 52
+# One per complaint while a chase is started from it, so two starts can't both find it without
+# an open chase (#408).
+COMPLAINT_CHASE_LOCK_CLASS = 65
 SCOUT_RUN_LOCK_KEY = 55  # one RUN_SCOUT at a time (docs/11 §2)
 CHASE_RETRACE_LOCK_KEY = 56  # one CHASE_RETRACE re-trace batch at a time (docs/10 §5 step 5)
 BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)
@@ -33,6 +36,14 @@ KB_LIFECYCLE_LOCK_KEY = 59  # entering shadow, promotion, rollback: one at a tim
 LEARNING_REQUEST_LOCK_KEY = 60  # queuing RUN_LEARNING: one learning run at a time (docs/12 §2)
 LEARNING_RUN_LOCK_KEY = 61  # running RUN_LEARNING: one run reads and records at a time
 SIM_TICK_LOCK_KEY = 62  # SIM_TICK's transfers: one tick at a time, so they run in due order
+STORY_S3_LOCK_KEY = 63  # DEMO_STORY S3: one run at a time, so it runs once per seed (docs/14 §10)
+PROBE_YIELD_LOCK_KEY = 64  # PROBE_YIELD_DAILY: one refresh of probe_yield_daily at a time
+# 65 is the complaint-chase class (#408).
+# Chase API writes take it shared, the demo reset exclusively before its table locks, so the
+# two can't deadlock (#393): a reset waits for writes in flight, and a write for the reset.
+CHASE_WRITE_LOCK_KEY = 66
+BACKGROUND_PRUNE_LOCK_KEY = 67  # BACKGROUND_PRUNE: one prune of old background sessions at a time
+STORY_S4_LOCK_KEY = 68  # DEMO_STORY S4: one step at a time; the victims once per seed (docs/14 §10)
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,
@@ -55,4 +66,9 @@ ALL_LOCK_KEYS: dict[str, int] = {
     "learning_request": LEARNING_REQUEST_LOCK_KEY,
     "learning_run": LEARNING_RUN_LOCK_KEY,
     "sim_tick": SIM_TICK_LOCK_KEY,
+    "story_s3": STORY_S3_LOCK_KEY,
+    "probe_yield": PROBE_YIELD_LOCK_KEY,
+    "chase_write": CHASE_WRITE_LOCK_KEY,
+    "background_prune": BACKGROUND_PRUNE_LOCK_KEY,
+    "story_s4": STORY_S4_LOCK_KEY,
 }

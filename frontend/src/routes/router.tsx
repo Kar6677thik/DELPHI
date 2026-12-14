@@ -25,6 +25,7 @@ const PAGES: Partial<Record<string, () => Promise<ComponentType>>> = {
   '/scout': () => import('./ScoutPage').then((m) => m.ScoutPage),
   '/scout/drafts/:id': () => import('./TypologyDraftPage').then((m) => m.TypologyDraftPage),
   '/kb': () => import('./KbPage').then((m) => m.KbPage),
+  '/kb/questions': () => import('./QuestionBankPage').then((m) => m.QuestionBankPage),
   '/admin': () => import('./AdminPage').then((m) => m.AdminPage),
 };
 

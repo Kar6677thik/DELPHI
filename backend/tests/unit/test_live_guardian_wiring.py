@@ -7,12 +7,14 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import create_engine
 
 from delphi.api.app import create_app
 from delphi.cli import live_guardian_for
 from delphi.guardian.api import LiveGuardian
+from delphi.guardian.steps import PoolSteps, ThreadSteps
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
@@ -31,10 +33,10 @@ def _repo_kb(_platform: Platform) -> KnowledgeBase:
     return load_and_validate(KB_DIR, CLASSIFIER_NAMES)
 
 
-def _platform() -> Platform:
+def _platform(**settings: Any) -> Platform:
     engine = create_engine("postgresql+psycopg://")
     return Platform(
-        settings=Settings(database_url=URL),
+        settings=Settings(database_url=URL, **settings),
         engine=engine,
         sessions=make_session_factory(engine),
         clock=SystemClock(),
@@ -44,7 +46,8 @@ def _platform() -> Platform:
 
 
 def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
-    live, free_pool = live_guardian_for(_platform(), kb_source=_repo_kb)
+    slot = live_guardian_for(_platform(), kb_source=_repo_kb)
+    live, free_pool = slot.live, slot.free
     try:
         assert isinstance(live, LiveGuardian)
         # A demo story's payment gets its scripted prior; every other, the sensing inference.
@@ -59,6 +62,29 @@ def test_the_slot_uses_the_sensing_inference_as_its_prior() -> None:
         }
     finally:
         free_pool()
+
+
+def test_start_and_plan_stay_on_threads_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The default, not whatever this machine's environment sets.
+    monkeypatch.delenv("DELPHI_GUARDIAN_POOL_WORKERS", raising=False)
+    slot = live_guardian_for(_platform(), kb_source=_repo_kb)
+    live, free_pool = slot.live, slot.free
+    try:
+        assert isinstance(live.runner._steps, ThreadSteps)
+        assert slot.ready_checks == {}  # nothing to wait for on threads
+    finally:
+        free_pool()
+
+
+def test_a_pool_size_moves_start_and_plan_into_worker_processes() -> None:
+    """ADR-0016: `DELPHI_GUARDIAN_POOL_WORKERS` > 0. The pool starts its workers on first use,
+    so building the slot connects to nothing."""
+    slot = live_guardian_for(_platform(guardian_pool_workers=2), kb_source=_repo_kb)
+    try:
+        assert isinstance(slot.live.runner._steps, PoolSteps)
+        assert set(slot.ready_checks) == {"guardian_pool"}  # /ready waits for a worker (#285)
+    finally:
+        slot.free()
 
 
 class _Runner:

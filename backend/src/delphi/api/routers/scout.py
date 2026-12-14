@@ -45,6 +45,7 @@ from delphi.scout.api import (
     DraftStatus,
     QueueCursor,
     QueueItem,
+    backtest_is_stale,
     backtest_target,
     dismiss,
     edit_draft,
@@ -52,6 +53,7 @@ from delphi.scout.api import (
     list_drafts,
     promote_draft,
     queue_items,
+    rebase_draft,
     reject_draft,
     scout_clusters,
     shadow_draft,
@@ -59,6 +61,7 @@ from delphi.scout.api import (
     typology_drafts,
     validate_draft,
 )
+from delphi.sensing.api import model_hypotheses
 
 router = APIRouter(prefix=API_PREFIX, tags=["scout"])
 
@@ -188,6 +191,18 @@ def _rerunnable(job: JobRecord) -> bool:
     return job.status == JobStatus.SUCCEEDED.value and "skipped" in (job.result or {})
 
 
+def _ran_on_older_active(job: JobRecord, active_id: int, *, stale: bool) -> bool:
+    """A finished backtest is not reused while the draft's report is stale, or when the job
+    itself compared the draft with a version that is not ACTIVE now: a new attempt is queued
+    (#119). Both count, since an earlier attempt can name the ACTIVE a rollback restored while
+    the report a later attempt wrote names another (#422 review). A queued or running job is
+    still reused, and so is a finished one once its replay left the report fresh."""
+    if job.status != JobStatus.SUCCEEDED.value:
+        return False
+    ran_on = (job.result or {}).get("kb_version_id")
+    return stale or (ran_on is not None and int(ran_on) != active_id)
+
+
 def backtest_key(draft_id: UUID, revision: int, attempt: int) -> str:
     base = f"RUN_BACKTEST:{draft_id}:{revision}"
     return base if attempt == 1 else f"{base}:{attempt}"
@@ -307,6 +322,9 @@ class DraftView(BaseModel):
     # docs/11 §5–6: the SHADOW (then ACTIVE) KB version it became, who approved it, and why it
     # was rejected.
     shadow_kb_version_id: int | None
+    # PROMOTED, but ACTIVE no longer has its typology: a rollback re-activated an earlier
+    # version, so this draft's assignment of its cluster was removed (docs/11 §6).
+    rolled_back: bool
     approved_by: UUID | None
     rejected_reason: str | None
     created_at: datetime
@@ -337,6 +355,7 @@ def _draft_view(row: Any, kb: Any) -> DraftView:
         backtest_report=row.backtest_report,
         backtested_revision=row.backtested_revision,
         shadow_kb_version_id=row.shadow_kb_version_id,
+        rolled_back=row.status == DraftStatus.PROMOTED and row.spec.get("key") not in kb.hypotheses,
         approved_by=row.approved_by,
         rejected_reason=row.rejected_reason,
         created_at=row.created_at,
@@ -442,16 +461,26 @@ def request_backtest(
     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
     returns that job (``created: false``, with its ``status``) while it is queued, running or has
-    written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued."""
+    written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued,
+    and so it is once ACTIVE has moved since the report was written (#119)."""
     platform = _platform(request)
 
     def run(session: Session) -> tuple[int, Any]:
-        row = backtest_target(session, _kb(session), draft_id)
+        active = active_version(session)
+        if active is None:
+            raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+        row = backtest_target(session, active.kb, draft_id)
+        stale = backtest_is_stale(row, active.id)
+        # Only the revision's latest attempt is ever reused: an earlier one was passed over
+        # when its successor was queued, and can be an old success (#422 review). Each lookup
+        # is the jobs' unique idempotency-key index; attempts only grow when an engineer asks
+        # again after a failed or skipped run, or one whose report is stale.
         attempt = 1
-        # Each lookup is the jobs' unique idempotency-key index; attempts only grow when an
-        # engineer asks again after a failed or skipped run.
-        while (earlier := job_by_key(session, backtest_key(draft_id, row.revision, attempt))) and (
-            _rerunnable(earlier)
+        while job_by_key(session, backtest_key(draft_id, row.revision, attempt + 1)):
+            attempt += 1
+        latest = job_by_key(session, backtest_key(draft_id, row.revision, attempt))
+        if latest is not None and (
+            _rerunnable(latest) or _ran_on_older_active(latest, active.id, stale=stale)
         ):
             attempt += 1
         job = enqueue(
@@ -533,6 +562,36 @@ def shadow_typology_draft(
     return _with_etag(view)
 
 
+@router.post("/typology-drafts/{draft_id}/rebase", response_model=DraftView)
+def rebase_typology_draft(
+    draft_id: UUID,
+    request: Request,
+    principal: Annotated[Principal, Depends(require(Permission.FDE))],
+) -> JSONResponse:
+    """docs/07 §1 "Recreate on current ACTIVE" for a draft IN_SHADOW on a stale parent (#352):
+    its revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED
+    (`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the
+    draft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the
+    draft breaks a KB rule against the current ACTIVE."""
+    platform = _platform(request)
+    try:
+        with platform.sessions.begin() as session:
+            lifecycle_lock(session)  # before ACTIVE is read, as for shadow
+            active = active_version(session)
+            if active is None:
+                raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+            row = rebase_draft(session, platform.clock, active, draft_id, by=principal.user_id)
+            view = _draft_view(row, active.kb)
+    except DraftInvalidError as err:
+        return problem(
+            request,
+            ProblemCode.VALIDATION_FAILED,
+            err.detail,
+            errors=[{"path": i.path, "code": i.code, "message": i.message} for i in err.issues],
+        )
+    return _with_etag(view)
+
+
 @router.post("/typology-drafts/{draft_id}/promote", response_model=DraftView)
 def promote_typology_draft(
     draft_id: UUID,
@@ -543,15 +602,21 @@ def promote_typology_draft(
     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
-    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW."""
+    `INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its
+    KB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing
+    models ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
+        # Before the models are read: a sensing model activating meanwhile then waits, and the
+        # check sees the models this promotion commits against (#464).
+        lifecycle_lock(session)
         row = promote_draft(
             session,
             platform.clock,
             draft_id,
             by=principal.user_id,
             demo=platform.settings.env is Environment.DEMO,
+            model_hypotheses=model_hypotheses(session),
         )
         view = _draft_view(row, _kb(session))
     return _with_etag(view)
@@ -586,7 +651,9 @@ class ShadowDisagreementView(BaseModel):
 class ShadowReportView(BaseModel):
     kb_version_id: int
     status: str
-    evaluations: int
+    evaluations: int  # subjects: sessions and cases, each by its latest evaluation
+    # GUARDIAN_SESSION and CASE apart; the promotion minimum counts sessions (docs/11 §6).
+    evaluations_by_subject: dict[str, int]
     agreeing: int
     agreement_rate: float | None
     new_hypotheses: list[str]
@@ -602,7 +669,8 @@ def read_shadow_report(
     request: Request,
     _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
 ) -> ShadowReportView:
-    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+    """docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions and case
+    updates. 404 for
     an unknown draft, 409 for one that never entered shadow."""
     with _platform(request).sessions() as session:
         row = get_draft(session, draft_id)

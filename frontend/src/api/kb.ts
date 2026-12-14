@@ -139,6 +139,31 @@ export function afterAnswer(
   return Object.fromEntries(hypotheses.map((h, i) => [h.key, (raw[i] ?? 0) / total]));
 }
 
+/**
+ * The ACTIVE version's id, read page by page (newest first) until it is found: after many
+ * candidates it need not be among the newest 200 (#308 review). `null` when no version is ACTIVE.
+ */
+export function useActiveKbVersionId() {
+  return useQuery({
+    queryKey: ['kb', 'versions', 'active'],
+    queryFn: async (): Promise<number | null> => {
+      let cursor: string | null = null;
+      do {
+        const params = new URLSearchParams({ limit: String(KB_VERSION_PAGE) });
+        if (cursor !== null) params.set('cursor', cursor);
+        const page = await getJson<KbVersionPage>(`/kb/versions?${params.toString()}`);
+        const active = page.items.find((v) => v.status === 'ACTIVE');
+        if (active) return active.id;
+        cursor = page.next_cursor ?? null;
+      } while (cursor !== null);
+      return null;
+    },
+  });
+}
+
+/** `GET /kb/versions`' largest page (its `limit` bound). */
+const KB_VERSION_PAGE = 200;
+
 export function useKbVersions() {
   return useQuery({
     queryKey: ['kb', 'versions'],

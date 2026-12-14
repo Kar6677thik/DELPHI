@@ -17,6 +17,7 @@ import threading
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
+from functools import partial
 from pathlib import Path
 from uuid import UUID
 
@@ -42,6 +43,7 @@ from delphi.guardian.api import (
     worker_guardian,
 )
 from delphi.guardian.service import GuardianService
+from delphi.guardian.steps import PoolSteps, install_service
 from delphi.guardian.story_prior import StoryPrior
 from delphi.kb.canonical import content_sha256
 from delphi.kb.issues import KbValidationError
@@ -50,7 +52,8 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, ensure_kb_v1
 from delphi.learning.dirichlet import LearningParams
-from delphi.learning.jobs import register_learning_jobs
+from delphi.learning.drift import DriftConfig
+from delphi.learning.jobs import register_learning_jobs, restore_probe_yield_gauge
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
@@ -70,6 +73,7 @@ from delphi.platform.db import (
 )
 from delphi.platform.errors import DelphiError
 from delphi.platform.events import EventHub
+from delphi.platform.health import ExtraCheck
 from delphi.platform.jobs import JobRegistry
 from delphi.platform.logging import configure_logging, get_logger
 from delphi.platform.metrics import SSE_CLIENTS, metrics_server
@@ -89,11 +93,20 @@ from delphi.sensing.api import SensingInference
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.jobs import register_sensing_jobs
 from delphi.sensing.mule_scores import MuleSweepLimits
-from delphi.sim.api import PROFILES, dataset_exists, request_dataset, scripted_priors
+from delphi.sim.api import (
+    PROFILES,
+    S4Step,
+    dataset_exists,
+    request_dataset,
+    s4_step,
+    scripted_priors,
+)
+from delphi.sim.background import submit_orphans
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.dataset import generate_dataset
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.jobs import register_sim_jobs
+from delphi.sim.prune import register_prune_job
 from delphi.sim.reset import register_reset_job
 from delphi.sim.response_models import (
     GENERATED_FILE,
@@ -198,7 +211,8 @@ def _api(settings: Settings) -> int:
     _quiet_alembic()
     platform = build_platform(settings, process="api")
     hub = EventHub(platform.sessions, libpq_url(settings.database_url))
-    live, free_pool = live_guardian_for(platform)
+    slot = live_guardian_for(platform)
+    live, free_pool = slot.live, slot.free
     try:
         password = settings.bootstrap_admin_password
         with platform.sessions.begin() as session:
@@ -209,13 +223,22 @@ def _api(settings: Settings) -> int:
                 password=password.get_secret_value() if password else None,
             )
     except BootstrapError as exc:
+        free_pool()
         platform.close()
         raise SettingsError(str(exc)) from None
     SSE_CLIENTS.set_function(lambda: hub.subscriber_count)
-    metrics = metrics_server(settings.metrics_port)
+    try:
+        metrics = metrics_server(settings.metrics_port)
+    except BaseException:  # a port in use: nothing has started yet, so just clean up (#431)
+        free_pool()
+        platform.close()
+        raise
     threading.Thread(target=metrics.serve_forever, name="metrics", daemon=True).start()
     try:
+        # A pool's first worker starts in the background (#285), inside the cleanup scope.
+        slot.start_pool()
         app = create_app(platform, event_hub=hub, guardian_runner=live)
+        app.state.ready_checks = slot.ready_checks
         app.state.chase_candidates = chase_candidates_for()
         uvicorn.run(
             app,
@@ -248,6 +271,12 @@ def _active_kb(platform: Platform) -> KnowledgeBase:
     if active is None:
         raise SettingsError("no ACTIVE KB version: run `delphi migrate` first (docs/07 §1)")
     return active.kb
+
+
+def _s4_step(platform: Platform) -> S4Step:
+    """Story S-4's next step, read when its job starts (docs/14 §10)."""
+    with platform.sessions() as session:
+        return s4_step(session)
 
 
 def _guardian_service(
@@ -284,13 +313,60 @@ def _guardian_service(
     return service, executor.shutdown
 
 
+@dataclass
+class GuardianSlot:
+    """``live_guardian_for``'s result: the slot, a function that frees its pools, the
+    ``/ready`` checks the slot adds and a function that starts its pool's first worker in the
+    background (the step pool's, #285; nothing to start on threads)."""
+
+    live: LiveGuardian
+    free: Callable[[], None]
+    ready_checks: dict[str, ExtraCheck]
+    start_pool: Callable[[], None] = lambda: None
+
+
 def live_guardian_for(
     platform: Platform, *, kb_source: Callable[[Platform], KnowledgeBase] = _active_kb
-) -> tuple[LiveGuardian, Callable[[], None]]:
+) -> GuardianSlot:
     """The api's Guardian runner slot (#95, docs/08 §2): an API runner for the mock phone's
-    LIVE sessions. Returns the slot and a function that frees its thread pool."""
-    service, free_pool = _guardian_service(platform, kb_source(platform))
-    return live_guardian(service, platform.sessions, platform.clock), free_pool
+    LIVE sessions.
+
+    With ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0, start and plan run in that many worker processes
+    (ADR-0016), each with its own service built by ``_init_guardian_step_worker``. Building the
+    slot starts no worker; ``/ready`` reports the pool not ready until one has run a step, and
+    the api starts the first one in the background (``PoolSteps.start_warming``, #285)."""
+    service, free_threads = _guardian_service(platform, kb_source(platform))
+    workers = platform.settings.guardian_pool_workers
+    if workers == 0:
+        live = live_guardian(service, platform.sessions, platform.clock)
+        return GuardianSlot(live, free_threads, {})
+    steps = PoolSteps(
+        workers,
+        partial(_init_guardian_step_worker, platform.settings),
+        shutdown_timeout_s=platform.settings.guardian_pool_shutdown_timeout_s,
+        warm_retry_s=platform.settings.guardian_pool_warm_retry_s,
+    )
+    timeout_s = platform.settings.guardian_pool_warm_timeout_s
+
+    def free_pools() -> None:
+        steps.shutdown()
+        free_threads()
+
+    return GuardianSlot(
+        live_guardian(service, platform.sessions, platform.clock, steps),
+        free_pools,
+        {"guardian_pool": lambda _conn: steps.readiness(timeout_s)},
+        lambda: steps.start_warming(timeout_s),
+    )
+
+
+def _init_guardian_step_worker(settings: Settings) -> None:
+    """A Guardian step worker's composition root (ADR-0016): its own platform (database
+    engine), the ACTIVE KB and the same service the api builds. It reads the ACTIVE KB as the
+    api does at start-up; a KB switch reaches both at the next restart."""
+    platform = build_platform(settings, process="guardian-step")
+    service, _free_threads = _guardian_service(platform, _active_kb(platform))
+    install_service(lambda: service)  # lives as long as the worker process
 
 
 @dataclass
@@ -302,6 +378,9 @@ class WorkerParts:
     sim_engine: Engine | None = None
     guardian: WorkerGuardian | None = None
     free_pool: Callable[[], None] | None = None
+    # With the background payments: submit those a tick left without a session (#385). Called
+    # once the Guardian runner has started.
+    submit_orphans: Callable[[], list[UUID]] | None = None
 
     def close(self) -> None:
         if self.guardian is not None:
@@ -346,6 +425,7 @@ def worker_registry(
         sessions=platform.sessions,
         clock=platform.clock,
         git_sha=settings.version,
+        allowed_profiles=settings.allowed_dataset_profiles,
     )
     register_learning_jobs(
         registry,
@@ -357,6 +437,7 @@ def worker_registry(
             holdout_share=settings.learning_holdout_share,
         ),
         max_subjects=settings.learning_max_subjects,
+        drift=DriftConfig.of(settings),
     )
     llm = LlmService(
         platform.sessions,
@@ -403,6 +484,9 @@ def worker_registry(
         application_name="delphi-worker-sim",
         ping_idle_s=settings.db_ping_idle_s,
     )
+    service, free_pool = _guardian_service(platform, kb)
+    customer = LiveCustomer(sim_engine, load_response_models(), kb.config.classifiers)
+    guardian = worker_guardian(service, customer, platform.sessions, platform.clock)
     register_sim_jobs(
         registry,
         sim_engine=sim_engine,
@@ -410,18 +494,20 @@ def worker_registry(
         kb=kb,
         allowed_profiles=settings.allowed_dataset_profiles,
         record_outreach=_outreach_recorder(platform),
-        # SIM_TICK moves the mule network only in a simulated deployment (docs/14 §8).
+        # SIM_TICK moves the mule network and makes background payments only in a simulated
+        # deployment (docs/14 §8); the worker's Guardian runner decides those payments.
         held=placed_lien_totals if settings.simulation_enabled else None,
+        background_submit=guardian.submit if settings.simulation_enabled else None,
     )
-    service, free_pool = _guardian_service(platform, kb)
-    customer = LiveCustomer(sim_engine, load_response_models(), kb.config.classifiers)
-    guardian = worker_guardian(service, customer, platform.sessions, platform.clock)
     register_story_job(
         registry,
         sim_engine=sim_engine,
         clock=platform.clock,
         customer=customer,
         submit=guardian.submit,
+        held=placed_lien_totals,
+        s4_step=partial(_s4_step, platform),
+        thresholds=kb.config.classifiers,
     )
     register_reset_job(
         registry,
@@ -430,7 +516,26 @@ def worker_registry(
         timeout_s=settings.demo_reset_timeout_s,
         drop_sessions=guardian.abandon,
     )
-    return WorkerParts(registry, sim_engine, guardian, free_pool)
+    orphans = None
+    if settings.simulation_enabled:
+        # with the background payments it prunes (#379)
+        register_prune_job(
+            registry,
+            sim_engine=sim_engine,
+            clock=platform.clock,
+            retention=settings.background_retention,
+            batch=settings.background_prune_batch,
+            max_per_run=settings.background_prune_max_per_run,
+            statement_timeout_ms=settings.background_prune_statement_timeout_ms,
+        )
+        orphans = partial(
+            submit_orphans,
+            sim_engine,
+            guardian.submit,
+            batch=settings.sim_orphan_submit_batch,
+            limit=settings.sim_orphan_submit_max,
+        )
+    return WorkerParts(registry, sim_engine, guardian, free_pool, orphans)
 
 
 def _outreach_recorder(platform: Platform) -> Callable[[UUID, str], None]:
@@ -459,8 +564,14 @@ def _worker(settings: Settings) -> int:
     platform = build_platform(settings, process="worker")
     parts = worker_registry(platform)
     try:
+        # The probe-yield gauge is process-local: set it from the stored rows (#406).
+        restore_probe_yield_gauge(
+            platform.sessions, platform.clock, DriftConfig.of(platform.settings)
+        )
         if parts.guardian is not None:
             parts.guardian.start()
+            if parts.submit_orphans is not None:
+                parts.submit_orphans()  # after the resumed sessions: none of theirs is an orphan
             # Stop the session tasks when asked to stop, before the platform's pool closes.
             threading.Thread(
                 target=_on_stop, args=(stop, parts.guardian.stop), name="guardian-stop", daemon=True

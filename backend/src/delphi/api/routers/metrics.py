@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.guardian.api import guardian_kpis
+from delphi.learning.api import DriftConfig, degraded_alert, utc_day
 from delphi.navigator.api import case_kpis
 from delphi.platform.alerts import NOT_TRACKED, active_alerts
 from delphi.platform.wiring import Platform
@@ -75,6 +76,9 @@ def read_summary(
         g = guardian_kpis(session, since=since, until=now)
         c = case_kpis(session, now=now, since=since, until=now)
         alerts = active_alerts(session, now=now)
+        drift = degraded_alert(session, utc_day(now), DriftConfig.of(platform.settings))
+    if drift is not None:
+        alerts.append(drift)
     return MetricsSummary(
         window_hours=hours,
         as_of=now.isoformat(),

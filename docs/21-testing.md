@@ -62,7 +62,7 @@ PROTECTIVE_HOLD; Arjun's biometric chosen over the OTP, then RELEASE.
 | ENG-S1 | Kamala payment; passive outcomes from the persona telemetry (ON_CALL_UNKNOWN_NUMBER, NORMAL session, KNOWN_DEVICE, CLEAN_UNKNOWN beneficiary); coached purpose answer FAMILY_OR_FRIEND in 6 s; spell-breaker answered NO after 11 s with 1 app switch | `SPELL_BREAKER_DIGITAL_ARREST` is among the active probes run; `OTP_STEP_UP` is never selected; the leading hypothesis is `APP_DIGITAL_ARREST` (≥ 0.65); decision `PROTECTIVE_HOLD`; B2 baseline decision `RELEASE` |
 | ENG-S2 | Arjun payment; biometric MATCH; any other question answered normally | The first active probe is `BIOMETRIC_STEP_UP`; `OTP_STEP_UP` is never selected; ≤ 2 active probes; decision `RELEASE`; B1 baseline `HOLD_FOR_REVIEW` |
 | ENG-S3 | Ravi complaint at T0; Ring-7 schedule | The top 3 candidates have net > 0; every lien amount ≤ traced taint; conservation holds |
-| ENG-S4 | 15 collect-refund sessions under KB v1, then KB v1 + `APP_COLLECT_REFUND` | ≥ 70% have P(UNEXPLAINED) ≥ 0.35 before; ≥ 80% are attributed to the new typology after |
+| ENG-S4 | 15 collect-refund sessions under KB v1, then KB v1 + `APP_COLLECT_REFUND` | ≥ 70% have P(UNEXPLAINED) ≥ 0.35 before; ≥ 80% are attributed to the new typology after. **Known failure** ([TD-6](tech-debt.md)): on the `demo` prior the "before" share falls short, so that check is `xfail(strict=True)` and `slow` (nightly); PR CI runs the same pipeline on the `test` prior as a smoke check that asserts only that it runs |
 
 If a story assertion fails because of the simulator rather than the engine, fix the
 **simulator persona script** (and document it). Never fix it by tuning KB v1 numbers to the
@@ -83,6 +83,13 @@ test.
 
 The journeys share one stack and one bank, and E2E-RESET deletes what the others made, so the
 spec files run one at a time (`workers: 1` in `frontend/playwright.config.ts`).
+
+**E2E-S4 (#119).** `frontend/e2e/story-s4.spec.ts` has the first half so far: from a reset bank,
+the admin clicks S-4's "Run the next step" on `/admin` (the 15 victims), waits for their sessions
+to end, and runs the Scout from `/scout`, which must cluster at least 10 of them (docs/11 §7). It
+is a known failure ([TD-6](tech-debt.md), #359), marked `test.fail`, as ENG-S4 is strict `xfail`.
+It logs each session's P(UNEXPLAINED), so a run shows how far the story is. The rest of the journey
+(edit, backtest, shadow, promote as a second user, the fresh payment) follows once it passes.
 
 **E2E-S5 (#125).** `frontend/e2e/evaluation.spec.ts`: the admin clicks "Run an evaluation (test
 profile)" on `/evaluation`, and within 3 minutes the results table shows B1, B2 and DELPHI with a
@@ -159,9 +166,16 @@ checks NFR-02 alone: it pays from the personas at 20 sessions/s for 2 minutes th
 remote access on. It times each session from the request to its first response: the response
 itself when the fast path decided it, otherwise the session's first event on `/phone/stream`.
 Pass: every payment 201, every session reached the phone, and p95 ≤ 400 ms. Nobody answers the
-probes, so those sessions time out on their own. `DELPHI_LOAD_RATE_PER_S` and
-`DELPHI_LOAD_DURATION_S` change the rate and length when diagnosing, but such a run isn't the
-NFR-02 check.
+probes, so those sessions time out on their own. NFR-02 is a steady-state target, so the same
+load first runs untimed for 30 s (`DELPHI_LOAD_WARMUP_S`), and the 2 minutes are measured after
+it. Its p95 is printed and not asserted (#285): a stack seeded moments before runs its first
+seconds with cold connections and caches. The dataset job analyzes the tables it writes
+(migration 0034), because without it the first load after a seed planned on empty-table
+estimates (p95 47 s). The smoke pays from the 11 personas only, so each pays several times a
+second, and the anomaly model rightly flags those bursts: almost no session takes the fast path,
+and the smoke times full sessions, the harder case. It doesn't reach the 60% fast-path mix of
+the Locust run below, which pays from many autoplay customers (decided on #285). `DELPHI_LOAD_RATE_PER_S` and `DELPHI_LOAD_DURATION_S` change the rate and
+length when diagnosing, but such a run isn't the NFR-02 check.
 
 ## 6. Quality gates (CI must be green to merge to `main`)
 

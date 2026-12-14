@@ -12,7 +12,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import Field, SecretStr, ValidationError, field_validator
+from pydantic import Field, SecretStr, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from delphi.platform.auth_sessions import SessionPolicy
@@ -92,12 +92,27 @@ class Settings(BaseSettings):
     worker_heartbeat_max_age_s: int = Field(default=30, ge=5, le=600)
     # The demo reset's statement timeout: FR-SIM-08 wants it done in 60 s (docs/14 §10).
     demo_reset_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    # At the worker's start, the SIM_TICK background payments left PENDING_GUARDIAN with no
+    # session are submitted (docs/14 §8, #385): this many per read, and at most this many in all.
+    sim_orphan_submit_batch: int = Field(default=50, ge=1, le=500)
+    sim_orphan_submit_max: int = Field(default=200, ge=0, le=5_000)
     # Passive probe adapters (docs/08 §2 step 4): their own bounded thread pool, so adapters
     # that time out cannot starve the event loop's default executor; and each adapter query's
     # statement_timeout = the KB's passive_adapter_timeout_ms + this margin, so an abandoned
     # query ends soon instead of holding a pool connection.
     passive_probe_threads: int = Field(default=8, ge=1, le=32)
     passive_statement_margin_ms: int = Field(default=200, ge=0, le=5_000)
+    # ADR-0016 (#285): the api's Guardian steps (start, plan) run in this many worker
+    # processes; 0 keeps them on threads in the api process.
+    guardian_pool_workers: int = Field(default=0, ge=0, le=16)
+    # How long one start of a pool worker may take before /ready reports it failed (#285).
+    guardian_pool_warm_timeout_s: float = Field(default=60.0, gt=0, le=600)
+    # The least time between a failed start of the pool and the next, however often /ready is
+    # polled (#285): /ready is public and not rate limited.
+    guardian_pool_warm_retry_s: float = Field(default=5.0, gt=0, le=300)
+    # How long the api's shutdown waits for pool workers to finish their step (or a stalled
+    # initializer) before it terminates them (#285).
+    guardian_pool_shutdown_timeout_s: float = Field(default=10.0, gt=0, le=120)
     # Sessions and sign-in (docs/19 §2, docs/16 §1).
     session_idle_h: int = Field(default=12, ge=1, le=24 * 7)
     session_absolute_days: int = Field(default=7, ge=1, le=90)
@@ -164,6 +179,10 @@ class Settings(BaseSettings):
     # bounded after #263): each re-trace reads the operation's ledger, so a batch is small.
     chase_retrace_batch: int = Field(default=10, ge=1, le=200)
     chase_retrace_max_per_run: int = Field(default=50, ge=1, le=2_000)
+    # How long a chase start waits behind another start for the same complaint (docs/10 §1,
+    # #408): past it the start answers 409 with Retry-After, so waiting starts can't hold the
+    # pool's connections while one traces (its statements have their own 30 s timeout).
+    chase_start_lock_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
     # The ACCOUNT_REVIEW sweep (docs/09 §1, #109), bounded after #263: reviews opened per
     # transaction and per run, and how old a complaint may be and still open a review.
     review_sweep_batch: int = Field(default=25, ge=1, le=500)
@@ -180,6 +199,15 @@ class Settings(BaseSettings):
     # Retention (docs/17 §6).
     outbox_retention_h: int = Field(default=24, ge=1, le=24 * 30)
     idempotency_retention_h: int = Field(default=24, ge=1, le=24 * 30)
+    # BACKGROUND_PRUNE (docs/14 §8, docs/17 §6, #379): how long a background live session keeps
+    # its Guardian session, probe runs, shadow evaluations, telemetry and ground truth. At least
+    # the probe-yield range (2 × (recent + baseline) days, checked below), so the drift detector
+    # keeps every run it reads. Sessions pruned per transaction and per hourly run, and each
+    # statement's timeout.
+    background_retention_days: int = Field(default=90, ge=1, le=3_650)
+    background_prune_batch: int = Field(default=500, ge=1, le=5_000)
+    background_prune_max_per_run: int = Field(default=10_000, ge=1, le=200_000)
+    background_prune_statement_timeout_ms: int = Field(default=30_000, ge=100, le=600_000)
     # Probe-yield drift, PROBE_YIELD_DEGRADED (docs/12 §5).
     yield_recent_days: int = Field(default=7, ge=1, le=90)
     yield_baseline_days: int = Field(default=28, ge=1, le=365)
@@ -220,6 +248,23 @@ class Settings(BaseSettings):
             msg = "must be a PostgreSQL URL (postgresql://user:password@host:port/db)"
             raise ValueError(msg)
         return value
+
+    @model_validator(mode="after")
+    def _retention_covers_probe_yield(self) -> Settings:
+        # PROBE_YIELD_DAILY rebuilds its range from the probe runs (docs/12 §5): a shorter
+        # retention would delete runs it still reads.
+        needed = 2 * (self.yield_recent_days + self.yield_baseline_days)
+        if self.background_retention_days < needed:
+            msg = (
+                f"background_retention_days must be at least {needed}: the probe-yield range,"
+                " 2 × (yield_recent_days + yield_baseline_days)"
+            )
+            raise ValueError(msg)
+        return self
+
+    @property
+    def background_retention(self) -> timedelta:
+        return timedelta(days=self.background_retention_days)
 
     @property
     def queue_config(self) -> QueueConfig:

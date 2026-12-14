@@ -25,6 +25,11 @@ Key = Annotated[str, StringConstraints(pattern=UPPER_SNAKE)]
 GENUINE = "GENUINE"
 UNEXPLAINED = "UNEXPLAINED"
 
+# docs/06 §11: the KB-only typologies' open_mass_share values sum to at most this. Scoring
+# (``engine.build_prior``) and promotion (``kb.validate.open_mass_sum_issues``) both check it.
+MAX_OPEN_SHARE_SUM = 0.9
+OPEN_SHARE_SUM_TOLERANCE = 1e-12
+
 FrictionTier = Literal["NONE", "LOW", "MEDIUM", "HIGH"]
 TIER_RANK: dict[str, int] = {"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
 Context = Literal["OUTBOUND_PAYMENT", "ACCOUNT_REVIEW"]

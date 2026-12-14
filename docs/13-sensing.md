@@ -36,7 +36,11 @@ In code (#87): `delphi.sensing.features.build_payment_features` is the one funct
 payments by payer and time, logins and CRM events by customer and time, payees, devices and
 accounts by customer cover its queries); `delphi.sensing.offline.OfflineHistories` builds every
 customer's snapshot from dataframes. Both read the `bank` tables through `delphi.sim.api`, never
-`sim_truth`.
+`sim_truth`. For training and evaluation, `build_payment_feature_rows` computes the same features
+for many payments at once (#302): it batches the windows' searches per customer and their sums
+per window length, and shares the rest of the code with `build_payment_features`. Its features
+are equal bit for bit, not just within 1e-9: a unit test checks every payment of a generated
+`test` dataset, and long windows that cross NumPy's pairwise-summation block.
 
 ## 3. Payment features (v1)
 
@@ -239,8 +243,18 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   - `payee_p_mule` (§3) follows the same rule online (`history.payee_mule_score`) and offline
     (`OfflineHistories`): the payee's cached score if computed before the payment, else 0.10.
     So the parity test still holds, and history from before the first sweep keeps the fallback.
-- Training split: accounts are assigned to train, validation or test by the date of their
-  first activity, using the same 2/3, 1/6, 1/6 proportions over the matured window as §4.
+- Training split, **stratified by class** (#434): an account whose first activity falls outside
+  the matured window (§4) is left out. Mules and non-mules are each split on their own, in
+  order of first activity (ties by account id): validation and test take a sixth of the
+  class's accounts each, rounded down, and train the rest (the 2/3, 1/6, 1/6 parts of §4,
+  counted in accounts instead of days). So every split holds its share of mules, and each
+  class's test part is its latest. Split by date alone, mules whose first activity is early
+  all fell in train, and the gate rested on 8–11 test mules out of about 680. The split has no
+  random draw: the same database gives the same split whatever the training seed, which
+  drives LightGBM only. What it gives up: with one date cut, every train account came before
+  every test account; now the two classes are cut at different dates, so some test mules
+  first appear before some train non-mules. No feature leaks across, because each account's
+  features are taken at its own `as_of` (below).
 - **Implementation** (`delphi.sensing.mule`, `delphi.sensing.trainers.load_mule_data` and
   `train_mule_artifact`, #91). Where the bullets above are silent:
   - **Label events.** An account is a mule if, by the training cutoff, the bank had an ACCOUNT
@@ -253,8 +267,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
     least the maturity period.
   - **"≥ 30 days of activity"** is read as: opened at least `negative_min_age_days` (30) before
     its `as_of`. Both classes also need an executed payment before their `as_of`, and "first
-    activity" is the first such payment's execution time. The 21-day `test` history cannot hold
-    30 days of payments.
+    activity" is the first such payment's execution time, which orders each class for the
+    split. The 21-day `test` history cannot hold 30 days of payments.
   - The learning rate (0.1) is not in the bullets above; it lives in `sensing/config.yaml`. The
     gate is enforced on `eval` only, as the bullet says; elsewhere it is reported.
   - With no validation split holding both classes, the scores are left uncalibrated (the report
@@ -291,6 +305,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   The matured window runs from the history's start to the cutoff minus the maturity. A kind
   with nothing to learn from (no labelled payment in that window) is recorded under
   `not_trained` with its reason, and the job goes on to the next kind: retrying could not help.
+  So is a model whose activation would break the ACTIVE KB's open-mass sum (docs/06 §11, #464):
+  it is not stored, and the current model stays ACTIVE.
   On `test`, seed plus training take about 5 s.
 - The model is loaded at api/worker start and on an `artifact.activated` event. Inference
   p95 ≤ 20 ms per payment (NFR-03).

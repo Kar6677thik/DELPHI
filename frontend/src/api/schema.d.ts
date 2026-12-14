@@ -173,7 +173,9 @@ export interface paths {
         /**
          * Retry Job
          * @description FAILED → QUEUED with fresh attempts. Retrying is naturally idempotent: a second call
-         *     finds the job no longer FAILED and gets 409.
+         *     finds the job no longer FAILED and gets 409. A `RUN_EVALUATION` passes the same admission
+         *     as `POST /evaluations` (#341): 422 for a profile this deployment does not generate, 409
+         *     `JOB_ALREADY_RUNNING` while another evaluation is queued or running.
          */
         post: operations["retry_job_api_v1_jobs__job_id__retry_post"];
         delete?: never;
@@ -266,11 +268,18 @@ export interface paths {
         put?: never;
         /**
          * Run Story
-         * @description Queue a `DEMO_STORY` job for S1 or S2 (202 with the job). Its result names the story's
-         *     customer and, in `autoplay`, the payment and its WORKER session; in `interactive`, the
-         *     `payment` to pay from the mock phone. 422 for S3 and S4 (a later release) or an unknown
-         *     mode; 503 NOT_INITIALISED until the dataset and models are ready, while the simulation is
-         *     off, or (interactive) while this process has no Guardian runner.
+         * @description Queue a `DEMO_STORY` job (202 with the job). Its result names the story's customer
+         *     and, for S1 and S2, in `autoplay` the payment and its WORKER session, in `interactive` the
+         *     `payment` to pay from the mock phone. For S3, in either mode, it names the payments
+         *     released 10 minutes earlier and the complaint filed now; no chase starts until an
+         *     investigator starts one. For S4, in either mode, the next step the KB's state calls for
+         *     (`step`: VICTIMS, SHADOW or FRESH) and its `customer_ids`, `payment_ids` and
+         *     `session_ids` (docs/14 §10). 422 for an unknown story or mode; 409
+         *     INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
+         *     earlier S3 run is in flight or its payments are still in the bank (once per seed), and for
+         *     S4 while a step is in flight or its victims have paid already (its next step VICTIMS); 503
+         *     NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
+         *     and S2 interactive) while this process has no Guardian runner.
          */
         post: operations["run_story_api_v1_admin_demo_scenarios__story__run_post"];
         delete?: never;
@@ -357,7 +366,9 @@ export interface paths {
          *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
          *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
          *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE, which can't be shadowed either).
+         *     other status (any other CANDIDATE, which can't be shadowed either). 422
+         *     `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
+         *     more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -377,7 +388,9 @@ export interface paths {
         put?: never;
         /**
          * Rollback Kb Version
-         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired.
+         * @description RETIRED → ACTIVE again, with a reason (docs/07 §1); the current ACTIVE is retired. 422
+         *     `KB_VALIDATION_FAILED` when the version's KB-only typologies' `open_mass_share` values would
+         *     sum to more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
          */
         post: operations["rollback_kb_version_api_v1_kb_versions__version_id__rollback_post"];
         delete?: never;
@@ -780,6 +793,27 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/chase/complaints": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Complaints
+         * @description docs/10 §8: the complaints an investigator can start a chase from, newest first, each
+         *     with the chase already started from it; ``victim_customer_id`` narrows to one customer.
+         */
+        get: operations["read_complaints_api_v1_chase_complaints_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/chase/operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -997,7 +1031,8 @@ export interface paths {
          *     "→ job"). 404 for an unknown draft, 409 unless it is DRAFT or BACKTESTED, 422 with the
          *     issues while ACTIVE + the draft breaks a KB rule. One live job per revision: asking again
          *     returns that job (``created: false``, with its ``status``) while it is queued, running or has
-         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued.
+         *     written its report; once it FAILED, was cancelled or was skipped, a new attempt is queued,
+         *     and so it is once ACTIVE has moved since the report was written (#119).
          */
         post: operations["request_backtest_api_v1_typology_drafts__draft_id__backtest_post"];
         delete?: never;
@@ -1030,6 +1065,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/typology-drafts/{draft_id}/rebase": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Rebase Typology Draft
+         * @description docs/07 §1 "Recreate on current ACTIVE" for a draft IN_SHADOW on a stale parent (#352):
+         *     its revision becomes a new SHADOW version on ACTIVE, the stale one is REJECTED
+         *     (`superseded by rebase`), and the draft stays IN_SHADOW on the new one. 409 unless the
+         *     draft is IN_SHADOW and its version's parent is no longer ACTIVE; 422 with `errors` if the
+         *     draft breaks a KB rule against the current ACTIVE.
+         */
+        post: operations["rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/typology-drafts/{draft_id}/promote": {
         parameters: {
             query?: never;
@@ -1045,7 +1104,9 @@ export interface paths {
          *     draft is PROMOTED. 409 `FOUR_EYES_REQUIRED` for anyone who edited any revision of it (even
          *     an ADMIN), `SHADOW_INSUFFICIENT` below the shadow minimum (`scout.shadow_min_sessions`,
          *     `…_demo` in DEMO), `KB_STALE_PARENT` once its parent is no longer ACTIVE, and
-         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW.
+         *     `INVALID_STATE_TRANSITION` unless it is IN_SHADOW. 422 `KB_VALIDATION_FAILED` when its
+         *     KB-only typologies' `open_mass_share` values would sum to more than 0.9 under the sensing
+         *     models ACTIVE now (docs/06 §11).
          */
         post: operations["promote_typology_draft_api_v1_typology_drafts__draft_id__promote_post"];
         delete?: never;
@@ -1084,7 +1145,8 @@ export interface paths {
         };
         /**
          * Read Shadow Report
-         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions. 404 for
+         * @description docs/11 §5: how the draft's SHADOW version compares with ACTIVE on live sessions and case
+         *     updates. 404 for
          *     an unknown draft, 409 for one that never entered shadow.
          */
         get: operations["read_shadow_report_api_v1_typology_drafts__draft_id__shadow_report_get"];
@@ -1375,6 +1437,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/probe-yield": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Probe Yield
+         * @description docs/12 §5's daily yields and ``PROBE_YIELD_DEGRADED`` alerts, over the window the drift
+         *     detector reads for today: ``recent_days + baseline_days`` UTC days, oldest first. The rows
+         *     are as the last ``PROBE_YIELD_DAILY`` job wrote them; the alerts are computed from them on
+         *     each request, one per source and day it was degraded.
+         */
+        get: operations["read_probe_yield_api_v1_learning_probe_yield_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -1600,6 +1685,8 @@ export interface components {
              * Format: uuid
              */
             account_id: string;
+            /** Bank Code */
+            bank_code: string;
             /** Hop */
             hop: number;
             /** Taint Paise */
@@ -1830,7 +1917,7 @@ export interface components {
         };
         /**
          * ChaseView
-         * @description docs/16 `ChaseView` (the graph and metrics come with #114's Chase screen work).
+         * @description docs/16 `ChaseView` (the metrics come later).
          */
         ChaseView: {
             /**
@@ -1861,6 +1948,7 @@ export interface components {
              * Format: date-time
              */
             last_traced_at: string;
+            graph: components["schemas"]["GraphView"];
             /** Candidates */
             candidates: components["schemas"]["CandidateView"][];
             /** Liens */
@@ -1945,6 +2033,35 @@ export interface components {
             /** Suggested Name */
             suggested_name: string | null;
         };
+        /**
+         * ComplaintView
+         * @description docs/16: a complaint and the newest chase started from it (null until one is).
+         */
+        ComplaintView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Victim Customer Id
+             * Format: uuid
+             */
+            victim_customer_id: string;
+            /** Channel */
+            channel: string;
+            /** Category */
+            category: string;
+            /**
+             * Reported At
+             * Format: date-time
+             */
+            reported_at: string;
+            /** Payment Ids */
+            payment_ids: string[];
+            /** Operation Id */
+            operation_id: string | null;
+        };
         /** CoolingOffAnswer */
         CoolingOffAnswer: {
             cooling_off: components["schemas"]["CoolingOffIn"];
@@ -1978,6 +2095,23 @@ export interface components {
             /** Password */
             password: string;
             role: components["schemas"]["Role"];
+        };
+        /** DailyYieldView */
+        DailyYieldView: {
+            /** Source Key */
+            source_key: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * N
+             * @description Guardian's COMPLETED probe runs of this source that UTC day
+             */
+            n: number;
+            /** Mean Info Yield Bits */
+            mean_info_yield_bits: number;
         };
         /** DatasetRequest */
         DatasetRequest: {
@@ -2129,6 +2263,8 @@ export interface components {
             backtested_revision: number | null;
             /** Shadow Kb Version Id */
             shadow_kb_version_id: number | null;
+            /** Rolled Back */
+            rolled_back: boolean;
             /** Approved By */
             approved_by: string | null;
             /** Rejected Reason */
@@ -2371,6 +2507,69 @@ export interface components {
             /** Languages */
             languages: ("en" | "hi" | "te" | "ta")[];
         };
+        /**
+         * GraphEdgeView
+         * @description A payment that carried taint (docs/10 §7), labelled with ``taint_paise``. ``reported``:
+         *     one of the operation's payments; otherwise an onward transfer (the demo's live feed).
+         *     ``to_account_id`` is null when the money was cashed out or is still in flight.
+         */
+        GraphEdgeView: {
+            /**
+             * Payment Id
+             * Format: uuid
+             */
+            payment_id: string;
+            /**
+             * From Account Id
+             * Format: uuid
+             */
+            from_account_id: string;
+            /** To Account Id */
+            to_account_id: string | null;
+            /**
+             * At
+             * Format: date-time
+             */
+            at: string;
+            /** Taint Paise */
+            taint_paise: number;
+            /** In Flight */
+            in_flight: boolean;
+            /** Reported */
+            reported: boolean;
+        };
+        /**
+         * GraphNodeView
+         * @description An account the taint reached (docs/10 §7): sized by ``taint_now_paise``, coloured by
+         *     ``p_mule``, its border by ``internal``, laid out by ``hop`` (0: the victim's account).
+         */
+        GraphNodeView: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Bank Code */
+            bank_code: string;
+            /** Internal */
+            internal: boolean;
+            /** Hop */
+            hop: number;
+            /** Taint Now Paise */
+            taint_now_paise: number;
+            /** P Mule */
+            p_mule: number | null;
+        };
+        /**
+         * GraphView
+         * @description The last trace's graph: nodes by hop, edges oldest first.
+         */
+        GraphView: {
+            /** Nodes */
+            nodes: components["schemas"]["GraphNodeView"][];
+            /** Edges */
+            edges: components["schemas"]["GraphEdgeView"][];
+        };
         /** GuardianSessionPage */
         GuardianSessionPage: {
             /** Items */
@@ -2539,7 +2738,7 @@ export interface components {
          * @description Every job type in docs/04 §5.4. A type is only claimed once a handler is registered.
          * @enum {string}
          */
-        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "CAMPAIGN_RECOMPUTE" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "AUDIT_VERIFY";
+        JobType: "GENERATE_DATASET" | "TRAIN_SENSING" | "RUN_EVALUATION" | "RUN_SCOUT" | "RUN_LEARNING" | "RUN_BACKTEST" | "KB_REBASE" | "LLM_NARRATIVE" | "LLM_CASE_SUMMARY" | "LLM_QUESTION_VARIANTS" | "LLM_TYPOLOGY_DESCRIPTION" | "SIM_OUTREACH_CALL" | "DEMO_STORY" | "DEMO_RESET" | "SIM_TICK" | "CHASE_RETRACE" | "MULE_SWEEP" | "SESSION_TIMEOUT_SWEEP" | "SCOUT_AUTO_TRIGGER" | "LABEL_DELIVERY" | "CAMPAIGN_RECOMPUTE" | "ACCOUNT_REVIEW_SWEEP" | "PROBE_YIELD_DAILY" | "RETENTION_SWEEP" | "BACKGROUND_PRUNE" | "AUDIT_VERIFY";
         /** JobView */
         JobView: {
             /**
@@ -3149,6 +3348,29 @@ export interface components {
             /** Completed At */
             completed_at: string | null;
         };
+        /** ProbeYieldView */
+        ProbeYieldView: {
+            /**
+             * As Of
+             * Format: date-time
+             */
+            as_of: string;
+            /**
+             * First Day
+             * Format: date
+             */
+            first_day: string;
+            /**
+             * Today
+             * Format: date
+             * @description the UTC day of the platform clock (the sim clock in DEMO)
+             */
+            today: string;
+            /** Days */
+            days: components["schemas"]["DailyYieldView"][];
+            /** Alerts */
+            alerts: components["schemas"]["YieldAlertView"][];
+        };
         /**
          * Problem
          * @description The body of every error response: RFC 9457 plus the stable ``code`` (docs/16 §1).
@@ -3310,6 +3532,10 @@ export interface components {
             status: string;
             /** Evaluations */
             evaluations: number;
+            /** Evaluations By Subject */
+            evaluations_by_subject: {
+                [key: string]: number;
+            };
             /** Agreeing */
             agreeing: number;
             /** Agreement Rate */
@@ -3589,6 +3815,30 @@ export interface components {
             created_at: string;
             /** @description the ACTIVE KB's English variant 1 of the probe; null if it has none */
             original: components["schemas"]["OriginalView"] | null;
+        };
+        /** YieldAlertView */
+        YieldAlertView: {
+            /** Alert */
+            alert: string;
+            /** Source Key */
+            source_key: string;
+            /**
+             * Day
+             * Format: date
+             */
+            day: string;
+            /**
+             * Recent Mean
+             * @description observation-weighted mean over the recent days (7) ending on day
+             */
+            recent_mean: number;
+            /**
+             * Baseline Mean
+             * @description observation-weighted mean over the baseline days (28) before those
+             */
+            baseline_mean: number;
+            /** Recent Count */
+            recent_count: number;
         };
     };
     responses: never;
@@ -4921,6 +5171,38 @@ export interface operations {
             };
         };
     };
+    read_complaints_api_v1_chase_complaints_get: {
+        parameters: {
+            query?: {
+                victim_customer_id?: string | null;
+                limit?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ComplaintView"][];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
     read_chase_api_v1_chase_operations__operation_id__get: {
         parameters: {
             query?: never;
@@ -5332,6 +5614,37 @@ export interface operations {
             header?: {
                 "If-Match"?: string | null;
             };
+            path: {
+                draft_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DraftView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    rebase_typology_draft_api_v1_typology_drafts__draft_id__rebase_post: {
+        parameters: {
+            query?: never;
+            header?: never;
             path: {
                 draft_id: string;
             };
@@ -5932,6 +6245,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TraceAnalyticsView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_probe_yield_api_v1_learning_probe_yield_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeYieldView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

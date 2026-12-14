@@ -94,8 +94,9 @@ missing from an item sits at its training mean (z = 0).
     and returns it.
   - The auto-trigger enqueues nothing while a `RUN_SCOUT` is QUEUED or RUNNING, nor for
     `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` (60) after the latest one FAILED. It counts the items
-    that entered since the last run started (before any run: within the lookback) only up to
-    `auto_trigger_new_items`, so the count stays bounded.
+    that entered since the last run started (before any run, or after a run that saw ACTIVE
+    change mid-run, §6: within the lookback) only up to `auto_trigger_new_items`, so the count
+    stays bounded.
   - The reference set is that period's sessions attributed to a known typology: not flagged
     unexplained, with an argmax (taken in SQL) that is neither GENUINE nor UNEXPLAINED.
   - Each item's outcomes are a session's completed probe runs or a case's current evidence
@@ -233,27 +234,44 @@ draft.
 - A job whose revision already has a report ends without replaying it again
   (`already_backtested`, not `skipped`), so a second attempt (a retry after the report
   committed, say) does no duplicate work, and asking again reuses that job (#300 review).
+- A report is only as fresh as the ACTIVE it compared the draft with. Once ACTIVE has moved
+  (a promotion or a rollback since), the report is stale: asking again queues a new attempt,
+  which replays against the new ACTIVE, and the job's result names the version it ran on so
+  the reuse rule above can tell (#119). Only a revision's latest attempt is ever reused, so an
+  older success is never handed back in place of a newer run.
 - The job writes the report only if the draft is still at that revision (and DRAFT or
   BACKTESTED): then `backtest_report`, `backtested_revision` and BACKTESTED, audited
   (`scout.draft.backtested`). An edit since makes the report stale, so nothing is written.
 
 ## 5. Shadow (`IN_SHADOW`)
 
-- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`.
+- Creates a KB version (parent = ACTIVE + draft) with status `SHADOW`. The draft's backtest
+  must be of its current revision and against the current ACTIVE; one against an older ACTIVE
+  is `KB_STALE_PARENT` (409), and the engineer backtests again (#119).
 - For every new Guardian session and every case update, the shadow KB is evaluated **on the
   same observations** (it cannot choose its own probes). The engine also records which probe the
   shadow *would* have chosen first. The result is stored in `shadow_evaluations`
   `{session_or_case_id, kb_version_id, posterior, decision, would_select_first}`.
+- **Case updates** (each evidence record and the disposition, #119): the case starts where the
+  shadow left its Guardian session, from that session's own shadow evaluation, and each of the
+  case's current evidence outcomes updates it under the shadow's case profile. The row stores
+  the decision the shadow would recommend, the evidence source it would fetch next (none once
+  it holds the evidence sufficient), and whether it agrees with ACTIVE's recommendation after
+  the same update. A case with no Guardian session, or whose session was decided before the
+  version went into shadow, is not evaluated. The Navigator reads the stored row, so it needs
+  nothing from the Guardian (doc 04 §4.1).
 - Exception for sources that are disabled in ACTIVE but enabled in SHADOW (like
   `COLLECT_INTENT_CHECK`): they are never shown to customers while in shadow, so their effect is
   only visible in the backtest and after promotion. The shadow report says so.
 - Shadow report: decision agreement rate with ACTIVE, the list of disagreements, new-typology
-  attribution count.
+  attribution count, over each subject's latest evaluation; the counts of sessions and cases
+  are also given apart.
 
 ## 6. Promotion (`PROMOTED`) — four-eyes
 
-- Requires ≥ `shadow_min_sessions` shadow evaluations (default 200; **10 when
-  `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`).
+- Requires ≥ `shadow_min_sessions` Guardian sessions evaluated in shadow (default 200; **10
+  when `DELPHI_ENV=demo`**, `shadow_min_sessions_demo`). Case evaluations don't count: a case
+  follows its own session, so counting both would count one payment twice.
 - Requires an approver with role FDE_ENGINEER or ADMIN who has **never edited any revision** of
   the draft (`typology_drafts.editors`).
 - Requires the shadow KB version's `parent_id` to still be the current ACTIVE (stale-parent
@@ -264,6 +282,24 @@ draft.
   queue.
 - Rollback: an ADMIN/FDE can re-activate the previous version (doc 07 §1) with a reason. Only a
   version that was once ACTIVE: a SHADOW the demo reset retired was never promoted.
+- After a rollback to a version without the typology, **the draft's assignment is removed**.
+  The rule is that a promoted draft's cluster is taken out of the queue only while the
+  typology's key is a hypothesis of the ACTIVE version. So a cluster member returns to the
+  unexplained queue unless something else still keeps it out: an FDE dismissed it, or another
+  promoted draft's cluster holds it under a key ACTIVE has. A later promotion that keeps the
+  typology keeps the assignment, and rolling forward again restores it. The draft stays PROMOTED
+  (it was promoted, and the audit trail says so), and its read says `rolled_back: true`.
+- A Scout run reads ACTIVE once, without the lifecycle lock. It reads ACTIVE again just before
+  it writes its drafts, and it leaves a cluster to the next run if a promotion in between took
+  any of its members out of the queue. So a run writes no CANDIDATE for a typology that a
+  promotion the re-check observes gave ACTIVE. A promotion that commits after the re-check and
+  before the draft insert can still leave a duplicate CANDIDATE, and the next run supersedes it
+  (§2).
+- A run whose re-check found ACTIVE's hypotheses changed records `active_changed: true` in
+  `scout_runs.params`. It is no checkpoint for the auto-trigger (§2): the trigger then counts
+  the items within the lookback, as before any run. Such a run may have left a mixed cluster to
+  the next run, or missed members a rollback put back in the queue after its read. Those items
+  entered before the run started, so they would otherwise never count toward an automatic run.
 
 **Implementation (#119, part A).** `delphi.kb.lifecycle` holds the version transitions
 (`promote`, `rollback`, `reject`) and the `shadow_evaluations` table (migration 0025);
@@ -275,6 +311,17 @@ revision and no other version in shadow, and it names the draft version the engi
 Promotion checks, in order: the draft is IN_SHADOW, the approver never edited it
 (`FOUR_EYES_REQUIRED`), the parent is still ACTIVE (`KB_STALE_PARENT`), and the shadow minimum (`SHADOW_INSUFFICIENT`; `scout.shadow_min_sessions_demo` when
 `DELPHI_ENV=demo`). Rejecting a draft in shadow rejects its SHADOW version too.
+
+**A stale shadow (#352).** A promotion or rollback while a draft is IN_SHADOW leaves its SHADOW
+version on a parent that is no longer ACTIVE, and promotion refuses it (`KB_STALE_PARENT`).
+"Recreate on current ACTIVE" (doc 07 §1, `POST /typology-drafts/{id}/rebase`) applies the
+draft's revision to ACTIVE again as a new SHADOW version and rejects the stale one with the
+reason `superseded by rebase`, in one transaction under the lifecycle lock. The draft stays
+IN_SHADOW, and its new version's shadow evaluations start from none, so the shadow minimum is
+met on the new ACTIVE. It needs no new backtest: the shadow compares the draft with the new
+ACTIVE on live sessions. The demo reset (doc 14 §10) retires or deletes every version but v1,
+so it returns a draft IN_SHADOW to BACKTESTED, without its shadow version; its backtest ran
+against an older ACTIVE, so it is backtested again before it enters shadow again.
 
 **Implementation (#119, part B).**
 
@@ -310,6 +357,16 @@ call with an unknown number in 60% of cases; clean known device; a new payee tha
 merchant; amounts ₹2,000–₹50,000. KB v1 has no typology for it, so these sessions end with a
 high P(UNEXPLAINED), because `BELIEVES_RECEIVING_MONEY` has likelihood 0.01 under every known
 hypothesis and 0.25 under ∅.
+
+**Known failure ([TD-6](tech-debt.md)).** In the ENG-S4 calibration harness
+(`backend/tests/golden/test_s4_calibration.py`), 3 of 15 sessions reach P(UNEXPLAINED) ≥ 0.35
+(ENG-S4 wants 70%). That is a harness measurement, not one of the live demo. It uses 15
+synthetic collect-refund payments, scored with the sensing models trained on `demo`. The answers
+are drawn from the response model. It does not run the passive BENEFICIARY_INTEL and
+COUNTERPARTY_PHONE_RISK probes that the Guardian can run. Most payments score an anomaly
+percentile q below doc 06 §11's ramp, so the prior opens almost no UNEXPLAINED mass. Until
+that is fixed (#359), the demo must not promise that the collect-refund sessions reach the
+Scout queue, nor a cluster of ≥ 10 in step 1.
 
 Script:
 

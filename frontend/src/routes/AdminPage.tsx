@@ -1,5 +1,6 @@
-import { useState } from 'react';
-import { Link } from 'react-router';
+import { useQueryClient } from '@tanstack/react-query';
+import { useRef, useState } from 'react';
+import { Link, useNavigate } from 'react-router';
 
 import {
   JOB_PAGE_SIZE,
@@ -10,7 +11,20 @@ import {
   useTrainSensing,
   useVerifyAudit,
 } from '../api/admin';
-import { isFinished, resetOutcome, STORIES, useJob, useResetDemo, useRunStory } from '../api/demo';
+import { refusingChaseId, useStartChase } from '../api/chase';
+import {
+  CHASE_STORY,
+  isFinished,
+  resetOutcome,
+  REVEAL_STORY,
+  revealOutcome,
+  STORIES,
+  STORY_STATE_KEY,
+  useJob,
+  useResetDemo,
+  useChaseStoryState,
+  useRunStory,
+} from '../api/demo';
 import { useStatus } from '../api/overview';
 import type { DatasetRequest, JobStatus, JobType, JobView, StatusView } from '../api/types';
 import { ProblemAlert } from '../components/ProblemAlert';
@@ -338,6 +352,8 @@ function DemoStories({ ready }: { ready: boolean }) {
             </div>
           </li>
         ))}
+        <ChaseStory ready={ready} />
+        <RevealStory ready={ready} />
       </ul>
       {!ready && (
         <p className="mt-4 text-[12px] text-muted">
@@ -359,6 +375,213 @@ function DemoStories({ ready }: { ready: boolean }) {
         </p>
       )}
     </Card>
+  );
+}
+
+/**
+ * S-3 (docs/10 §8, #116): staging only sets the scene (Ravi's released payment, Ring-7's
+ * onward moves, his complaint). Nothing chases on its own: the investigator starts the chase.
+ */
+function ChaseStory({ ready }: { ready: boolean }) {
+  const run = useRunStory();
+  const job = useJob(run.data?.id ?? null);
+  // The bank's complaints, not this page's state (#403): right after leaving and coming back,
+  // after a reset from anywhere, and after a retried job.
+  const state = useChaseStoryState();
+  // Above the error branch (#408): a failed read swaps "Start chase" for "Try again", and the
+  // recovered read mounts it again. The start in flight and its key stay here, so a second
+  // click replays the first request instead of starting a second chase.
+  const start = useStartChase();
+  // Read only on a click, never while rendering (react-hooks/refs).
+  const keys = useRef(new Map<string, string>());
+  const keyFor = (complaintId: string): string => {
+    const known = keys.current.get(complaintId);
+    if (known !== undefined) return known;
+    const made = crypto.randomUUID();
+    keys.current.set(complaintId, made);
+    return made;
+  };
+  // The chase to open. After a refused start, the one the refusal names (#448): the complaint's
+  // newest chase can be a CLOSED one while an older one is still OPEN (from before #442). The
+  // list's chase only when the refusal names none.
+  const chaseToOpen =
+    state.kind === 'chased'
+      ? ((start.variables?.complaintId === state.complaint.id
+          ? refusingChaseId(start.error)
+          : null) ?? state.operationId)
+      : null;
+  const staging = run.isPending || (job.data !== undefined && !isFinished(job.data));
+  // A finished job that staged nothing: it failed (or was cancelled).
+  const failed =
+    job.data && isFinished(job.data) && job.data.status !== 'SUCCEEDED' ? job.data : null;
+  return (
+    <li className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h3 className="text-[14px] text-ink">{CHASE_STORY.title}</h3>
+          <p className="mt-1 text-[12px] text-muted">{CHASE_STORY.note}</p>
+        </div>
+        <div className="flex flex-wrap gap-3">
+          <button
+            type="button"
+            className={state.kind === 'none' ? PRIMARY : SECONDARY}
+            // Once per seed (docs/14 §10): staged already, it waits for a demo reset.
+            disabled={staging || !ready || state.kind !== 'none'}
+            onClick={() => {
+              run.mutate({ story: CHASE_STORY.name, mode: 'autoplay' });
+            }}
+          >
+            {staging ? 'Staging…' : 'Stage the story'}
+          </button>
+          {state.kind === 'staged' && (
+            <StartChase
+              key={state.complaint.id}
+              complaintId={state.complaint.id}
+              keyFor={keyFor}
+              start={start}
+            />
+          )}
+          {chaseToOpen !== null && (
+            <Link to={`/chase/${encodeURIComponent(chaseToOpen)}`} className={PRIMARY}>
+              Open the chase
+            </Link>
+          )}
+        </div>
+      </div>
+      <p role="status" className="mt-2 text-[12px] text-soft">
+        {state.kind === 'staged'
+          ? 'Staged: Ravi’s complaint is filed. Start the chase when ready.'
+          : ''}
+        {state.kind === 'chased'
+          ? 'Ravi’s complaint is being chased. Reset the demo to stage it again.'
+          : ''}
+      </p>
+      {state.kind === 'error' && (
+        <div className="mt-2 flex flex-wrap items-start gap-3">
+          <ProblemAlert error={state.error} title="Could not read whether S-3 is staged" />
+          <button type="button" className={SECONDARY} onClick={state.retry}>
+            Try again
+          </button>
+        </div>
+      )}
+      {run.isError && (
+        <div className="mt-2">
+          <ProblemAlert error={run.error} title="Could not stage the story" />
+        </div>
+      )}
+      {failed && (
+        <p role="alert" className="mt-2 text-[12px] text-negative">
+          The story did not stage: {failed.error ?? failed.status.toLowerCase()}.
+        </p>
+      )}
+    </li>
+  );
+}
+
+/** What each S-4 step did, and what the presenter does next (docs/11 §7). */
+const REVEAL_DONE = {
+  VICTIMS: 'The victims are paying. Once their sessions end, run Scout on the Scout page.',
+  SHADOW:
+    'Sessions for the shadow are under way. Promote the draft as a second user once the shadow minimum is met.',
+  FRESH: 'A fresh collect-refund payment is under way: the promoted typology should explain it.',
+} as const;
+
+/**
+ * S-4 (docs/11 §7, docs/14 §10, #119): each run plays the step the KB's state calls for, so the
+ * one button follows the story through Scout, shadow and promotion.
+ */
+function RevealStory({ ready }: { ready: boolean }) {
+  const run = useRunStory();
+  const job = useJob(run.data?.id ?? null);
+  const running = run.isPending || (job.data !== undefined && !isFinished(job.data));
+  const outcome = revealOutcome(job.data);
+  const failed =
+    job.data && isFinished(job.data) && job.data.status !== 'SUCCEEDED' ? job.data : null;
+  return (
+    <li className="py-4 first:pt-0 last:pb-0">
+      <div className="flex flex-wrap items-center justify-between gap-x-6 gap-y-3">
+        <div className="min-w-0">
+          <h3 className="text-[14px] text-ink">{REVEAL_STORY.title}</h3>
+          <p className="mt-1 text-[12px] text-muted">{REVEAL_STORY.note}</p>
+        </div>
+        <button
+          type="button"
+          className={PRIMARY}
+          disabled={running || !ready}
+          onClick={() => {
+            run.mutate({ story: REVEAL_STORY.name, mode: 'autoplay' });
+          }}
+        >
+          {running ? 'Running…' : 'Run the next step'}
+        </button>
+      </div>
+      <p role="status" className="mt-2 text-[12px] text-soft">
+        {outcome
+          ? `${keyText(outcome.step)}: ${String(outcome.sessions)} ${outcome.sessions === 1 ? 'session' : 'sessions'} started. ${REVEAL_DONE[outcome.step]}`
+          : ''}
+      </p>
+      {run.isError && (
+        <div className="mt-2">
+          <ProblemAlert error={run.error} title="Could not run the story" />
+        </div>
+      )}
+      {failed && (
+        <p role="alert" className="mt-2 text-[12px] text-negative">
+          The step did not run: {failed.error ?? failed.status.toLowerCase()}.
+        </p>
+      )}
+    </li>
+  );
+}
+
+/**
+ * One key per staged complaint, so a retried click starts one chase, not two (docs/16 §1). The
+ * server also refuses a second OPEN chase for a complaint (409, docs/10 §1): the row then reads
+ * the complaints again, and offers "Open the chase": the chase the refusal names (#448).
+ */
+function StartChase({
+  complaintId,
+  keyFor,
+  start,
+}: {
+  complaintId: string;
+  /** The complaint's idempotency key, made on its first click and kept by the S-3 row. */
+  keyFor: (complaintId: string) => string;
+  start: ReturnType<typeof useStartChase>;
+}) {
+  const navigate = useNavigate();
+  const client = useQueryClient();
+  // The row holds one start for every complaint it shows: after a reset and a new S-3, its last
+  // attempt (pending or failed) belongs to the old complaint, not this one (#442 review).
+  const mine = start.variables?.complaintId === complaintId;
+  return (
+    <>
+      <button
+        type="button"
+        className={PRIMARY}
+        disabled={mine && start.isPending}
+        onClick={() => {
+          start.mutate(
+            { complaintId, key: keyFor(complaintId) },
+            {
+              onSuccess: (chase) => {
+                void navigate(`/chase/${encodeURIComponent(chase.id)}`);
+              },
+              onError: () => {
+                void client.invalidateQueries({ queryKey: STORY_STATE_KEY });
+              },
+            },
+          );
+        }}
+      >
+        {mine && start.isPending ? 'Starting…' : 'Start chase'}
+      </button>
+      {mine && start.isError && (
+        <div className="basis-full">
+          <ProblemAlert error={start.error} title="Could not start the chase" />
+        </div>
+      )}
+    </>
   );
 }
 
@@ -620,6 +843,31 @@ function Jobs() {
   );
 }
 
+interface KindOutcome {
+  kind: string;
+  reason: string | null;
+}
+
+/** A TRAIN_SENSING result's kinds that kept their previous model (#477): `not_trained` (refused
+ * or nothing to learn from, with the reason) and `skipped` (no trainer). */
+function untrainedKinds(result: JobView['result']): KindOutcome[] {
+  if (!result) return [];
+  const notTrained = Array.isArray(result.not_trained) ? (result.not_trained as unknown[]) : [];
+  const skipped = Array.isArray(result.skipped) ? (result.skipped as unknown[]) : [];
+  return [
+    ...notTrained.flatMap((entry) => {
+      if (typeof entry !== 'object' || entry === null) return [];
+      const { kind, reason } = entry as { kind?: unknown; reason?: unknown };
+      return typeof kind === 'string'
+        ? [{ kind, reason: typeof reason === 'string' ? reason : null }]
+        : [];
+    }),
+    ...skipped.flatMap((kind) =>
+      typeof kind === 'string' ? [{ kind, reason: 'no trainer for this kind yet' }] : [],
+    ),
+  ];
+}
+
 function JobRow({
   job,
   retrying,
@@ -642,6 +890,12 @@ function JobRow({
             {job.error}
           </span>
         )}
+        {untrainedKinds(job.result).map(({ kind, reason }) => (
+          <span key={kind} className="mt-1 block max-w-[52ch] text-[12px] break-words text-warning">
+            {keyText(kind)} not trained{reason ? `: ${reason.replace(/\.$/, '')}` : ''}. Its
+            previous model stays.
+          </span>
+        ))}
       </td>
       <td className={`py-3 pr-6 whitespace-nowrap ${STATUS_TONE[job.status]}`}>
         {job.status === 'RUNNING' && (

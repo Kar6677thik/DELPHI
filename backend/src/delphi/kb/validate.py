@@ -6,9 +6,17 @@ Every rule reports with a stable ``code``; tests assert on codes, not messages.
 from __future__ import annotations
 
 import math
+from collections.abc import Collection, Mapping
 
 from delphi.kb.issues import Issue
-from delphi.kb.model import GENUINE, UNEXPLAINED, KnowledgeBase, LossTable
+from delphi.kb.model import (
+    GENUINE,
+    MAX_OPEN_SHARE_SUM,
+    OPEN_SHARE_SUM_TOLERANCE,
+    UNEXPLAINED,
+    KnowledgeBase,
+    LossTable,
+)
 
 PROB_FLOOR = 1e-4
 ALPHA_FLOOR = 0.01
@@ -121,6 +129,41 @@ def _check_open_mass(kb: KnowledgeBase, issues: list[Issue]) -> None:
                     f"typologies need open_mass_share in (0, {OPEN_MASS_MAX}]",
                 )
             )
+
+
+def open_mass_sum_issues(
+    kb: KnowledgeBase, model_hypotheses: Mapping[str, Collection[str]]
+) -> list[Issue]:
+    """docs/06 §11: in each decision profile that builds a prior, the open_mass_share values of
+    its KB-only typologies sum to at most ``MAX_OPEN_SHARE_SUM``.
+
+    Which typologies are KB-only is not in the KB: it depends on the sensing models ACTIVE now.
+    ``model_hypotheses`` maps a profile key to the hypotheses its ``p_model`` covers; a typology
+    applicable to the profile's context and not among them is KB-only. A profile left out of the
+    mapping builds no prior of its own, and one the KB lacks is skipped. Promotion runs this before
+    the old ACTIVE is retired (``kb.lifecycle``); ``validate_kb`` cannot, as it has no models.
+    """
+    issues: list[Issue] = []
+    for key, covered in sorted(model_hypotheses.items()):
+        profile = kb.decision_profiles.get(key)
+        if profile is None:
+            continue
+        kb_only = [
+            h
+            for h in kb.hypothesis_order
+            if h != GENUINE and h not in covered and profile.context in kb.hypotheses[h].contexts
+        ]
+        total = sum(kb.hypotheses[h].open_mass_share or 0.0 for h in kb_only)
+        if total > MAX_OPEN_SHARE_SUM + OPEN_SHARE_SUM_TOLERANCE:
+            issues.append(
+                Issue(
+                    f"decision_profiles/{key}.yaml",
+                    "OPEN_MASS_SUM",
+                    f"the KB-only typologies {kb_only} have open_mass_share summing to "
+                    f"{total:g}, over {MAX_OPEN_SHARE_SUM}",
+                )
+            )
+    return issues
 
 
 def _check_decision_cells(

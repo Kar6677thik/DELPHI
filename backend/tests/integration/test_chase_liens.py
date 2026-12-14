@@ -48,7 +48,9 @@ def _account(e: Env, bank_code: str, balance_inr: int, *, customer: bool = False
     return account
 
 
-def _pay(e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int) -> UUID:
+def _pay(
+    e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int, channel: str = "IMPS"
+) -> UUID:
     """An executed payment with both ledger entries, ``minutes`` before now."""
     payment, at = uuid4(), T0 - timedelta(minutes=minutes)
     with e.owner.begin() as conn:
@@ -56,9 +58,9 @@ def _pay(e: Env, payer: UUID, payee: UUID, amount_inr: int, minutes: int) -> UUI
             text(
                 "INSERT INTO bank.payments (id, payer_account_id, payee_account_id, amount_paise,"
                 " channel, initiated_at, status, origin, executed_at)"
-                " VALUES (:p, :a, :b, :m, 'IMPS', :t, 'EXECUTED', 'SIM_LIVE', :t)"
+                " VALUES (:p, :a, :b, :m, :c, :t, 'EXECUTED', 'SIM_LIVE', :t)"
             ),
-            {"p": payment, "a": payer, "b": payee, "m": amount_inr * INR, "t": at},
+            {"p": payment, "a": payer, "b": payee, "m": amount_inr * INR, "c": channel, "t": at},
         )
         for account, delta in ((payer, -amount_inr * INR), (payee, amount_inr * INR)):
             conn.execute(
@@ -139,6 +141,134 @@ def test_no_lien_without_the_approve_call(
 
     again = _post(client, f"/chase/operations/{op['id']}/liens", {"candidate_ids": ids[:1]})
     assert again.status_code == 409  # one lien per candidate
+
+
+def test_the_view_draws_the_traced_graph(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """docs/10 §7 (#115): the accounts the taint reached, by hop, with their bank and taint now,
+    and the payments that carried it: the reported one, then the onward transfer."""
+    client, _ = writer
+    source, internal, external = _scam(env)
+    created = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+    fetched = client.get(f"/api/v1/chase/operations/{created['id']}", headers=BROWSER).json()
+    for op in (created, fetched):
+        nodes = {n["account_id"]: n for n in op["graph"]["nodes"]}
+        assert [n["hop"] for n in op["graph"]["nodes"]] == [0, 1, 2]
+        mule, onward = nodes[str(internal)], nodes[str(external)]
+        assert (mule["hop"], mule["bank_code"], mule["internal"]) == (1, "DLPH", True)
+        assert mule["taint_now_paise"] == 80_000 * INR
+        assert (onward["hop"], onward["bank_code"], onward["internal"]) == (2, "XBK1", False)
+        assert onward["taint_now_paise"] == 120_000 * INR
+        reported, carried = op["graph"]["edges"]
+        assert reported["payment_id"] == str(source) and reported["reported"]
+        assert reported["to_account_id"] == str(internal)
+        assert reported["taint_paise"] == 200_000 * INR
+        assert (carried["from_account_id"], carried["to_account_id"]) == (
+            str(internal),
+            str(external),
+        )
+        assert carried["taint_paise"] == 120_000 * INR
+        assert not carried["reported"] and not carried["in_flight"]
+        banks = {c["account_id"]: c["bank_code"] for c in op["candidates"]}
+        assert banks == {str(internal): "DLPH", str(external): "XBK1"}
+
+
+def test_a_reported_payment_is_drawn_once_and_not_as_an_onward_transfer(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review: both payments of a chain are reported. The tracer carries taint through the
+    second, but it is one reported edge, and the feed's onward transfers do not hold it."""
+    client, _ = writer
+    source, internal, external = _scam(env)
+    with env.owner.connect() as conn:
+        onward = conn.execute(
+            text("SELECT id FROM bank.payments WHERE payer_account_id = :a"), {"a": internal}
+        ).scalar_one()
+    op = _post(client, "/chase/operations", {"payment_ids": [str(source), str(onward)]}).json()
+    edges = op["graph"]["edges"]
+    assert sorted(e["payment_id"] for e in edges) == sorted([str(source), str(onward)])
+    assert all(e["reported"] for e in edges)
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert {str(internal), str(external)} <= set(hops)
+    # The mule in the middle is a reported payer too, but not the victim (#378 review).
+    assert hops[str(internal)] == 1
+    assert [h for h in hops.values() if h == 0] == [0]
+
+
+def test_a_reported_cash_out_has_no_payee_unless_the_trace_holds_taint_there(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review, #383, docs/10 §7: a cashed-out payment's payee is null, as for an onward
+    one, unless the trace still holds its taint there as a candidate: the graph shows every
+    candidate."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 100_000, customer=True)
+    held_op = ""
+    for amount_inr, held in ((30_000, True), (100, False)):  # ₹100: under the trace floor
+        cash = _account(env, "DLPH", 0)
+        source = _pay(env, victim, cash, amount_inr, minutes=20, channel="CASH_OUT")
+        op = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
+        if held:
+            held_op = op["id"]
+        [edge] = op["graph"]["edges"]
+        assert edge["payment_id"] == str(source) and edge["reported"]
+        nodes = {n["account_id"] for n in op["graph"]["nodes"]}
+        candidates = {c["account_id"] for c in op["candidates"]}
+        assert candidates <= nodes
+        assert (str(cash) in candidates) is held
+        assert edge["to_account_id"] == (str(cash) if held else None)
+        assert (str(cash) in nodes) is held
+    # A re-trace that no longer reaches the payee keeps its candidate row at zero (for a lien
+    # that names it): that row is no destination for the cash-out (#377 review).
+    with env.owner.begin() as conn:
+        conn.execute(
+            text("UPDATE delphi.chase_candidates SET taint_paise = 0 WHERE operation_id = :o"),
+            {"o": held_op},
+        )
+    view = client.get(f"/api/v1/chase/operations/{held_op}", headers=BROWSER).json()
+    [edge] = view["graph"]["edges"]
+    assert edge["to_account_id"] is None
+
+
+def test_every_reported_payer_is_drawn_after_a_reported_cash_out(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#378 review: V→A is a reported cash-out that leaves A no taint, and A→B is reported
+    too. A is a paid payer, so not the victim, and has no payee hop from the cash-out; it is
+    still drawn, at hop 1, so both edges have their ends."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 10_000, customer=True)
+    middle, onward = _account(env, "DLPH", 0), _account(env, "XBK1", 0)
+    cashed = _pay(env, victim, middle, 1_000, minutes=30, channel="CASH_OUT")
+    moved = _pay(env, middle, onward, 1_000, minutes=20)
+    op = _post(client, "/chase/operations", {"payment_ids": [str(cashed), str(moved)]}).json()
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert hops[str(middle)] == 1
+    for edge in op["graph"]["edges"]:
+        assert edge["from_account_id"] in hops
+        assert edge["to_account_id"] is None or edge["to_account_id"] in hops
+
+
+def test_a_reported_cycle_keeps_its_victim_at_hop_0(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#377 review: V→A then A→V, both reported. Each is paid by the other, but V paid first, so
+    V is the victim (hop 0) and A, paid before it paid, is hop 1."""
+    client, _ = writer
+    victim = _account(env, "DLPH", 10_000, customer=True)
+    mule = _account(env, "DLPH", 0)
+    out = _pay(env, victim, mule, 2_000, minutes=30)
+    back = _pay(env, mule, victim, 1_000, minutes=20)
+    op = _post(client, "/chase/operations", {"payment_ids": [str(out), str(back)]}).json()
+    hops = {n["account_id"]: n["hop"] for n in op["graph"]["nodes"]}
+    assert hops[str(victim)] == 0
+    assert hops[str(mule)] == 1
 
 
 def test_the_amount_is_recomputed_at_approval(

@@ -9,6 +9,7 @@ import {
   type ChaseLien,
   type ChaseView,
 } from '../api/chase';
+import { ChaseGraph, OnwardFeed, maskAccount } from '../components/ChaseGraph';
 import { MoneyText, formatPaise } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
@@ -16,13 +17,8 @@ import { humanise } from '../lib/format';
 
 const SECOND_MS = 1_000;
 const SECONDS_PER_MINUTE = 60;
-/** How many characters of an account id stay readable (docs/10 §7: accounts are masked). */
-const MASK_KEEPS = 4;
 
-/** An account id on screen: masked to its last characters. */
-export function maskAccount(id: string): string {
-  return `••••${id.slice(-MASK_KEEPS)}`;
-}
+export { maskAccount };
 
 /** The golden-hour timer (docs/10 §7): the time left, or that it has ended. */
 export function goldenHourLabel(endsAt: string, now: number): string {
@@ -180,8 +176,10 @@ function ChaseDetail({ chase }: { chase: ChaseView }) {
           </div>
         </div>
       </div>
+      <ChaseGraph graph={chase.graph} />
       <Candidates chase={chase} open={open} />
       <Liens chase={chase} />
+      <OnwardFeed graph={chase.graph} />
     </div>
   );
 }
@@ -260,7 +258,7 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
         </div>
       )}
       <div className="mt-3 overflow-x-auto rounded-md bg-surface px-8 py-5">
-        <table className="w-full min-w-[980px] text-left text-[14px]">
+        <table className="w-full min-w-[1060px] text-left text-[14px]">
           <caption className="sr-only">Freeze candidates, highest net value first</caption>
           <thead className="text-[12px] text-muted">
             <tr className="border-b border-line">
@@ -271,6 +269,9 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
               </RoleGate>
               <th scope="col" className={TH}>
                 Account
+              </th>
+              <th scope="col" className={TH}>
+                Bank
               </th>
               <th scope="col" className={`${TH} text-right`}>
                 Hop
@@ -326,6 +327,7 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
                   <th scope="row" className={`${TD} font-mono font-normal text-ink`}>
                     {account}
                   </th>
+                  <td className={`${TD} text-soft`}>{c.bank_code}</td>
                   <td className={`${TD} figure text-right text-soft`}>{c.hop}</td>
                   <td className={`${TD} figure text-right text-ink`}>
                     <MoneyText paise={c.taint_paise} />

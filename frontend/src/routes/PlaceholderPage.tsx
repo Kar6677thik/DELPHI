@@ -1,9 +1,7 @@
 import { StatePage } from './StatePage';
 
 /** What brings each unbuilt screen (docs/25), in words a visitor understands. */
-const ARRIVES: Readonly<Record<string, string>> = {
-  '/kb/questions': 'the question bank review, for reviewing translated questions',
-};
+const ARRIVES: Readonly<Record<string, string>> = {};
 
 /** A screen from docs/18 §2 that is routed and permission-gated but not built yet. */
 export function PlaceholderPage({ title, path }: { title: string; path?: string }) {

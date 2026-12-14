@@ -119,7 +119,7 @@ def test_a_promoted_typology_takes_its_members_out(env: Env) -> None:  # noqa: F
                 cluster_id=cluster,
                 status="CANDIDATE",
                 revision=1,
-                spec={},
+                spec={"key": "APP_DIGITAL_ARREST"},  # stands in for a typology ACTIVE has
                 editors=[],
                 created_at=T0,
                 updated_at=T0,
@@ -132,6 +132,14 @@ def test_a_promoted_typology_takes_its_members_out(env: Env) -> None:  # noqa: F
             update(typology_drafts).where(typology_drafts.c.id == draft).values(status="PROMOTED")
         )
     assert _ids(env) == [other]
+    # Rolled back: ACTIVE no longer has the typology, so its member needs triage again.
+    with env.owner.begin() as conn:
+        conn.execute(
+            update(typology_drafts)
+            .where(typology_drafts.c.id == draft)
+            .values(spec={"key": "APP_COLLECT_REFUND"})
+        )
+    assert set(_ids(env)) == {member, other}
 
 
 def _post(client: TestClient, path: str, body: dict[str, Any]) -> Any:

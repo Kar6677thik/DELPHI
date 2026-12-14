@@ -2,10 +2,11 @@
 the demo to the state right after the seed.
 
 `POST /admin/demo/scenarios/{story}/run` queues a `DEMO_STORY` job (202 with the job): the
-worker holds the persona manifest (`sim_truth`), which the api never reads. In `autoplay` the
-worker plays the story on its own Guardian runner; in `interactive` the job's result is the
-payment the presenter's mock phone pays with `POST /guardian/sessions`, so the session runs on
-this process's runner and the phone answers it.
+worker holds the persona manifest (`sim_truth`), which the api never reads. For S1 and S2, in
+`autoplay` the worker plays the story on its own Guardian runner; in `interactive` the job's
+result is the payment the presenter's mock phone pays with `POST /guardian/sessions`, so the
+session runs on this process's runner and the phone answers it. S3 is the same in both modes:
+the worker writes the released payments, the ring's onward transfers and the complaint.
 
 `POST /admin/demo/reset` queues a `DEMO_RESET` job, which the worker runs as `delphi_sim`. This
 process first drops the LIVE sessions it is driving, which the reset deletes; the worker drops
@@ -38,7 +39,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import get_job
 from delphi.platform.wiring import Platform
 from delphi.sim.api import (
-    RUNNABLE_STORIES,
+    PHONE_STORIES,
     StoryMode,
     StoryName,
     request_reset,
@@ -58,12 +59,7 @@ class StoryRunRequest(BaseModel):
 
 
 def _ready(request: Request, story: StoryName, mode: StoryMode) -> None:
-    """422 for a story that does not run yet; 503 NOT_INITIALISED until the story can run."""
-    if story not in RUNNABLE_STORIES:
-        raise DelphiError(
-            f"Story {story} cannot be run yet: only {', '.join(RUNNABLE_STORIES)} run so far.",
-            code=ProblemCode.VALIDATION_FAILED,
-        )
+    """503 NOT_INITIALISED until the story can run."""
     require_initialised(request)
     platform: Platform = request.app.state.platform
     if not platform.settings.simulation_enabled:
@@ -71,7 +67,11 @@ def _ready(request: Request, story: StoryName, mode: StoryMode) -> None:
             "The simulation is off (DELPHI_SIMULATION_ENABLED): no worker plays the stories.",
             code=ProblemCode.NOT_INITIALISED,
         )
-    if mode == "interactive" and request.app.state.guardian_runner is None:
+    if (
+        mode == "interactive"
+        and story in PHONE_STORIES
+        and request.app.state.guardian_runner is None
+    ):
         raise DelphiError(
             "The Guardian is not running in this process yet.", code=ProblemCode.NOT_INITIALISED
         )
@@ -87,11 +87,18 @@ def run_story(
     key: IdempotencyKey,
     request: Request,
 ) -> JSONResponse:
-    """Queue a `DEMO_STORY` job for S1 or S2 (202 with the job). Its result names the story's
-    customer and, in `autoplay`, the payment and its WORKER session; in `interactive`, the
-    `payment` to pay from the mock phone. 422 for S3 and S4 (a later release) or an unknown
-    mode; 503 NOT_INITIALISED until the dataset and models are ready, while the simulation is
-    off, or (interactive) while this process has no Guardian runner."""
+    """Queue a `DEMO_STORY` job (202 with the job). Its result names the story's customer
+    and, for S1 and S2, in `autoplay` the payment and its WORKER session, in `interactive` the
+    `payment` to pay from the mock phone. For S3, in either mode, it names the payments
+    released 10 minutes earlier and the complaint filed now; no chase starts until an
+    investigator starts one. For S4, in either mode, the next step the KB's state calls for
+    (`step`: VICTIMS, SHADOW or FRESH) and its `customer_ids`, `payment_ids` and
+    `session_ids` (docs/14 §10). 422 for an unknown story or mode; 409
+    INVALID_STATE_TRANSITION while a demo reset is queued or running, and for S3 while an
+    earlier S3 run is in flight or its payments are still in the bank (once per seed), and for
+    S4 while a step is in flight or its victims have paid already (its next step VICTIMS); 503
+    NOT_INITIALISED until the dataset and models are ready, while the simulation is off, or (S1
+    and S2 interactive) while this process has no Guardian runner."""
     _ready(request, story, body.mode)
     platform: Platform = request.app.state.platform
 

@@ -159,7 +159,8 @@ Exit criteria:
 - [ ] E2E-S2 passes. The Guardian half of E2E-S1 passes (up to the protective screen) (FR-GDN-10).
 - [ ] FR-GDN-01..15 tests pass, including the restart-resume test and the fail-safe test.
 - [ ] The background autoplay traffic runs on the server, and the monitor updates live.
-- [ ] NFR-02 checked with a 2-minute smoke load (the full load test is in M9).
+- [x] NFR-02 checked with a 2-minute smoke load (the full load test is in M9). p95 196 ms at 20
+  sessions/s with 2 Guardian step workers and the api limited to 3 CPUs, on a fresh stack (#285, #459).
 
 ## M5 — Navigator
 

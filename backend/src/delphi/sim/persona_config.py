@@ -39,6 +39,18 @@ class PersonaCustomer(_Frozen):
 class S4Victims(_Frozen):
     count: int = Field(ge=0)
     key_prefix: str
+    interval_s: float = Field(ge=0)
+    shadow_sessions: int = Field(ge=0)
+    shadow_refunds: int = Field(ge=0)
+
+    @model_validator(mode="after")
+    def _refunds(self) -> S4Victims:
+        if self.shadow_refunds > min(self.shadow_sessions, self.count):
+            raise ValueError("s4_victims: more shadow refunds than shadow sessions or victims")
+        return self
+
+    def victim_keys(self) -> tuple[str, ...]:
+        return tuple(f"{self.key_prefix}_{n:02d}" for n in range(1, self.count + 1))
 
 
 class PersonaRing(_Frozen):
@@ -78,18 +90,33 @@ class StoryTelemetry(_Frozen):
     session_duration_s: float
 
 
+COOLING_OFF = "COOLING_OFF"
+
+
 class StoryAnswer(_Frozen):
+    """One scripted answer (docs/14 §6). ``after_s`` is how long after the probe it arrives,
+    except for COOLING_OFF, whose answer arrives just before its deadline, as a drawn one does
+    (docs/14 §5.2): its window is time-scaled, so a fixed delay could miss it."""
+
     probe: str
     answer: str
-    after_s: float = Field(ge=0)
+    after_s: float | None = Field(default=None, ge=0)
     app_switches: int = Field(default=0, ge=0)
+
+    @model_validator(mode="after")
+    def _timed(self) -> StoryAnswer:
+        if self.probe == COOLING_OFF and self.after_s is not None:
+            raise ValueError("a scripted COOLING_OFF has no after_s: it arrives at its deadline")
+        if self.probe != COOLING_OFF and self.after_s is None:
+            raise ValueError(f"a scripted {self.probe} answer needs after_s")
+        return self
 
 
 class Story(_Frozen):
     """A demo story's scripted payment (docs/14 §6), for the story runners."""
 
     customer: str
-    payee: str  # a persona merchant, or a persona ring (its first layer-1 account)
+    payee: str  # a persona merchant, or a persona ring (its first layer-1 accounts)
     amount_inr: int = Field(gt=0)
     channel: str
     local_time: str | None = None  # IST "HH:MM"; else at the story's T
@@ -98,6 +125,8 @@ class Story(_Frozen):
     telemetry: StoryTelemetry | None = None
     answers: tuple[StoryAnswer, ...] = ()
     complaint_channel: str | None = None  # a complaint at T (S-3)
+    # A ring payee: the amount split evenly over this many of its layer-1 accounts (S-3).
+    layer_1_payments: int = Field(default=1, ge=1)
     # The story payment's ground truth, written by its DEMO_STORY runner (docs/14 §10): the
     # simulated customer answers the probes the script leaves out from this scenario's model.
     scenario: ScenarioType | None = None
@@ -130,11 +159,7 @@ class PersonaConfig(_Frozen):
     @property
     def keys(self) -> tuple[str, ...]:
         """Every persona customer's key, the S-4 victims included, in generation order."""
-        victims = self.s4_victims
-        return (
-            *(c.key for c in self.customers),
-            *(f"{victims.key_prefix}_{n:02d}" for n in range(1, victims.count + 1)),
-        )
+        return (*(c.key for c in self.customers), *self.s4_victims.victim_keys())
 
 
 def load_persona_config(path: Path = PERSONA_CONFIG_FILE) -> PersonaConfig:

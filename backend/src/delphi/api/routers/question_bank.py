@@ -13,9 +13,16 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
+from delphi.api.idempotency import (
+    REPLAY_HEADER,
+    IdempotencyKey,
+    RawBody,
+    job_key,
+    run_idempotent,
+)
 from delphi.api.parsing import (
     CURSOR_ERRORS,
     decode_keyset,
@@ -38,9 +45,14 @@ from delphi.kb.question_variants import (
     list_variants,
     review,
 )
-from delphi.kb.store import active_version
+from delphi.kb.store import active_version, kb_versions
 from delphi.llm.schemas import VARIANT_MAX_CHARS
-from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.errors import (
+    DelphiError,
+    InvalidStateTransitionError,
+    NotFoundError,
+    ProblemCode,
+)
 from delphi.platform.jobs import JobType, enqueue
 from delphi.platform.wiring import Platform
 from delphi.probes.registry import CLASSIFIER_NAMES
@@ -288,7 +300,27 @@ def approve_variants(
             "variant_ids": [str(i) for i in batch.variant_ids],
         }
 
-    return run_idempotent(request, raw, principal, key, run)
+    reply = run_idempotent(request, raw, principal, key, run)
+    if reply.headers.get(REPLAY_HEADER) == "true" and reply.status_code == HTTPStatus.CREATED:
+        _refuse_a_deleted_batch(platform, json.loads(bytes(reply.body))["kb_version_id"])
+    return reply
+
+
+def _refuse_a_deleted_batch(platform: Platform, version_id: int) -> None:
+    """A replayed batch whose version a demo reset has since deleted (#376): replaying 201 would
+    report a version that is gone. 409. The reset kept the batch's variants from before the seed
+    (they wait for the next batch again) and deleted those drafted since (#443 review)."""
+    with platform.sessions() as session:
+        found = session.execute(
+            select(kb_versions.c.id).where(kb_versions.c.id == version_id)
+        ).one_or_none()
+    if found is None:
+        raise InvalidStateTransitionError(
+            f"The KB version this batch made (v{version_id}) no longer exists: a demo reset"
+            " deleted it. Its variants drafted before the seed wait for the next batch again"
+            " (approve it with a new Idempotency-Key); those drafted since were deleted with"
+            " it, so draft and review them again."
+        )
 
 
 @router.get("/question-bank/variants/{variant_id}")

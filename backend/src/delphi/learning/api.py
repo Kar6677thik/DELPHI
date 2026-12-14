@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from delphi.learning.drift import DailyYield, DriftAlert, DriftConfig
 from delphi.learning.ope import (
     LoggedCandidate,
     LoggedProbe,
@@ -16,11 +17,15 @@ from delphi.learning.ope import (
     myopic_greedy,
     uniform,
 )
+from delphi.learning.probe_yield import ProbeYield, degraded_alert, probe_yield, utc_day
 from delphi.learning.promotion import promote_learning_candidate
 from delphi.learning.run import StoredLearningRun, get_learning_run, request_learning_run
 from delphi.platform.settings import Settings
 
 __all__ = [
+    "DailyYield",
+    "DriftAlert",
+    "DriftConfig",
     "LoggedCandidate",
     "LoggedProbe",
     "OpeConfig",
@@ -28,16 +33,20 @@ __all__ = [
     "OpeInputError",
     "OpeStatus",
     "Policy",
+    "ProbeYield",
     "StoredLearningRun",
+    "degraded_alert",
     "evaluate",
     "first_choice",
     "get_learning_run",
     "logged_probe",
     "myopic_greedy",
     "ope_config",
+    "probe_yield",
     "promote_learning_candidate",
     "request_learning_run",
     "uniform",
+    "utc_day",
 ]
 
 

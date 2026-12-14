@@ -23,6 +23,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.api.app import create_app
 from delphi.api.routers import demo as demo_router
 from delphi.api.security import current_principal
+from delphi.chase.api import placed_lien_totals
 from delphi.guardian import service as service_module
 from delphi.guardian.api import WorkerGuardian, live_guardian, worker_guardian
 from delphi.guardian.service import GuardianService
@@ -43,6 +44,7 @@ from delphi.platform.jobs import (
     QueueConfig,
     enqueue,
 )
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs
 from delphi.platform.wiring import Platform
@@ -54,15 +56,19 @@ from delphi.probes.api import (
     passive_executor,
     passive_fetchers,
 )
+from delphi.probes.classifiers import SessionBehaviourObs
 from delphi.sim import api as bank
+from delphi.sim.background import LIVE_ORIGIN, submit_orphans
+from delphi.sim.bank import payments
 from delphi.sim.catalog import datasets
 from delphi.sim.customer import LiveCustomer
 from delphi.sim.jobs import register_sim_jobs
+from delphi.sim.payments import PaymentStatus
 from delphi.sim.persona_config import load_persona_config
 from delphi.sim.phone import initiate_payment
-from delphi.sim.response_models import load_response_models
+from delphi.sim.response_models import ResponseModels, load_response_models
 from delphi.sim.stories import DemoStoryJob, _write_truth, register_story_job, stage
-from delphi.sim.truth import payment_truth
+from delphi.sim.truth import payment_truth, scenario_instances
 
 from ..golden.test_story_behaviour import ARJUN_PASSIVE, KAMALA_PASSIVE
 from ._db import MIGRATIONS_DIR, engine_as, upgrade
@@ -190,6 +196,7 @@ def _run_story(seeded: Bank, guardian: WorkerGuardian, customer: Any, **params: 
         clock=seeded.clock,
         customer=customer,
         submit=guardian.submit,
+        held=placed_lien_totals,
     )
     with seeded.sessions.begin() as s:
         queued = enqueue(
@@ -251,6 +258,162 @@ def test_s2_autoplay_releases_after_the_biometric(seeded: Bank, kb: KnowledgeBas
     assert payment.amount_paise == 180_000 * 100 and payment.channel == "UPI_PUSH"
 
 
+def test_s2_still_releases_when_a_passive_probe_times_out(
+    seeded: Bank, kb: KnowledgeBase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#473: a passive probe that misses its timeout (a busy machine) has no update, and the
+    planner then asks Arjun a cooling-off too. His script answers it (he waits it out), so S-2
+    still releases. The response model's draw is forced to its worst outcome, which held S-2:
+    only the script can answer this cooling-off."""
+
+    def timed_out(self: SimSessionTelemetry, request: object) -> SessionBehaviourObs:
+        raise TimeoutError("the adapter missed passive_adapter_timeout_ms")
+
+    def worst(self: ResponseModels, rng: object, scenario: object, probe: str, **kw: object) -> str:
+        if probe == "COOLING_OFF":
+            return "PERSISTED_OR_ESCALATED"
+        return drawn(self, rng, scenario, probe, **kw)  # type: ignore[arg-type]
+
+    drawn = ResponseModels.sample_answer
+    monkeypatch.setattr(SimSessionTelemetry, "session_behaviour", timed_out)
+    monkeypatch.setattr(ResponseModels, "sample_answer", worst)
+    guardian, customer = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    guardian.start()
+    try:
+        job = _run_story(seeded, guardian, customer, story="S2", mode="autoplay")
+        assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+        decided = _decided(seeded, UUID(job["result"]["session_id"]))
+    finally:
+        guardian.stop()
+    passive = {r.probe_key: r.status for r in _runs(seeded, decided["id"], "PASSIVE")}
+    assert passive["SESSION_BEHAVIOUR"] == "ERROR"
+    active = {r.probe_key: r.outcome for r in _runs(seeded, decided["id"], "ACTIVE")}
+    assert active.get("COOLING_OFF") == "WAITED_NORMALLY"  # the script's, not the draw's
+    assert decided["decision"] == "RELEASE"
+
+
+MAX_TICKS = 30  # Poisson(0.5) background payments a tick: none at all in 30 is e^-15
+
+
+def test_sim_tick_makes_background_payments_the_worker_decides(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """docs/14 §8 step 2 (#101): a tick's background payments are AUTOPLAY sessions on the
+    worker's runner, answered by the simulated customer from their ground truth."""
+    guardian, _ = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=guardian.submit,
+    )
+    background = (
+        select(payment_truth.c.payment_id)
+        .join(scenario_instances, scenario_instances.c.id == payment_truth.c.scenario_instance_id)
+        .where(scenario_instances.c.params["background"].as_boolean().is_(True))
+    )
+    guardian.start()
+    try:
+        made: list[UUID] = []
+        for n in range(MAX_TICKS):
+            # Each tick a tick later, as the scheduler runs them: the seed's marker is the
+            # clock's start, and a login must fall after it (#375 review).
+            seeded.clock.advance(SIM_TICK_EVERY)
+            with seeded.sessions.begin() as s:
+                enqueue(s, seeded.clock, JobType.SIM_TICK, idempotency_key=f"tick-{n}")
+            job = seeded.queue.claim(WORKER, frozenset({JobType.SIM_TICK}))
+            assert job is not None
+            run_job(seeded.queue, registry, job, WORKER)
+            with seeded.sessions() as s:
+                row = s.execute(select(jobs).where(jobs.c.id == job.id)).mappings().one()
+            assert row["status"] == JobStatus.SUCCEEDED, row["error"]
+            with seeded.sim.connect() as conn:
+                made = list(conn.execute(background).scalars())
+            assert row["result"]["background_payments"] <= len(made)
+            if made:
+                break
+        assert made, "no tick made a background payment"
+        with seeded.sessions() as s:
+            started = (
+                s.execute(
+                    select(guardian_sessions.c.id).where(guardian_sessions.c.payment_id.in_(made))
+                )
+                .scalars()
+                .all()
+            )
+        assert len(started) == len(made)
+        decided = [_decided(seeded, session_id) for session_id in started]
+    finally:
+        guardian.stop()
+    for d in decided:
+        assert d["runner"] == Runner.WORKER and d["mode"] == SessionMode.AUTOPLAY
+    with seeded.sim.connect() as conn:
+        origins = set(
+            conn.execute(select(payments.c.origin).where(payments.c.id.in_(made))).scalars()
+        )
+    assert origins == {LIVE_ORIGIN}
+
+
+def test_the_worker_submits_the_payments_a_tick_left_without_a_session(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """#385: ticks that committed their payments and died before submitting them leave them
+    PENDING_GUARDIAN with no session; the worker's start submits them, in id order, in
+    reads of ``batch``, at most ``limit``, and each is decided as any background payment."""
+    guardian, _ = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=guardian.submit,
+    )
+    traffic = registry.handlers[JobType.SIM_TICK].background
+    assert traffic is not None
+    made: list[UUID] = []
+    for _ in range(MAX_TICKS):
+        seeded.clock.advance(SIM_TICK_EVERY)
+        with seeded.sim.begin() as conn:  # committed, then the tick died: never submitted
+            made += traffic.make(conn, uuid4(), seeded.clock)
+        if len(made) >= 2:
+            break
+    assert len(made) >= 2, "the ticks made too few background payments"
+    orphans = sorted(made, key=str)  # PostgreSQL orders uuids as their text does
+    with seeded.sim.connect() as conn:  # the seed's window is SIM_LIVE and undecided too
+        window = conn.execute(
+            select(func.count()).where(
+                payments.c.origin == LIVE_ORIGIN,
+                payments.c.status == PaymentStatus.PENDING_GUARDIAN.value,
+                payments.c.id.not_in(made),
+            )
+        ).scalar_one()
+    assert window > 0
+    guardian.start()
+    try:
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=1) == orphans[:1]
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=100) == orphans[1:]
+        assert submit_orphans(seeded.sim, guardian.submit, batch=1, limit=100) == []
+        with seeded.sessions() as s:
+            started = dict(
+                s.execute(
+                    select(guardian_sessions.c.payment_id, guardian_sessions.c.id).where(
+                        guardian_sessions.c.payment_id.in_(made)
+                    )
+                ).all()
+            )
+        assert set(started) == set(made)
+        decided = [_decided(seeded, session_id) for session_id in started.values()]
+    finally:
+        guardian.stop()
+    for d in decided:
+        assert d["runner"] == Runner.WORKER and d["mode"] == SessionMode.AUTOPLAY
+
+
 def test_s1_autoplay_reaches_the_protective_hold(seeded: Bank, kb: KnowledgeBase) -> None:
     """ENG-S1: purpose, then the spell-breaker (answered by the script), never OTP, and
     PROTECTIVE_HOLD; Kamala's staged payment gives her golden passive outcomes."""
@@ -297,7 +460,11 @@ def test_the_story_job_is_idempotent(seeded: Bank, kb: KnowledgeBase) -> None:
     """A retry after a lost lease finds the payment and the session of the first attempt."""
     guardian, customer = _worker(seeded, kb, story_prior(ARJUN_PRIOR))
     handler = DemoStoryJob(
-        sim_engine=seeded.sim, clock=seeded.clock, customer=customer, submit=guardian.submit
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=customer,
+        submit=guardian.submit,
+        held=placed_lien_totals,
     )
     with seeded.sessions.begin() as s:
         queued = enqueue(
@@ -332,12 +499,19 @@ def test_the_story_job_is_idempotent(seeded: Bank, kb: KnowledgeBase) -> None:
     assert (stories, new_phones) == (1, 1)
 
 
+# The simulated customer draws its answers keyed by the dataset seed, the payment id and the
+# probe (`LiveCustomer.answer`), so the id is fixed: with a random one, some runs draw a cancel
+# during the cooling-off and the session never decides (#357, as #225). This id's answers end
+# the session DECIDED on the `test` dataset and KB v1; a change to either can need a new id.
+WORKER_PAYMENT = UUID("4b8d2e61-9c3f-4a17-8e05-c2f9a6d1b734")
+
+
 def test_the_worker_runner_resumes_its_sessions_at_start(seeded: Bank, kb: KnowledgeBase) -> None:
     """FR-GDN-14: a WORKER session the last worker left unfinished is driven at start-up; the
     simulated customer answers it from the story's truth (its script died with the worker)."""
     config = load_persona_config()
     service = seeded.service(story_prior(ARJUN_PRIOR))
-    payment_id = uuid4()
+    payment_id = WORKER_PAYMENT
     at = seeded.clock.now()
     with seeded.sim.begin() as conn:
         staged = stage(conn, config, "S2", at)
@@ -389,15 +563,11 @@ def initialised(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(demo_router, "require_initialised", lambda _request: None)
 
 
-def test_the_endpoint_needs_demo_drive_and_a_runnable_story(seeded: Bank) -> None:
+def test_the_endpoint_needs_demo_drive_and_a_known_story(seeded: Bank) -> None:
     with _client(seeded, Role.VIEWER, simulation_enabled=True) as viewer:
         refused = viewer.post(f"{API}/S2/run", json={"mode": "autoplay"}, headers=_key())
         assert refused.status_code == 403
     with _client(seeded, Role.INVESTIGATOR, simulation_enabled=True) as client:
-        for story in ("S3", "S4"):
-            later = client.post(f"{API}/{story}/run", json={"mode": "autoplay"}, headers=_key())
-            assert later.status_code == 422 and later.json()["code"] == "VALIDATION_FAILED"
-            assert "cannot be run yet" in later.json()["detail"]
         assert (
             client.post(f"{API}/S9/run", json={"mode": "autoplay"}, headers=_key()).status_code
             == 422
@@ -405,8 +575,9 @@ def test_the_endpoint_needs_demo_drive_and_a_runnable_story(seeded: Bank) -> Non
         bad_mode = client.post(f"{API}/S1/run", json={"mode": "replay"}, headers=_key())
         assert bad_mode.status_code == 422
         # the models are not trained in this bank: not initialised yet
-        early = client.post(f"{API}/S1/run", json={"mode": "autoplay"}, headers=_key())
-        assert early.status_code == 503 and early.json()["code"] == "NOT_INITIALISED"
+        for story in ("S1", "S4"):
+            early = client.post(f"{API}/{story}/run", json={"mode": "autoplay"}, headers=_key())
+            assert early.status_code == 503 and early.json()["code"] == "NOT_INITIALISED"
 
 
 def test_the_endpoint_needs_the_simulation_and_for_interactive_a_runner(
@@ -418,6 +589,9 @@ def test_the_endpoint_needs_the_simulation_and_for_interactive_a_runner(
     with _client(seeded, Role.INVESTIGATOR, simulation_enabled=True) as client:
         no_runner = client.post(f"{API}/S2/run", json={"mode": "interactive"}, headers=_key())
         assert no_runner.status_code == 503 and no_runner.json()["code"] == "NOT_INITIALISED"
+        # S-3 has no phone payment: the worker plays it in either mode (#116)
+        s3 = client.post(f"{API}/S3/run", json={"mode": "interactive"}, headers=_key())
+        assert s3.status_code == 202, s3.text
 
 
 def test_the_endpoint_queues_one_story_job_per_key(seeded: Bank, initialised: None) -> None:

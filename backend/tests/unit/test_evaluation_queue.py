@@ -138,6 +138,20 @@ def test_delphi_breaks_an_sla_tie_by_the_larger_expected_loss(
     assert order(large) < order(small)
 
 
+def test_delphi_breaks_a_full_tie_first_in_first_out(
+    case: CompiledProfile, kb: KnowledgeBase
+) -> None:
+    """docs/22 §3: the same SLA and the same expected loss leave FIFO, whatever the list order."""
+    one = QueueConfig(**{**CONFIG.model_dump(), "investigators": 1})
+    order = by_sla_then_expected_loss(case, kb)
+    first, second = held(1, NINE), held(2, NINE)  # the same hold, belief and amount
+    assert order(first) < order(second)
+    out = run_queue(
+        [second, first], lambda _: fixed(10), order, one, until=NINE + timedelta(days=1)
+    )
+    assert out[UUID(int=1)].started_at < out[UUID(int=2)].started_at
+
+
 def test_the_run_ends_with_unstarted_and_unfinished_cases() -> None:
     one = QueueConfig(**{**CONFIG.model_dump(), "investigators": 1})
     items = [held(1, NINE), held(2, NINE + timedelta(seconds=1))]

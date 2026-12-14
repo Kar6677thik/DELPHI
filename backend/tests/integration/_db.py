@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import time
 from pathlib import Path
 
 from alembic import command
-from sqlalchemy import Engine, create_engine
+from sqlalchemy import Engine, create_engine, text
 
 from delphi.platform.db import alembic_config
 
@@ -25,3 +26,26 @@ def engine_as(url: str, role: str | None = None) -> Engine:
     are exercised without needing LOGIN roles with passwords."""
     options = "-c timezone=UTC" + (f" -c role={role}" if role else "")
     return create_engine(url, connect_args={"options": options})
+
+
+LOCK_WAIT_S = 10  # how long a test waits for a session to queue on a lock
+
+
+def pending_on_advisory_lock(engine: Engine, key: int, mode: str) -> bool:
+    """Whether a session waits for one-key advisory lock ``key`` in ``mode`` (``ShareLock`` or
+    ``ExclusiveLock``), within ``LOCK_WAIT_S``. A thread still alive is not proof that it reached
+    the lock (#437 review). A bigint key shows as classid 0, objid ``key``, objsubid 1."""
+    deadline = time.monotonic() + LOCK_WAIT_S
+    while time.monotonic() < deadline:
+        with engine.connect() as conn:
+            waiting = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    " AND classid = 0 AND objid = :key AND objsubid = 1 AND mode = :mode"
+                ),
+                {"key": key, "mode": mode},
+            ).scalar_one()
+        if waiting:
+            return True
+        time.sleep(0.05)
+    return False

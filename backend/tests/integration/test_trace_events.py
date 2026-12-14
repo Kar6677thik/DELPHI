@@ -131,6 +131,21 @@ def test_the_console_sends_view_events_in_a_batch(
     assert views[3]["at"] == T0  # a browser time after now is kept at now
 
 
+def test_a_view_event_is_stamped_when_the_server_receives_it(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#358: a browser clock running behind would put a read after the disposition before it,
+    where the stall cutoff counts it. The server's time of receipt is stored instead."""
+    client, _ = writer
+    case = _held_case(env)
+    env.clock.advance(timedelta(minutes=30))
+    behind = (T0 + timedelta(minutes=1)).isoformat()
+    assert _post(client, case.id, [{"type": "CASE_VIEWED", "at": behind}]).status_code == 200
+    [view] = [t for t in _traces(env, case) if t["type"] == "CASE_VIEWED"]
+    assert view["at"] == T0 + timedelta(minutes=30)
+
+
 def _count(e: Env) -> int:
     with e.owner.connect() as conn:
         return int(conn.execute(select(func.count()).select_from(trace_events)).scalar_one())

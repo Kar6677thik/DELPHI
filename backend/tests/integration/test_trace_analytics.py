@@ -425,3 +425,96 @@ def test_one_refresh_at_a_time_and_a_bounded_wait(
     assert responses[0].json() == responses[1].json()
     assert computed == [1]
     assert not lock.from_a_worker  # every request waited in its event loop
+
+
+def test_a_waiting_request_takes_the_view_another_refresh_cached(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#358: while another refresh holds the lock, a waiting request takes the view for its
+    window as soon as one is cached, instead of waiting for the lock and then a 429."""
+    client, _ = writer
+    app = cast(FastAPI, client.app)
+    url = "/api/v1/learning/trace-analytics"
+    view = client.get(url).json()
+    state = app.state.trace_analytics
+    cached = state.cache[30]
+    env.clock.advance(timedelta(seconds=61))  # the view expires
+    lock = _WatchedLock()
+    state.refreshing = lock
+    lock.hold()  # another refresh runs, and keeps the lock past this request's wait
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        waiting = pool.submit(client.get, url)
+        assert lock.wait_for_waiters(1)
+        # That refresh caches its view; it has not released the lock yet.
+        state.cache[30] = replace(cached, expires_at=env.clock.now() + timedelta(seconds=60))
+        reply = waiting.result(timeout=30)
+    lock.release()
+    assert reply.status_code == 200, reply.text
+    assert reply.json() == view
+
+
+def test_a_failed_refresh_serves_the_last_view_and_backs_off(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#358: a refresh that fails serves the window's last view, with its own ``as_of``, and
+    the next attempt waits another 60 s. With no view yet, the request fails."""
+    client, _ = writer
+    url = "/api/v1/learning/trace-analytics"
+    view = client.get(url).json()
+    attempts: list[int] = []
+
+    def failing(*_: Any, **__: Any) -> Any:
+        attempts.append(1)
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(learning, "trace_analytics", failing)
+    env.clock.advance(timedelta(seconds=61))
+    stale = client.get(url)
+    assert stale.status_code == 200, stale.text
+    assert stale.json() == view  # its own as_of says how old it is
+    env.clock.advance(timedelta(seconds=30))
+    assert client.get(url).json() == view
+    assert attempts == [1]  # backed off: no second attempt within the 60 s
+    env.clock.advance(timedelta(seconds=31))
+    assert client.get(url).json() == view
+    assert attempts == [1, 1]
+    assert client.get(f"{url}?days=7").status_code == 500  # no view to fall back on
+
+
+def test_the_backoff_counts_from_the_failure(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#358 (#440 review): a refresh that takes 45 s to fail still pauses the next attempt a
+    full 60 s from the failure, not 15 s from when it started. The view keeps its as_of."""
+    client, _ = writer
+    url = "/api/v1/learning/trace-analytics"
+    view = client.get(url).json()
+    attempts: list[int] = []
+
+    def slow_failure(*_: Any, **__: Any) -> Any:
+        attempts.append(1)
+        env.clock.advance(timedelta(seconds=45))
+        raise RuntimeError("the database is away")
+
+    monkeypatch.setattr(learning, "trace_analytics", slow_failure)
+    env.clock.advance(timedelta(seconds=61))
+    assert client.get(url).json() == view  # its own as_of, from before the failure
+    env.clock.advance(timedelta(seconds=30))  # 75 s after the refresh began, 30 s after it failed
+    assert client.get(url).json() == view
+    assert attempts == [1]
+    env.clock.advance(timedelta(seconds=31))
+    client.get(url)
+    assert attempts == [1, 1]
+
+
+def test_a_figure_that_is_not_finite_is_null() -> None:
+    """#358: a pinned source with ``expected_minutes`` near zero gives inf bits per minute,
+    which JSON can't carry: the endpoint would answer 500."""
+    assert learning._round(float("inf")) is None
+    assert learning._round(float("nan")) is None
+    assert learning._round(1.23456789) == round(1.23456789, learning.DECIMALS)

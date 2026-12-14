@@ -34,6 +34,7 @@ code implements this spec. If they disagree, the spec wins until a PR changes bo
 | 25 | [Milestones](25-milestones.md) | M0–M9 with deliverables and exit criteria |
 | — | [ADRs](adr/) | Architecture Decision Records |
 | — | [Reference](reference/) | Source research and engineering field guide |
+| — | [Pitch support](reports/pitch-support.md) | Golden-test table, novelty statement, evaluation headline numbers, the 7-minute demo run-of-show (M9) |
 
 ## Conventions used in this spec
 

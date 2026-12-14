@@ -19,7 +19,7 @@ payer's mule score (``with_payer_mule``, docs/06 §11). The LLM is never consult
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field
 from datetime import datetime, timedelta
@@ -94,6 +94,7 @@ from delphi.probes.api import (
     Fetcher,
     OtpObs,
     PassiveRequest,
+    PassiveResult,
     PassiveStatus,
     ServedQuestion,
     approved_variants,
@@ -112,6 +113,27 @@ DONE = frozenset({SessionStatus.DECIDED, SessionStatus.CANCELLED_BY_CUSTOMER})
 GENUINE = "GENUINE"
 
 log = get_logger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class PassiveClaim:
+    """What the passive claim hands the api (ADR-0016): the claimed record, the probes to run,
+    the request they read, and the pinned KB's version id (the KB itself does not cross)."""
+
+    probing: GuardianSessionRecord
+    keys: tuple[str, ...]
+    request: PassiveRequest
+    kb_version_id: int
+
+
+class PassiveSteps(Protocol):
+    """Where the passive phase's claim and apply run (ADR-0016)."""
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim: ...
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord: ...
 
 
 class PriorPort(Protocol):
@@ -224,6 +246,7 @@ class GuardianService:
         self._demo_time = demo_time
         self._explore = explore  # False: greedy only (evaluation ablations, replays)
         self._profiles: dict[int, CompiledProfile] = {}
+        self._kbs: dict[int, KnowledgeBase] = {}  # pinned KB versions, by id (ADR-0016)
 
     # ------------------------------------------------------------------ steps
 
@@ -259,15 +282,43 @@ class GuardianService:
                 payload={"payment_id": str(payment_id), "kb_version_id": created.kb_version_id},
             )
             publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(created.id), _event(created))
+        return self._with_prior(created.id, payment)
+
+    def complete_start(self, session_id: UUID) -> GuardianSessionRecord:
+        """The rest of ``start`` for a CREATED session whose prior was never built: a crash
+        between ``start``'s two transactions left it so (ADR-0016 point 4). Builds the prior,
+        which may take the fast path; any other session comes back as it is. Passive probing
+        must never start without the prior: it would begin from a uniform belief."""
+        with self._sessions() as s:
+            row = s.execute(
+                select(guardian_sessions).where(guardian_sessions.c.id == session_id)
+            ).one_or_none()
+            if row is None:
+                raise NotFoundError(f"No Guardian session {session_id}.")
+            current = GuardianSessionRecord.of(row)
+            if current.status is not SessionStatus.CREATED or row.prior is not None:
+                return current
+            payment = _require(bank.get_payment(s, current.payment_id))
+        return self._with_prior(session_id, payment)
+
+    def _with_prior(self, session_id: UUID, payment: bank.PaymentView) -> GuardianSessionRecord:
         # The sensing inference reads the bank on connections of its own, so it runs between
         # the two transactions: holding one while it takes more starves the pool (#284).
         try:
             inputs = self._prior.prior_inputs(payment)
         except Exception as exc:
-            return self._failed(created.id, exc)
-        return self._guarded(created.id, lambda s, ctx: self._build_prior(s, ctx, inputs))
+            if isinstance(exc, DelphiError) and exc.code in CALLER_ERRORS:
+                raise
+            # Another caller may have finished this start meanwhile (#418): fail only a
+            # session that still waits for its prior.
+            return self.fail_safe(session_id, exc, unless_moved_on=True)
+        return self._guarded(session_id, lambda s, ctx: self._build_prior(s, ctx, inputs))
 
     def _build_prior(self, s: Session, ctx: _Context, inputs: PriorInputs) -> GuardianSessionRecord:
+        if _moved_on(ctx.record, ctx.prior_components["prior"]):
+            # Read under the row lock: a late ``complete_start`` (an old api finishing a start
+            # during a rolling update) must not overwrite a session that moved on (#285).
+            return ctx.record
         profile = ctx.profile
         built = session_prior(profile, inputs)
         prior = built.prior
@@ -298,14 +349,10 @@ class GuardianService:
             return self._decide(s, self._load(s, ctx.record.id), prior, TerminalReason.FAST_PATH)
         return written
 
-    def _claim_passive(
-        self, session_id: UUID
-    ) -> (
-        GuardianSessionRecord
-        | tuple[GuardianSessionRecord, list[str], PassiveRequest, KnowledgeBase]
-    ):
-        """Move a CREATED session to PASSIVE_PROBING (or re-claim one a crash left there) and
-        say which passive probes to run; a session past the phase comes back as it is."""
+    def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+        """The passive phase's claim (ADR-0016): move a CREATED session to PASSIVE_PROBING (or
+        re-claim one a crash left there) and say which passive probes to run; a session past
+        the phase comes back as it is. Plain data only, so a step worker can run it."""
         with self._sessions.begin() as s:
             ctx = self._load(s, session_id)
             if ctx.record.status is SessionStatus.CREATED:
@@ -330,9 +377,12 @@ class GuardianService:
                 ctx.payment.device_id,
                 ctx.payment.initiated_at,
             )
-            return probing, keys, request, ctx.version.kb
+            self._kbs.setdefault(ctx.version.id, ctx.version.kb)
+            return PassiveClaim(probing, tuple(keys), request, ctx.version.id)
 
-    async def passive(self, session_id: UUID) -> GuardianSessionRecord:
+    async def passive(
+        self, session_id: UUID, steps: PassiveSteps | None = None
+    ) -> GuardianSessionRecord:
         """Step 4: every eligible passive probe in parallel, each with the KB's adapter timeout.
         A timeout or adapter error is an ERROR run with no update (FR-GDN-03); updates apply in
         KB source order. A CREATED session is probed; so is one left in PASSIVE_PROBING by a
@@ -342,29 +392,42 @@ class GuardianService:
 
         Its database steps (the claim, the apply, the fail-safe) run off the event loop, like
         every other step: run on it, they blocked every request and session in the process
-        while they waited on the database (#285)."""
-        claimed = await asyncio.to_thread(self._claim_passive, session_id)
+        while they waited on the database (#285). ``steps`` says where the claim and the apply
+        run (ADR-0016): by default on threads of this process. The probes themselves stay on
+        this process's event loop and passive pool."""
+        steps = steps or _ThreadPassive(self)
+        claimed = await steps.claim_passive(session_id)
         if isinstance(claimed, GuardianSessionRecord):
             return claimed  # past the passive phase already
-        probing, keys, request, kb = claimed
         try:
+            kb = await asyncio.to_thread(self._pinned_kb, claimed.kb_version_id)
             results = await run_passive_probes(
-                keys,
+                list(claimed.keys),
                 self._fetchers,
-                request,
+                claimed.request,
                 kb.config.classifiers,
                 kb.config.guardrails.passive_adapter_timeout_ms,
                 executor=self._executor,
             )
         except Exception as exc:  # the runner never raises; anything here is a bug
             return await asyncio.to_thread(self.fail_safe, session_id, exc)
+        return await steps.apply_passive(session_id, claimed.probing.version, tuple(results))
+
+    def apply_passive(
+        self, session_id: UUID, probing_version: int, results: Sequence[PassiveResult]
+    ) -> GuardianSessionRecord:
+        """The passive phase's apply (ADR-0016): write the probe runs and the posterior, and
+        move the session to PLANNING, unless it has left PASSIVE_PROBING (a cancel, or another
+        driver's apply). The first apply wins whichever claim it came from: two drivers that
+        each re-claim (a rolling update's overlap, #428 review) run the same probes on the same
+        payment, and refusing an older claim's results let them invalidate each other forever.
+        ``probing_version`` is the claim's, for the log."""
 
         def apply(s: Session, ctx: _Context) -> GuardianSessionRecord:
-            if (
-                ctx.record.status is not SessionStatus.PASSIVE_PROBING
-                or ctx.record.version != probing.version
-            ):
-                return ctx.record  # cancelled, or claimed by a newer resume: not ours to apply
+            if ctx.record.status is not SessionStatus.PASSIVE_PROBING:
+                return ctx.record  # cancelled, or applied by another driver: not ours to apply
+            if ctx.record.version != probing_version:
+                log.info("guardian.passive_applied_over_newer_claim", session=str(session_id))
             losses = ctx.losses()
             prior = ctx.belief
             belief = prior
@@ -411,7 +474,7 @@ class GuardianService:
             publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(session_id), _event(updated))
             return updated
 
-        return await asyncio.to_thread(self._guarded, session_id, apply)
+        return self._guarded(session_id, apply)
 
     def plan(self, session_id: UUID) -> PlanOutcome:
         """Steps 5, 6 and 8: plan the next active probe, or decide. A chosen probe becomes a
@@ -496,10 +559,14 @@ class GuardianService:
         decided = self._guarded(session_id, step)
         return outcome[0] if outcome else Decided(decided)
 
-    def fail_safe(self, session_id: UUID, error: BaseException) -> GuardianSessionRecord:
+    def fail_safe(
+        self, session_id: UUID, error: BaseException, *, unless_moved_on: bool = False
+    ) -> GuardianSessionRecord:
         """FR-GDN-13: an unrecoverable error decides HOLD_FOR_REVIEW with terminal_reason
         ENGINE_ERROR, in a fresh transaction, without running the engine. A finished session is
-        left as it is."""
+        left as it is. With ``unless_moved_on`` (a failure while building the prior), so is one
+        that is no longer CREATED with a null prior: another caller finished its start (#418).
+        The check reads the row under the lock the decision is taken under."""
         log.error("guardian.engine_error", session_id=str(session_id), exc_info=error)
         try:
             with self._sessions.begin() as s:
@@ -507,6 +574,9 @@ class GuardianService:
                 if current.status in DONE:
                     return current
                 ctx = self._load(s, session_id)
+                if unless_moved_on and _moved_on(ctx.record, ctx.prior_components["prior"]):
+                    log.warning("guardian.prior_failure_after_start", session_id=str(session_id))
+                    return ctx.record
                 return self._decide(
                     s, ctx, ctx.belief, TerminalReason.ENGINE_ERROR, decision="HOLD_FOR_REVIEW"
                 )
@@ -516,8 +586,15 @@ class GuardianService:
             # an operator (the error is logged and audited).
             log.critical("guardian.fail_safe_failed", session_id=str(session_id), exc_info=again)
             with self._sessions.begin() as s:
-                current = _reload(s, session_id)
+                row = s.execute(
+                    select(guardian_sessions)
+                    .where(guardian_sessions.c.id == session_id)
+                    .with_for_update()
+                ).one()
+                current = GuardianSessionRecord.of(row)
                 if current.status in DONE:
+                    return current
+                if unless_moved_on and _moved_on(current, row.prior):
                     return current
                 now = self._clock.now()
                 _close_open_runs(s, session_id, "fail_safe", now)
@@ -932,6 +1009,17 @@ class GuardianService:
             raise exc
         return self.fail_safe(session_id, exc)
 
+    def _pinned_kb(self, version_id: int) -> KnowledgeBase:
+        """A pinned KB version by id, read once and kept: versions never change (docs/07)."""
+        kb = self._kbs.get(version_id)
+        if kb is None:
+            with self._sessions() as s:
+                version = get_version(s, version_id)
+            if version is None:
+                raise NotFoundError(f"No KB version {version_id}.")
+            kb = self._kbs.setdefault(version_id, version.kb)
+        return kb
+
     def _profile(self, version: StoredVersion) -> CompiledProfile:
         compiled = self._profiles.get(version.id)
         if compiled is None:
@@ -1024,6 +1112,11 @@ class GuardianService:
 
 
 # ---------------------------------------------------------------------- helpers
+
+
+def _moved_on(current: GuardianSessionRecord, prior: Any) -> bool:
+    """Past the start: no longer CREATED, or its prior already built (ADR-0016 point 4)."""
+    return current.status is not SessionStatus.CREATED or prior is not None
 
 
 def _reload(conn: Connection | Session, session_id: UUID) -> GuardianSessionRecord:
@@ -1210,3 +1303,20 @@ def _close_open_runs(s: Session, session_id: UUID, reason: str, now: datetime) -
             completed_at=now,
         )
     )
+
+
+class _ThreadPassive:
+    """The passive claim and apply on threads of this process (pool size 0)."""
+
+    def __init__(self, service: GuardianService) -> None:
+        self._service = service
+
+    async def claim_passive(self, session_id: UUID) -> GuardianSessionRecord | PassiveClaim:
+        return await asyncio.to_thread(self._service.claim_passive, session_id)
+
+    async def apply_passive(
+        self, session_id: UUID, probing_version: int, results: tuple[PassiveResult, ...]
+    ) -> GuardianSessionRecord:
+        return await asyncio.to_thread(
+            self._service.apply_passive, session_id, probing_version, results
+        )

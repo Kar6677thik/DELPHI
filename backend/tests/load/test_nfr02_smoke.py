@@ -34,6 +34,10 @@ TARGET_P95_MS = 400.0  # NFR-02
 # latency starts to climb) is a diagnosis, not the NFR-02 check.
 RATE_PER_S = int(os.environ.get("DELPHI_LOAD_RATE_PER_S", "20"))
 DURATION_S = int(os.environ.get("DELPHI_LOAD_DURATION_S", "120"))
+# NFR-02 is a steady-state target: the same load runs first for this long, untimed, so a stack
+# started or seeded moments before (cold pool connections, PostgreSQL caches and prepared
+# statements) is measured as it runs, not as it starts (#285). Its p95 is printed, not asserted.
+WARMUP_S = int(os.environ.get("DELPHI_LOAD_WARMUP_S", "30"))
 FULL_SHARE = 0.4  # docs/21 §5: 40% of the payments look like a full session
 # Two signed-in clients share the load, so neither meets the per-session rate limit (docs/16
 # §1, 20 requests/s by default) on a schedule that is exactly 20/s.
@@ -208,16 +212,19 @@ async def _pay(client: httpx.AsyncClient, payer: Payer, *, full: bool, tally: Ta
     tally.latencies_ms.append((tally.first_event[session["id"]] - start) * 1000)
 
 
-async def _run(base: str) -> Tally:
+async def _run(base: str) -> tuple[Tally, Tally]:
+    """The measured tally, and the warm-up's (``WARMUP_S``); both see the same phone events."""
     clients = [await _signed_in(base) for _ in range(CLIENTS)]
     tally = Tally()
+    warm = Tally(first_event=tally.first_event, arrived=tally.arrived)
     try:
         personas = (await clients[0].get(f"{API}/phone/personas")).raise_for_status().json()
         payers = _payers(personas)
         assert payers, "no persona can pay: seed a dataset with personas"
         listeners = [asyncio.create_task(_listen(clients[0], p.customer_id, tally)) for p in payers]
         await asyncio.sleep(1.0)  # let the streams open before the first payment
-        total = RATE_PER_S * DURATION_S
+        warmup = RATE_PER_S * WARMUP_S
+        total = warmup + RATE_PER_S * DURATION_S
         t0 = time.perf_counter()
         payments = []
         for i in range(total):
@@ -225,7 +232,12 @@ async def _run(base: str) -> Tally:
             full = int((i + 1) * FULL_SHARE) > int(i * FULL_SHARE)  # spread evenly
             payments.append(
                 asyncio.create_task(
-                    _pay(clients[i % CLIENTS], payers[i % len(payers)], full=full, tally=tally)
+                    _pay(
+                        clients[i % CLIENTS],
+                        payers[i % len(payers)],
+                        full=full,
+                        tally=warm if i < warmup else tally,
+                    )
                 )
             )
         await asyncio.gather(*payments)
@@ -235,12 +247,19 @@ async def _run(base: str) -> Tally:
     finally:
         for client in clients:
             await client.aclose()
-    return tally
+    return tally, warm
 
 
 @pytest.mark.load
 def test_guardian_first_response_p95_under_load() -> None:
-    tally = asyncio.run(_run(_env("DELPHI_LOAD_URL").rstrip("/")))
+    tally, warm = asyncio.run(_run(_env("DELPHI_LOAD_URL").rstrip("/")))
+    if WARMUP_S:
+        cold = np.asarray(warm.latencies_ms)
+        print(
+            f"\nwarm-up ({WARMUP_S} s, not asserted): {cold.size} sessions timed, p95 ="
+            f" {np.percentile(cold, 95) if cold.size else float('nan'):.0f} ms; HTTP statuses"
+            f" {warm.statuses}; no response {warm.no_response}"
+        )
     timings = np.asarray(tally.latencies_ms)
     p50, p95 = np.percentile(timings, [50, 95]) if timings.size else (float("nan"),) * 2
     print(

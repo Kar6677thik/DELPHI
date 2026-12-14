@@ -15,26 +15,44 @@ import pytest
 from sqlalchemy import Engine, column, func, select, table, text, update
 
 from delphi.api.routers import demo as demo_router
+from delphi.chase.api import placed_lien_totals
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import KbStatus, ensure_kb_v1, insert_version, kb_versions
 from delphi.platform.accounts import Role
 from delphi.platform.audit import audit_log
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory
-from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
-from delphi.platform.locks import CAMPAIGN_RECOMPUTE_LOCK_KEY, DEMO_RESET_LOCK_KEY
+from delphi.platform.jobs import (
+    JobContext,
+    JobQueue,
+    JobRegistry,
+    JobStatus,
+    JobType,
+    QueueConfig,
+    enqueue,
+)
+from delphi.platform.locks import (
+    CAMPAIGN_RECOMPUTE_LOCK_KEY,
+    CHASE_WRITE_LOCK_KEY,
+    DEMO_RESET_LOCK_KEY,
+    KB_LIFECYCLE_LOCK_KEY,
+    PROBE_YIELD_LOCK_KEY,
+)
+from delphi.platform.scheduler import SIM_TICK_EVERY
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
-from delphi.sim.bank import accounts, ledger_entries, sim_schedule
+from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
 from delphi.sim.delivery import deliver_labels
 from delphi.sim.jobs import register_sim_jobs
 from delphi.sim.reset import CASCADED_TABLES, KEPT_TABLES, RESET_TABLES, register_reset_job
+from delphi.sim.stories import DemoStoryJob, StoryCancelledError
 from delphi.sim.tick import advance_transfers
 from delphi.sim.truth import label_schedule
 
-from ._db import engine_as, upgrade
+from ._db import engine_as, pending_on_advisory_lock, upgrade
 from .test_demo_story import (
+    MAX_TICKS,
     WORKER,
     Bank,
     _client,
@@ -43,6 +61,7 @@ from .test_demo_story import (
     _run_story,
     _worker,
 )
+from .test_demo_story_s3 import UNUSED, run_s3
 from .test_guardian_active import ARJUN_PRIOR, story_prior
 
 
@@ -322,6 +341,29 @@ def test_live_transfers_due_before_the_seed_are_reset_too(seeded: Bank) -> None:
     assert job["result"]["schedule_rows_due_again"] == len(moved)
 
 
+def test_the_reset_removes_s3_and_s3_runs_again(seeded: Bank) -> None:
+    """#116: S-3's payments (executed before the marker when run within 10 minutes of the seed),
+    their truth, Ring-7's transfers (moved or not) and the complaint all go; balances come back."""
+    before = _state(seeded)
+    seeded.clock.advance(timedelta(minutes=5))
+    story = run_s3(seeded)
+    assert story["status"] == JobStatus.SUCCEEDED, story["error"]
+    assert _state(seeded) != before
+
+    seeded.clock.advance(timedelta(minutes=1))
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    assert _state(seeded) == before
+    deleted = job["result"]["deleted"]
+    assert deleted["bank.complaints"] == 1
+    assert deleted["bank.sim_schedule"] == story["result"]["transfers_scheduled"]
+    assert deleted["bank.payments"] >= len(story["result"]["payment_ids"])
+
+    seeded.clock.advance(timedelta(minutes=1))
+    again = run_s3(seeded)
+    assert again["status"] == JobStatus.SUCCEEDED, again["error"]
+
+
 def test_the_reset_drops_the_worker_sessions_it_deletes(seeded: Bank, kb: KnowledgeBase) -> None:
     """A session still waiting for its simulated customer is dropped before the delete, so no
     task is left driving a deleted session."""
@@ -412,6 +454,69 @@ def test_a_campaign_recompute_in_flight_finishes_before_the_reset(seeded: Bank) 
                 )
             ).scalar_one()
         assert taken == 0
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_a_probe_yield_refresh_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#388 review: the reset waits on lock 64 before its table locks, so a refresh that read
+    the runs before the reset can't write their aggregates after it."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        reset.join(timeout=2)
+        assert reset.is_alive()  # waiting on the refresh's lock
+        with seeded.owner.connect() as conn:
+            # It holds no table lock yet, so the refresh can still write its rows.
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock'"
+                    " AND relation = 'delphi.probe_yield_daily'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_a_chase_write_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#393 (#437 review): a chase create locks `chase_operations`, then `chase_flows`; the
+    reset takes its table locks in name order, `chase_flows` first. A reset that starts between
+    the two waits on the write's shared lock 66 instead, holding no table lock, so the write
+    finishes and no deadlock aborts either."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock_shared(CHASE_WRITE_LOCK_KEY)))
+    holder.execute(text("LOCK TABLE delphi.chase_operations IN ROW EXCLUSIVE MODE"))  # its insert
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        # Waiting on the write's lock, not merely not done yet.
+        assert pending_on_advisory_lock(seeded.owner, CHASE_WRITE_LOCK_KEY, "ExclusiveLock")
+        with seeded.owner.connect() as conn:
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock' AND relation = 'delphi.chase_flows'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        # The write's graph rebuild: it gets chase_flows, which the reset hasn't taken.
+        holder.execute(text("LOCK TABLE delphi.chase_flows IN ROW EXCLUSIVE MODE"))
         tx.commit()
     finally:
         holder.close()
@@ -563,3 +668,234 @@ def test_payments_and_stories_are_refused_while_a_reset_is_pending(
         assert refused.status_code == 409, refused.text
         assert refused.json()["code"] == "INVALID_STATE_TRANSITION"
         assert "demo reset is in progress" in refused.json()["detail"]
+
+
+def test_the_daily_probe_yields_go_from_the_markers_day_on(seeded: Bank) -> None:
+    """#356: `probe_yield_daily` is keyed by a UTC day, and the marker's day may hold yields of
+    runs after the marker, so it goes too; the next PROBE_YIELD_DAILY rebuilds it."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    day = marker.astimezone(UTC).date()
+    with seeded.owner.begin() as conn:
+        for d in (day - timedelta(days=1), day, day + timedelta(days=1)):
+            conn.execute(
+                text(
+                    "INSERT INTO delphi.probe_yield_daily (source_key, day, n,"
+                    " mean_info_yield_bits) VALUES ('CALL_STATUS', :d, 3, 0.5)"
+                ),
+                {"d": d},
+            )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kept = conn.execute(text("SELECT day FROM delphi.probe_yield_daily")).scalars().all()
+        # #388 review: the reset queues a refresh, so the gauge doesn't stay stale for a day.
+        refresh = conn.execute(
+            text(
+                "SELECT id, status FROM delphi.jobs"
+                " WHERE type = 'PROBE_YIELD_DAILY' AND idempotency_key = :k"
+            ),
+            {"k": f"PROBE_YIELD_DAILY:after-reset:{job['id']}"},
+        ).one()
+    assert kept == [day - timedelta(days=1)]
+    assert refresh.status == JobStatus.QUEUED
+    assert job["result"]["probe_yield_refresh_job"] == str(refresh.id)
+
+
+def test_a_tick_redone_after_a_reset_makes_no_payments(seeded: Bank, kb: KnowledgeBase) -> None:
+    """#385: a reset deletes what a tick made but not its job. Redone after the reset, the tick
+    makes nothing, instead of replaying traffic from before the reset into the reset bank; a
+    tick queued after the reset makes its payments as usual."""
+    registry = JobRegistry()
+    register_sim_jobs(
+        registry,
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        kb=kb,
+        held=lambda conn, ids: {},
+        background_submit=lambda payment_id: payment_id,
+    )
+    traffic = registry.handlers[JobType.SIM_TICK].background
+    assert traffic is not None
+
+    def tick() -> tuple[UUID, list[UUID]]:
+        for _ in range(MAX_TICKS):
+            seeded.clock.advance(SIM_TICK_EVERY)
+            with seeded.sessions.begin() as s:
+                job = enqueue(s, seeded.clock, JobType.SIM_TICK, idempotency_key=str(uuid4()))
+            with seeded.sim.begin() as conn:
+                made = traffic.make(conn, job.job_id, seeded.clock)
+            if made:
+                return job.job_id, made
+        raise AssertionError(f"no tick in {MAX_TICKS} made a background payment")
+
+    def in_bank(ids: list[UUID]) -> int:
+        with seeded.sim.connect() as conn:
+            return int(
+                conn.execute(
+                    select(func.count()).select_from(payments).where(payments.c.id.in_(ids))
+                ).scalar_one()
+            )
+
+    def redo(job_id: UUID) -> list[UUID]:
+        with seeded.sim.begin() as conn:
+            return traffic.make(conn, job_id, seeded.clock)
+
+    job_id, made = tick()
+    assert redo(job_id) == made  # redone after it committed: the same payments, found
+    seeded.clock.advance(timedelta(seconds=1))
+    assert _reset(seeded)["status"] == JobStatus.SUCCEEDED
+    assert in_bank(made) == 0
+    assert redo(job_id) == []
+    assert in_bank(made) == 0
+    _, after = tick()  # queued after the reset
+    assert in_bank(after) == len(after) > 0
+
+
+@pytest.mark.parametrize("version_kept", [False, True])
+def test_a_kept_draft_in_shadow_goes_back_to_backtested(
+    seeded: Bank, kb: KnowledgeBase, version_kept: bool
+) -> None:
+    """#352: the reset deletes or retires every version but v1, so a kept draft IN_SHADOW goes
+    back to BACKTESTED without its shadow version: it is never left in shadow on a version that
+    is not SHADOW, and a deleted version does not break its foreign key."""
+    with seeded.owner.connect() as conn:
+        marker = conn.execute(select(datasets.c.seed_completed_at)).scalar_one()
+    seeded.clock.advance(timedelta(minutes=1))
+    with seeded.sessions.begin() as s:
+        version = insert_version(
+            s, seeded.clock, kb, status=KbStatus.SHADOW, change_summary="a draft's shadow"
+        )
+    draft = uuid4()
+    before = marker - timedelta(hours=1)
+    with seeded.owner.begin() as conn:
+        if version_kept:  # shadowed before the seed: the reset keeps the version and retires it
+            conn.execute(
+                update(kb_versions).where(kb_versions.c.id == version).values(created_at=before)
+            )
+        conn.execute(
+            text(
+                "INSERT INTO delphi.typology_drafts (id, status, revision, spec,"
+                " backtest_report, backtested_revision, shadow_kb_version_id, created_at,"
+                " updated_at, version) VALUES (:id, 'IN_SHADOW', 1, '{\"name\": \"x\"}'::jsonb,"
+                " '{\"kb_version_id\": 1}'::jsonb, 1, :v, :at, :at, 3)"
+            ),
+            {"id": draft, "v": version, "at": before},
+        )
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    assert job["result"]["drafts_returned_from_shadow"] == 1
+    with seeded.owner.connect() as conn:
+        row = conn.execute(
+            text(
+                "SELECT status, shadow_kb_version_id, version FROM delphi.typology_drafts"
+                " WHERE id = :id"
+            ),
+            {"id": draft},
+        ).one()
+        status = conn.execute(
+            select(kb_versions.c.status).where(kb_versions.c.id == version)
+        ).scalar_one_or_none()
+    assert tuple(row) == ("BACKTESTED", None, 4)
+    assert status == (KbStatus.RETIRED.value if version_kept else None)
+
+
+def test_a_draft_lifecycle_change_in_flight_finishes_before_the_reset(seeded: Bank) -> None:
+    """#352: a draft's shadow, rebase, promotion or rejection locks the draft row, then writes
+    kb_versions; the reset takes its table locks in name order, kb_versions first. A reset that
+    starts between the two waits on the lifecycle lock instead, holding no table lock, so the
+    change finishes and no deadlock aborts either."""
+    holder = seeded.owner.connect()
+    tx = holder.begin()
+    holder.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
+    holder.execute(text("LOCK TABLE delphi.typology_drafts IN ROW EXCLUSIVE MODE"))  # its row
+    done: list[Any] = []
+    reset = threading.Thread(target=lambda: done.append(_reset(seeded)))
+    reset.start()
+    try:
+        assert pending_on_advisory_lock(seeded.owner, KB_LIFECYCLE_LOCK_KEY, "ExclusiveLock")
+        with seeded.owner.connect() as conn:
+            taken = conn.execute(
+                text(
+                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    " AND mode = 'ExclusiveLock' AND relation = 'delphi.kb_versions'::regclass"
+                )
+            ).scalar_one()
+        assert taken == 0
+        # The change's KB write: it gets kb_versions, which the reset hasn't taken.
+        holder.execute(text("LOCK TABLE delphi.kb_versions IN ROW EXCLUSIVE MODE"))
+        tx.commit()
+    finally:
+        holder.close()
+        reset.join(timeout=TIMEOUT_S)
+    job = done[0]
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+
+
+def test_s3_is_refused_until_a_reset_then_runs_again(
+    seeded: Bank, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#401: once per seed, at the api. A second S3 is 409 while the first's payments are in
+    the bank or its job is still in flight; the reset lifts it."""
+    monkeypatch.setattr(demo_router, "require_initialised", lambda _request: None)
+    seeded.clock.advance(timedelta(minutes=5))
+    first = run_s3(seeded)
+    assert first["status"] == JobStatus.SUCCEEDED, first["error"]
+    with _client(seeded, Role.ADMIN, live=FakeLive(), simulation_enabled=True) as client:
+        again = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert again.status_code == 409, again.text
+        assert again.json()["code"] == "INVALID_STATE_TRANSITION"
+        assert "once per seed" in again.json()["detail"]
+        # Other stories are not once per seed.
+        s2 = client.post(f"{STORIES}/S2/run", json={"mode": "autoplay"}, headers=_key())
+        assert s2.status_code == 202, s2.text
+    seeded.clock.advance(timedelta(minutes=1))
+    reset = _reset(seeded)
+    assert reset["status"] == JobStatus.SUCCEEDED, reset["error"]
+    with _client(seeded, Role.ADMIN, live=FakeLive(), simulation_enabled=True) as client:
+        queued = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert queued.status_code == 202, queued.text
+        # Still queued: a second request is refused before the worker ever sees it.
+        busy = client.post(f"{STORIES}/S3/run", json={"mode": "autoplay"}, headers=_key())
+        assert busy.status_code == 409, busy.text
+        assert queued.json()["id"] in busy.json()["detail"]
+
+
+def test_the_reset_cancels_story_jobs_so_no_retry_replays_s3(seeded: Bank) -> None:
+    """#401: S-3 committed but its worker stopped before acknowledging, so the job is still in
+    flight. The reset deletes its rows and cancels the job: the retry writes nothing."""
+    handler = DemoStoryJob(
+        sim_engine=seeded.sim,
+        clock=seeded.clock,
+        customer=UNUSED,
+        submit=UNUSED,
+        held=placed_lien_totals,
+    )
+    before = _state(seeded)
+    seeded.clock.advance(timedelta(minutes=5))
+    with seeded.sessions.begin() as s:
+        queued = enqueue(
+            s,
+            seeded.clock,
+            JobType.DEMO_STORY,
+            idempotency_key=str(uuid4()),
+            params={"story": "S3", "mode": "autoplay"},
+        )
+    job = seeded.queue.claim(WORKER, frozenset({JobType.DEMO_STORY}))
+    assert job is not None and job.id == queued.job_id
+    ctx = JobContext(job=job, queue=seeded.queue, worker_id=WORKER)
+    handler(ctx)  # committed; the acknowledgement never comes
+
+    seeded.clock.advance(timedelta(minutes=1))
+    reset = _reset(seeded)
+    assert reset["status"] == JobStatus.SUCCEEDED, reset["error"]
+    assert reset["result"]["story_jobs_cancelled"] == [str(job.id)]
+    assert _state(seeded) == before
+    with seeded.sessions() as s:
+        status = s.execute(select(jobs.c.status).where(jobs.c.id == job.id)).scalar_one()
+    assert status == JobStatus.CANCELLED
+
+    with pytest.raises(StoryCancelledError):
+        handler(ctx)  # the retry
+    assert _state(seeded) == before
+    assert seeded.queue.succeed(job, WORKER, {}) is False  # its lease went with the cancel

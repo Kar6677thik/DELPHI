@@ -368,7 +368,7 @@ def read_dd_pack(
 
 # ---------------------------------------------------------------------- the write side (phone)
 
-MAX_AMOUNT_PAISE = 10_000_000 * 100  # docs/19 §4: an amount is at most ₹10 crore
+MAX_AMOUNT_PAISE = 100_000_000 * 100  # docs/19 §4: an amount is at most ₹10 crore (10¹⁰ paise)
 MAX_TEXT = 64  # docs/19 §4: bounded strings (keys, VPAs)
 MAX_SESSION_S = 24 * 60 * 60.0  # an app session's durations are under a day
 MAX_CLIENT_MS = 2**53 - 1  # a browser's Date.now() fits a JS safe integer

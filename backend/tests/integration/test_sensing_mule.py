@@ -17,6 +17,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.features import ACCOUNT_FEATURES, to_us
 from delphi.sensing.mule import train_mule
+from delphi.sensing.prior import split_days
 from delphi.sensing.trainers import MuleData, load_mule_data, mule_label_times
 from delphi.sim.api import DatasetInfo, history_window
 from delphi.sim.dataset import generate_dataset
@@ -78,6 +79,21 @@ def test_the_test_profile_has_labelled_mules_and_non_mules(
     assert labelled, "the test dataset's registry listings and complaints label some accounts"
     assert data.feature_list == ACCOUNT_FEATURES
     assert 0 < int(data.train.labels.sum()) < len(data.train)
+
+
+def test_each_split_holds_its_share_of_the_mules(
+    loaded: tuple[MuleData, dict[str, int]],
+) -> None:
+    """#434: the split is stratified, so validation and test each hold a sixth of the mules
+    (rounded down), not the few whose first activity happens to be late."""
+    data, _ = loaded
+    splits = (data.train, data.validation, data.test)
+    for label in (1, 0):
+        counts = [int((s.labels == label).sum()) for s in splits]
+        shares = split_days(sum(counts), load_sensing_config().prior.split_parts)
+        assert counts == [shares.train, shares.validation, shares.test]
+    # `test`'s 21 days hold too few mules for a sixth to round up to one; `eval`'s ~680 give
+    # test about 110 (the slow gate test below).
 
 
 def test_a_mules_features_are_taken_before_its_first_label_event(

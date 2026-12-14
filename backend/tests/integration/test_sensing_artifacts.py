@@ -17,6 +17,7 @@ from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
+from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobContext, JobQueue, JobType, enqueue
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs, outbox_events, users
@@ -31,7 +32,7 @@ from delphi.sensing.artifacts import (
     model_artifacts,
     store_artifact,
 )
-from delphi.sensing.jobs import NoDatasetError, TrainingRequest, TrainSensingJob
+from delphi.sensing.jobs import LeaseLostError, NoDatasetError, TrainingRequest, TrainSensingJob
 from delphi.sensing.trainers import train_prior_artifact
 from delphi.sim.catalog import READY, datasets
 
@@ -225,6 +226,32 @@ def test_the_job_trains_the_registered_kinds_and_skips_the_rest(env: Env) -> Non
     with env.platform.sessions() as s:
         stored = s.execute(select(model_artifacts.c.dataset_id, model_artifacts.c.job_id)).all()
     assert set(stored) == {(dataset_id, ctx.job.id)}
+
+
+def test_a_refused_activation_still_checks_the_lease(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """#476 review: when a kind's activation is refused (docs/06 §11), the job reports progress
+    before the next kind, so a worker that lost the job meanwhile stores nothing more."""
+    env.add_dataset()
+    calls: list[ArtifactKind] = []
+    job = TrainSensingJob(
+        env.platform.engine,
+        env.platform.sessions,
+        env.clock,
+        {k: _fixed(k, calls) for k in (ArtifactKind.PRIOR, ArtifactKind.ANOMALY)},
+    )
+    ctx = env.train_job()
+
+    def refuse(*_: object, **__: object) -> None:
+        with env.platform.sessions.begin() as s:  # another worker took the job meanwhile
+            s.execute(update(jobs).where(jobs.c.id == ctx.job.id).values(locked_by="w2"))
+        raise DelphiError("it breaks the open-mass sum", code=ProblemCode.KB_VALIDATION_FAILED)
+
+    monkeypatch.setattr("delphi.sensing.jobs.store_artifact", refuse)
+    with pytest.raises(LeaseLostError):
+        job(ctx)
+    assert calls == [ArtifactKind.PRIOR]
 
 
 def test_the_job_needs_a_dataset(env: Env) -> None:

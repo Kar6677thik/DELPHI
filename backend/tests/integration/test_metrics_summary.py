@@ -143,11 +143,8 @@ def test_the_summary_counts_the_live_sessions_cases_and_labels(
     assert c["disposed"] == 0 and c["median_hold_resolution_minutes"] is None
     assert body["golden_hour_ratio"] is None and body["window_hours"] == 24
     assert body["alerts"] == []
-    assert set(body["alerts_not_tracked"]) == {
-        "BACKUP_AGE",
-        "SSE_OUTBOX_LAG",
-        "PROBE_YIELD_DEGRADED",
-    }
+    # PROBE_YIELD_DEGRADED is tracked since #356: it is computed from probe_yield_daily.
+    assert set(body["alerts_not_tracked"]) == {"BACKUP_AGE", "SSE_OUTBOX_LAG"}
 
 
 def test_an_empty_window_is_undefined_not_zero(client: TestClient) -> None:

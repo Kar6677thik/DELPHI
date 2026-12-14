@@ -7,10 +7,13 @@ and the numbers for the pitch.
 
 1. Generate the `eval` profile (seed 7): 20,000 customers, 150 days of history under the legacy
    policy, and a 30-day evaluation stream. The dataset is held in memory while it is generated
-   and written, with a peak RSS budget of < 4.5 GiB (measured 3.77 GiB, #58). That does not fit
+   and written, with a peak budget of < 4.5 GiB for generation (measured 3.77 GiB RSS, #58).
+   The history keeps no `ledger_entries`: they are derived from its payments, in order, when
+   they're read (`delphi.sim.history.HistoryLedger`, #302), which cut generation's peak
+   committed memory by about 15% at 2,000 customers. The whole run has no fixed budget: it must
+   fit the machine it runs on with `DELPHI_EVAL_WORKERS` workers (the notes below). Neither fits
    the home server (doc 23 §4), where `DELPHI_DATASET_PROFILES` excludes `eval`: evaluation
-   runs on a laptop or in CI. If a change pushes the peak over the budget, derive
-   `ledger_entries` from the payments at write time first.
+   runs on a laptop or in CI.
 2. Train sensing on the history labels observed at day 150, over the matured window (doc 13 §4).
 3. Replay the **identical** evaluation stream through each policy with a `VirtualClock`
    (discrete events, no waiting). Each policy gets its own copy of the bank state, because
@@ -33,7 +36,16 @@ share the bank (payees receive from many customers, balances move), so splitting
 stream would change what it sees. Five policies on 4 workers. The pool's initializer hands each
 worker the dataset and the trained sensing: inherited under `fork` (Linux, macOS), pickled under
 `spawn` where `fork` does not exist (Windows). Both give the same outcomes. CPython's reference
-counts still copy the pages a forked worker reads.
+counts still copy the pages a forked worker reads. Steps 5–7 (queue, labels, Chase rows, metrics)
+run per policy in the parent as soon as that policy's replay ends, one policy at a time
+(`delphi.evaluation.harness.run_and_finish`, #302), each with an evidence oracle over its own
+holds. So the fast policies' steps run while DELPHI is still replaying. They run in the parent,
+not the workers, because building each policy's index and Chase ledger in its worker, next to
+the replay's pages, added about 8 GiB to the `eval` peak. A hold's evidence and outreach answer
+depend only on that hold, so the results are those of one oracle over every policy's holds,
+worked after all the replays. What every oracle reads alike, the reference window's transfers and
+the devices' fingerprints (`evidence.ReferenceWindow`), is built once per run, not per policy
+(#302).
 
 **Measured (#261, 4 cores, 15 GiB).** RSS and PSS are summed over the parent and its workers,
 sampled every 0.2 s during the replay.
@@ -67,10 +79,13 @@ an inherited object copies its page.
   `test`: a forked worker copies most of what it reads. Before the replay forks, the parent
   freezes its objects (`gc.freeze`) and builds one `ReplayBase` (stream, truth, events and the
   bank's history) that every policy's bank forks from, so the workers no longer walk the history.
+  It also holds each stream payment's OTP draw, the same for every policy, so no replay draws
+  it again (#302). At a tenth of `eval` the draws take 1.5 MiB, and the reference window 7.6 MiB.
 - **The runtime target is not met yet:** `eval` takes 63 minutes on Kaggle's 4 cores, about 40
   minutes on the server's if the 1.6× holds, against ≤ 30. Generation (914 s) and training
   (1,023 s) run on one core before the replay starts. The 4.5 GiB budget in step 1 is the
-  generation's, which peaks at 4.64 GiB PSS in these runs.
+  generation's, which peaked at 4.64 GiB PSS in these runs, before the ledger was derived
+  (#302). Times are judged on the server's cores; the owner measures them.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
   (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 20 GiB for `eval` on 4 workers, #302). `DELPHI_EVAL_WORKERS` (default 4) sets the
@@ -86,9 +101,8 @@ written in full. It uses no database. The replay's seed is
 `evaluation/config.yaml`'s `replay_seed` (7, as the `eval` profile's; `--seed` overrides it), and
 the report's commit is `--git-sha`, else `DELPHI_VERSION`; an `eval` run refuses to start without
 one, since its report is committed (a `test` run says `unknown`). Not measured
-yet, and the report says why: the golden-hour recovery ratio, the tracing delay and wrongful
-liens (they need the Chase loop, #112 and #113), and due-diligence completeness (the replay opens
-no cases, so there is no DD pack to check, docs/09 §7). A relative target met on the point
+yet, and the report says why: due-diligence completeness (the replay opens no cases, so there is
+no DD pack to check, docs/09 §7). The Chase rows are measured since #124's Chase part (§4). A relative target met on the point
 estimates whose CIs do not separate from the baseline's is called not conclusive, and the
 resolution target says when B1's median is unbounded, which makes it easy to meet.
 `--workers` (default `DELPHI_EVAL_WORKERS`, 4) sets the replay's worker processes, and 1 uses the
@@ -104,6 +118,21 @@ own process: the worker has several threads, and forking replay workers from it 
 lock another thread holds. `delphi evaluate` uses `DELPHI_EVAL_WORKERS`. `POST /evaluations` refuses a
 profile outside `DELPHI_DATASET_PROFILES`, so the home server, which leaves `eval` out for its
 memory (doc 23 §4), runs only `test`.
+- **Retry (#341).** `POST /jobs/{id}/retry` on a FAILED `RUN_EVALUATION` takes the same lock (58)
+  and passes the same checks as `POST /evaluations`, with the run's own params: 422 for a profile
+  outside `DELPHI_DATASET_PROFILES` (or a policy this release does not know), 409
+  `JOB_ALREADY_RUNNING` while another evaluation is queued or running.
+- **Liveness during a long run (#341).** The replay runs synchronously in a worker slot, so the
+  slot's loop cannot beat while it runs. The job's lease thread beats for the slot until the job
+  returns (doc 04 §5.4), so `/health` stays 200 and the liveness probe does not restart the
+  worker in the middle of an `eval` run (a restart would fail it: it has one attempt).
+- **Across a rollback (#341).** A run queued before a rollback is claimed by the older worker.
+  The job checks its params against what the running release knows before it generates
+  anything: an unknown or missing param, a policy or profile it does not know, or a profile
+  outside this deployment's `DELPHI_DATASET_PROFILES` fails the job at once, with the reasons
+  and the release's git SHA in its `error`. It does not run something other than what was
+  asked. Retry it once the release that queued it is back. Only releases from #341 on check
+  this: a rollback to an older release runs the job with what that release understands.
 - **Labels.** The label coverage the report states is over held payments (docs/12 §4), and a held
   payment's labels are those its case gives when it is disposed (§3). The simulator's later
   labels (doc 14 §7, complaints about executed payments) enter no reported metric, so the run
@@ -127,7 +156,11 @@ memory (doc 23 §4), runs only `test`.
   - A policy is shown a `PolicyView` of bank-visible fields only, and returns its decision.
   - A release executes when the payer can fund it. An unfunded release moves no money but still
     counts as not stopped.
-  - A hold is HELD from the decision time until the queue (§3, #124) settles it.
+  - A hold is HELD from the decision time until the queue (§3, #124) settles it. A hold the
+    queue releases executes at its `resolved_at`, if its payer can fund it then, as the
+    policy's ledger books it (§4). The replay learns the releases from the queue, so they are
+    handed back to it (`replay(…, releases=…)`): a release executes only if that run held the
+    payment too, ordered among same-instant payments by its place in the stream.
 - **Output:** one `PaymentOutcome` per stream payment (`delphi.evaluation.outcomes`).
 - **Sensing** (`delphi.evaluation.sensing`, step 2): the prior and anomaly models are trained
   in memory through `TRAIN_SENSING`'s own `prior_data` core.
@@ -219,9 +252,46 @@ in `evaluation/config.yaml`:
 - **The investigator's decision:** DELPHI's investigator overrules the recommendation from the
   payment's own stream, `keyed_rng(seed, "eval", payment_id, "investigator")`.
 - **Outcomes:**
-  - a RELEASE disposition executes the payment;
+  - a RELEASE disposition executes the payment at `resolved_at`: it debits the payer then, if
+    the payer can fund it, in the policy's replay and in its ledger alike (#124);
   - CONFIRM_FRAUD declines it;
   - a case not finished when the run ends stays HELD and unresolved.
+- **Releases and the replay** (#124): the queue runs after a policy's replay, but a released
+  hold's debit changes the payer's money from `resolved_at` on, and so what the replay meets
+  later. How that is closed, from the options:
+  - *the queue inside the replay* (each case worked as the replay reaches it): exact, but the
+    evidence oracle would move into the replay workers, which #302 moved out for memory;
+  - *replaying to a fixed point* (chosen): the releases are handed back to the replay, and the
+    queue run again, until a replay with releases R gives a queue that releases R. Only a
+    policy whose decisions read the bank's money (`Policy.reads_money`: B1, through the pairs
+    already paid) can decide differently, so only it is replayed again, in the parent
+    (`pipeline.settle_to_fixed_point`). B2 and DELPHI read neither a balance nor the pairs
+    paid, so their first replay is final, and their ledger books the releases. More than
+    `max_replay_passes` (`evaluation/config.yaml`) passes is an error, not a result;
+  - *one feedback pass*: cheaper, but its decisions would not match its releases.
+
+  Then a payer with a released hold and a later payment the balance can no longer fund is short
+  in the replay and in the ledger alike.
+
+  **A known gap, kept (#472).** A released hold adds nothing to the payee's earlier payments in
+  later views (`payee_earlier_payments`, `payee_earlier_customers`), though the live adapter
+  counts a RELEASED payment. Only DELPHI's BENEFICIARY_INTEL reads them. Counting them could only
+  move a payee from `CLEAN_UNKNOWN` to `CLEAN_KNOWN_ENTITY`, and a cleaner payee only makes DELPHI
+  more permissive. So the gap errs on the careful side: it never releases a payment that counting
+  them would hold.
+
+  Its size was measured on `eval`'s settings at 4,000 customers, on 5e94f26 (after #469). Each
+  decision's payee history was recounted as the live adapter counts it: a released hold counts
+  once its case released it, at its initiation time, and its payer counts once.
+  - Of DELPHI's 85,091 decisions, 1,298 (1.5%) came after a released hold to the same payee.
+  - On 2 of those (0.002% of all decisions), BENEFICIARY_INTEL's outcome would change.
+  - Both were RELEASE decisions on `GENUINE_ROUTINE` payments, so no hold, decline or fraud
+    outcome moves. At most, DELPHI is slightly more careful on a payment it releases anyway.
+
+  The script is on #472. Closing the gap (option 1) means counting released holds in the
+  replay's `paid_into` and setting `Delphi.reads_money`, which runs DELPHI's long replay to a
+  fixed point too. That is the fix if the probe ever reads anything a payee's inflow can make
+  less clean.
 - **Labels:** every disposition gives an `INVESTIGATOR_DISPOSITION` label, and a coercion or
   denial answer gives an `OUTREACH_CONFIRMED` label. Both are known when the case is disposed,
   in every policy: the baselines' coverage is limited by their backlog.
@@ -265,6 +335,59 @@ leaves open; they don't change any definition:
   inverted-CDF 2.5th and 97.5th percentile of the replicates. Every policy uses the same
   bootstrap seed, so replicate b resamples the same customers under each policy. The replicate
   count, level and seed are in `evaluation/config.yaml`.
+
+How Chase is run for the Chase rows (`delphi.evaluation.chase`, #124). Every chased complaint is
+chased twice on the policy's own ledger, in memory, with `delphi.chase`'s tracer, scorer and
+per-operation metrics (docs/10 §3, §4, §6):
+
+- **DELPHI's Chase:** at the report + `approve_after_minutes`, the trace as of
+  `now − visibility_lag` (the `eval` lag), reading as the live loader does: only entries strictly
+  before that time, and only a source executed before it (a payment executed at or after
+  `reported_at + approve_after_minutes − visibility_lag` is not traced, so no lien); the dwell
+  window ends there too. Then the
+  candidates are scored and ranked, and the recommended
+  ones approved, best first, up to `max_liens_per_round`: the default selection (docs/10 §5),
+  approved once. Re-traces approve nothing more: an investigator approves each round, and
+  docs/22 automates only the first. Each lien is `min(T_now, headroom)` at approval.
+- **The manual baseline:** at the report + `manual_after_minutes`, one lien on the first-hop
+  account for the full reported amount, capped at the account's headroom, since no lien holds
+  more than the account has (docs/10 §5 step 3, FR-CHS-05).
+- **Placing the liens** is the bank's, the same for both: a home-bank account's lien is placed
+  at approval; any other waits for its CFCFRMS ticket, placed at acknowledgement for
+  min(approved, headroom then), or never if the ticket expires (`ticket_expiry_min`). The ack
+  latency is the simulator's (docs/14 §9), drawn per complaint and account, so both regimes
+  meet the same latency on the same account. A lien placed for 0 fails.
+- **The headroom** is the balance less the account's active liens (placed, or waiting on a
+  ticket) from every earlier chase in the same regime, in time order. The ledger is the
+  policy's run and stays fixed: a lien does not hold back the later transfers it would stop in
+  the live bank, so a later lien can find less headroom than live. That counts against both
+  regimes alike.
+- **p_mule:** the harness has no mule scorer (as for the Guardian's passive probes), so every
+  candidate is ranked with the docs/13 §6 `mule_score_fallback`, as the live Chase ranks an
+  account the sweep has not scored yet. The dwell time is read as the live candidates read it:
+  the last 30 days up to the visible end, at most the latest 1,000 entries.
+- **Per complaint**, the golden-hour recovery and the tracing delay are docs/10 §6's; a chase
+  that places no lien has a tracing delay of +∞ (the conservative reading, as for unresolved
+  holds). A wrongful lien is a placed lien on an account with `is_mule = false`.
+- **The policy's ledger** is its window as its money moved: from the history's balances, every
+  stream payment the policy executed, when it executed (at the decision, or when its case
+  released it, §3), and every scheduled transfer when due, if its payer can fund it. The dwell
+  time also reads the history's last 30 days.
+- **Which complaints:** every fraud (F) whose money moved under the policy and whose victim
+  reports it, at the time docs/14 §7 draws: the report and delay draws on the payment's own
+  stream, as the generator draws them, from when the money moved. So the same fraud, executed
+  under two policies, is reported at the same delay under both. A report whose golden hour ends
+  after the run is left out, under both regimes.
+- **The rows**, each for DELPHI's Chase and for the manual baseline, every policy's column on
+  that policy's own executed frauds: the golden-hour recovery ratio is Σ recovered in the golden
+  hour ÷ Σ reported loss over the chased complaints; the tracing delay is their median
+  (inverted CDF, with +∞); wrongful liens is the count. Each complaint weighs as its victim
+  customer does in the bootstrap. No complaint leaves the ratio and the median undefined.
+- **The §5 target** compares, in the DELPHI policy's column, its Chase with the manual baseline:
+  the same complaints, so the comparison is paired. Met when the Chase's ratio is at least the
+  multiple of the manual one and above 0 (nothing recovered by either is no multiple). When the
+  Chase's lower CI end is below the multiple of the manual's upper end, the result is called
+  not conclusive.
 
 ## 5. Pre-registered targets (DELPHI vs best baseline)
 

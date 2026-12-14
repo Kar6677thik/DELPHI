@@ -11,7 +11,8 @@ time), and the rows the demo changed are put back:
 - schedule rows done after the marker are not done again;
 - labels delivered after the marker are deleted, and their schedule rows are undelivered, so
   ``LABEL_DELIVERY`` delivers them again against the re-activated KB v1 (#159);
-- KB v1 is ACTIVE again, and any other version left is RETIRED.
+- KB v1 is ACTIVE again, and any other version left is RETIRED; a draft left IN_SHADOW goes
+  back to BACKTESTED, without its shadow version (#352).
 
 Tables deleted only with a parent (``CASCADED_TABLES``: probe runs, chase candidates, liens and
 tickets) are locked too. The platform's own tables (``KEPT_TABLES``: users, jobs, the audit
@@ -20,10 +21,17 @@ one of the three lists.
 
 Sessions still running are dropped by both runners (the api's when the reset is asked for,
 the worker's here, once this reset holds its lock), so no task drives a session the reset
-deletes. The transaction runs under ``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
+deletes. `DEMO_STORY` jobs still queued or running are cancelled, so no retry replays a story
+into the reset bank; ``STORY_S3_LOCK_KEY`` first, so an S-3 run in flight commits before the
+reset deletes it, and one after it sees its job cancelled (#401). The transaction runs under
+``DEMO_RESET_LOCK_KEY`` (a second reset at once skips) and
 ``LABEL_DELIVERY_LOCK_KEY`` (no delivery interleaves) and ``CAMPAIGN_RECOMPUTE_LOCK_KEY`` (the
 recompute writes ``case_entities`` then ``campaigns``, the reverse of the reset's table locks,
-so the two would deadlock; #288 review), with a statement timeout
+so the two would deadlock; #288 review) and ``PROBE_YIELD_LOCK_KEY`` (a refresh in flight
+finishes first and none starts, so none writes aggregates of deleted runs; #388 review) and
+``KB_LIFECYCLE_LOCK_KEY`` (a draft's lifecycle change locks the draft row before writing
+``kb_versions``, the reverse of the reset's table locks; #352), with a
+statement timeout
 (``demo_reset_timeout_s``), and locks every table it writes ``IN EXCLUSIVE MODE`` (reads go on,
 writes wait), so no payment, session or case lands between its steps. The deletes are
 set-based (`DELETE … WHERE created_at > :marker`): no rows or key lists pass through Python.
@@ -33,7 +41,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import Engine, column, func, or_, select, table, text, update
@@ -42,17 +50,25 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.kb.store import KbStatus, kb_versions
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.jobs import JobContext, JobRegistry, JobType
+from delphi.platform.jobs import JobContext, JobRegistry, JobType, cancel_active, enqueue
 from delphi.platform.locks import (
     CAMPAIGN_RECOMPUTE_LOCK_KEY,
+    CHASE_WRITE_LOCK_KEY,
     DEMO_RESET_LOCK_KEY,
+    KB_LIFECYCLE_LOCK_KEY,
     LABEL_DELIVERY_LOCK_KEY,
+    PROBE_YIELD_LOCK_KEY,
+    STORY_S3_LOCK_KEY,
 )
 from delphi.sim.bank import accounts, ledger_entries, payments, sim_schedule
 from delphi.sim.catalog import datasets
 from delphi.sim.truth import label_schedule
 
+RESET_ACTION = "DEMO_RESET"  # the reset's audit action, written in its transaction
 KB_V1_ID = 1  # `delphi migrate` inserts KB v1 first (docs/07 §1)
+# typology_drafts statuses (delphi.scout.drafts.DraftStatus; the sim does not import the Scout).
+_IN_SHADOW = "IN_SHADOW"
+_BACKTESTED = "BACKTESTED"
 _MS_PER_S = 1000
 
 # The demo's rows, deleted children first: (schema.table, its creation-time column).
@@ -60,6 +76,9 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("delphi.police_alert_drafts", "created_at"),
     # A learning run before its CANDIDATE version (#120); its contributions go with it.
     ("delphi.learning_runs", "created_at"),
+    # Rebuilt from probe_runs by PROBE_YIELD_DAILY (#356): a UTC day, so the marker's day goes
+    # too, and the next run rebuilds it from the runs the reset kept.
+    ("delphi.probe_yield_daily", "day"),
     # A SHADOW version's evaluations (#119) before the version (delete by its own time: a kept
     # version's evaluations of deleted sessions and cases are demo data too).
     ("delphi.shadow_evaluations", "at"),
@@ -99,11 +118,14 @@ RESET_TABLES: tuple[tuple[str, str], ...] = (
     ("bank.customers", "created_at"),
     ("bank.sim_phone_risk", "created_at"),
 )
+# RESET_TABLES columns that hold a UTC date, not a time: their rows from the marker's day on go.
+DAY_COLUMNS: frozenset[str] = frozenset({"day"})
 # Demo data deleted with a parent in RESET_TABLES (ON DELETE CASCADE), never by its own time.
 CASCADED_TABLES: frozenset[str] = frozenset(
     {
         "delphi.probe_runs",  # with its Guardian session
         "delphi.chase_candidates",  # with its chase operation
+        "delphi.chase_flows",  # with its chase operation (#115)
         "delphi.liens",  # with its chase operation (and its candidate)
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)
@@ -245,9 +267,40 @@ def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
     for name, created in RESET_TABLES:
         schema, table_name = name.split(".")
         t = table(table_name, column(created), schema=schema)
-        done = session.execute(t.delete().where(t.c[created] > marker))
+        if created in DAY_COLUMNS:  # its marker day may hold rows from after the marker
+            after = t.c[created] >= marker.astimezone(UTC).date()
+        else:
+            after = t.c[created] > marker
+        done = session.execute(t.delete().where(after))
         deleted[name] = int(done.rowcount)  # type: ignore[attr-defined]
     return deleted
+
+
+def _return_shadowed_drafts(session: Session, now: datetime) -> int:
+    """A draft IN_SHADOW goes back to BACKTESTED, without its shadow version (#352): the reset
+    deletes or retires every version but v1, so it would be left in shadow on a version that is
+    no longer SHADOW, neither promotable nor shadowed again. Its backtest ran against a version
+    that is no longer ACTIVE, so the engineer backtests it again before shadowing it (docs/11
+    §5). A draft created after the marker is deleted anyway."""
+    drafts = table(
+        "typology_drafts",
+        column("status"),
+        column("shadow_kb_version_id"),
+        column("updated_at"),
+        column("version"),
+        schema="delphi",
+    )
+    done = session.execute(
+        drafts.update()
+        .where(drafts.c.status == _IN_SHADOW)
+        .values(
+            status=_BACKTESTED,
+            shadow_kb_version_id=None,
+            updated_at=now,
+            version=drafts.c.version + 1,
+        )
+    )
+    return int(done.rowcount)  # type: ignore[attr-defined]
 
 
 def _reactivate_kb_v1(session: Session, now: datetime) -> bool:
@@ -299,9 +352,27 @@ class DemoResetJob:
                     func.set_config("statement_timeout", str(int(self.timeout_s * _MS_PER_S)), True)
                 )
             )
+            # First, an S-3 run in flight commits (and is deleted below), or one that starts
+            # after this waits, then finds its job cancelled (#401).
+            session.execute(select(func.pg_advisory_xact_lock(STORY_S3_LOCK_KEY)))
+            # A story job still queued or running (a retry after a lost lease among them) would
+            # replay its story into the reset bank under its old id, unasked (#401).
+            cancelled = cancel_active(
+                session, self.clock, JobType.DEMO_STORY, f"cancelled by demo reset {ctx.job.id}"
+            )
             session.execute(select(func.pg_advisory_xact_lock(LABEL_DELIVERY_LOCK_KEY)))
             # Before the table locks: a recompute in flight finishes first, and none starts.
             session.execute(select(func.pg_advisory_xact_lock(CAMPAIGN_RECOMPUTE_LOCK_KEY)))
+            # Likewise a probe-yield refresh: one that read the runs before the reset would write
+            # their aggregates after it, and the refresh queued below would skip on its lock.
+            session.execute(select(func.pg_advisory_xact_lock(PROBE_YIELD_LOCK_KEY)))
+            # And the chase writes in flight (#393): they lock chase_operations before
+            # chase_flows, against this reset's name order. They take it shared (hold_off_reset).
+            session.execute(select(func.pg_advisory_xact_lock(CHASE_WRITE_LOCK_KEY)))
+            # And the KB lifecycle's (#352): a draft's shadow, rebase, promotion or rejection
+            # takes it before the draft row and then writes kb_versions, against this reset's
+            # name order (kb_versions before typology_drafts). One in flight finishes first.
+            session.execute(select(func.pg_advisory_xact_lock(KB_LIFECYCLE_LOCK_KEY)))
             _lock_tables(session)
             session.execute(text("SET CONSTRAINTS ALL DEFERRED"))
             marker = _marker(session)
@@ -309,9 +380,20 @@ class DemoResetJob:
             entries, balances = _restore_balances(session, at)
             schedule = _undo_schedule(session, at)
             undelivered = _undeliver_labels(session, marker)
+            # Before the deletes: a kept draft may point at a version they delete.
+            unshadowed = _return_shadowed_drafts(session, now)
             deleted = _delete_after(session, at)
             deleted["bank.ledger_entries"] = entries
             kb_changed = _reactivate_kb_v1(session, now)
+            # The deleted probe yields leave the worker's PROBE_YIELD_DEGRADED gauge stale until
+            # the next daily run: queue a refresh now. It is visible once the reset commits, so
+            # it never reads the rows the reset is deleting.
+            refresh = enqueue(
+                session,
+                self.clock,
+                JobType.PROBE_YIELD_DAILY,
+                idempotency_key=f"PROBE_YIELD_DAILY:after-reset:{ctx.job.id}",
+            )
             # The processes load the ACTIVE KB at start-up (no hot reload): any version the
             # reset made ACTIVE, deleted or retired may be the one they hold.
             kb_touched = kb_changed or deleted["delphi.kb_versions"] > 0
@@ -322,15 +404,18 @@ class DemoResetJob:
                 "schedule_rows_due_again": schedule,
                 "labels_undelivered": undelivered,
                 "worker_sessions_dropped": dropped,
+                "story_jobs_cancelled": [str(c) for c in cancelled],
                 "kb_v1_reactivated": kb_changed,
+                "drafts_returned_from_shadow": unshadowed,
                 "restart_needed": kb_touched,
+                "probe_yield_refresh_job": str(refresh.job_id),
             }
             record(
                 session,
                 self.clock,
                 actor_type=ActorType.JOB,
                 actor_id=str(ctx.job.id),
-                action="DEMO_RESET",
+                action=RESET_ACTION,
                 entity_type="dataset",
                 entity_id=str(marker.dataset_id),
                 payload=result,

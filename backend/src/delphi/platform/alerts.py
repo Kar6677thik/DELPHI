@@ -1,9 +1,9 @@
 """The Overview's alert banner (docs/20 §4, #126): conditions an operator should act on.
 
-Computed on request from the jobs and the LLM call log. Three of docs/20 §4's alerts have no
-source yet and are reported as not tracked rather than as quiet: the backup age (needs
-`ops_backup_runs`, M9), the SSE outbox lag (needs the publisher's position) and
-`PROBE_YIELD_DEGRADED` (#121).
+Computed on request from the jobs and the LLM call log. `PROBE_YIELD_DEGRADED` (#356) is
+computed by `delphi.learning`, which platform does not import: the metrics route adds it. Two of
+docs/20 §4's alerts have no source yet and are reported as not tracked rather than as quiet: the
+backup age (needs `ops_backup_runs`, M9) and the SSE outbox lag (needs the publisher's position).
 """
 
 from __future__ import annotations
@@ -22,7 +22,7 @@ QUEUED_TOO_LONG = timedelta(minutes=10)
 LLM_RECENT_CALLS = 20
 LLM_FALLBACK_SHARE = 0.5
 TEMPLATE = "template"  # the provider name of TemplateLlm's rows in llm_calls
-NOT_TRACKED = ("BACKUP_AGE", "SSE_OUTBOX_LAG", "PROBE_YIELD_DEGRADED")
+NOT_TRACKED = ("BACKUP_AGE", "SSE_OUTBOX_LAG")
 
 
 @dataclass(frozen=True, slots=True)

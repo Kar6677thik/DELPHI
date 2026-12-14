@@ -16,7 +16,7 @@ cores.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from typing import Any
 
@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.evaluation.config import EvaluationConfig, load_evaluation_config
 from delphi.evaluation.pipeline import Evaluation, evaluate_dataset, report_of
-from delphi.evaluation.store import encode, evaluations
+from delphi.evaluation.store import WINDOWED_PROFILES, encode, evaluations, unrunnable
 from delphi.kb.store import get_version
 from delphi.platform.clock import Clock
 from delphi.platform.ids import uuid7
@@ -56,9 +56,16 @@ class RunEvaluationJob:
     clock: Clock
     git_sha: str
     config: Callable[[], EvaluationConfig] = load_evaluation_config
+    # Profiles this deployment may generate (DELPHI_DATASET_PROFILES, docs/23 §4).
+    allowed_profiles: Collection[str] = WINDOWED_PROFILES
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         params = ctx.job.params
+        problems = unrunnable(params, self.allowed_profiles)
+        if problems:  # e.g. queued by a newer release, then rolled back (docs/22 §1, #341)
+            raise ValueError(
+                f"this release ({self.git_sha}) cannot run this evaluation: " + "; ".join(problems)
+            )
         profile = str(params["profile"])
         names = [str(p) for p in params["policies"]]
         seed = int(params["seed"])
@@ -124,5 +131,9 @@ def register_evaluation_jobs(
     sessions: sessionmaker[Session],
     clock: Clock,
     git_sha: str,
+    allowed_profiles: Collection[str] = WINDOWED_PROFILES,
 ) -> None:
-    registry.register(JobType.RUN_EVALUATION, RunEvaluationJob(sessions, clock, git_sha))
+    registry.register(
+        JobType.RUN_EVALUATION,
+        RunEvaluationJob(sessions, clock, git_sha, allowed_profiles=allowed_profiles),
+    )

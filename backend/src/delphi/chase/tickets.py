@@ -254,6 +254,28 @@ def close_due_operations(session: Session, clock: Clock, *, limit: int) -> int:
     return len(due)
 
 
+def close_duplicate_open_operations(session: Session, clock: Clock) -> int:
+    """docs/10 §1, #449: a complaint left with more than one OPEN chase (from before #442, or
+    from a pod without its check) keeps its oldest, the one a later start's 409 would have
+    named, and the others are closed as a close by the system is, reason DUPLICATE_OPEN.
+    Migration 0033 runs this before it adds the partial unique that keeps it so. Returns how
+    many were closed."""
+    c = chase_operations.c
+    rank = (
+        func.row_number().over(partition_by=c.complaint_id, order_by=(c.created_at, c.id))
+    ).label("rank")
+    ranked = select(c.id, rank).where(c.status == "OPEN", c.complaint_id.is_not(None)).subquery()
+    duplicates = session.execute(
+        select(chase_operations)
+        .where(c.id.in_(select(ranked.c.id).where(ranked.c.rank > 1)))
+        .order_by(c.id)
+        .with_for_update()
+    ).all()
+    for op in duplicates:
+        _close(session, clock, op, by=None, reason="DUPLICATE_OPEN")
+    return len(duplicates)
+
+
 def close_operation(session: Session, clock: Clock, operation_id: UUID, *, by: UUID) -> None:
     """Manual close, allowed at any time (docs/10 §5 step 7)."""
     op = session.execute(

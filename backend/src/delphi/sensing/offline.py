@@ -27,7 +27,7 @@ from delphi.sensing.features import (
     IntArray,
     PaymentView,
     build_account_features,
-    build_payment_features,
+    build_payment_feature_rows,
     payment_feature_names,
 )
 from delphi.sim import api as bank
@@ -79,6 +79,45 @@ def _frame(conn: Connection, query: Select[Any]) -> pd.DataFrame:
     return _normalised(pd.DataFrame(result.fetchall(), columns=list(result.keys())))
 
 
+# A UUID's text is 8-4-4-4-12 lowercase hex digits: where each of its 32 digits goes.
+_HEX_DIGITS = np.frombuffer(b"0123456789abcdef", dtype=np.uint8)
+_DIGIT_AT = np.array([*range(8), *range(9, 13), *range(14, 18), *range(19, 23), *range(24, 36)])
+
+
+def _uuid_strings(ids: Sequence[UUID]) -> list[str]:
+    """``[str(u) for u in ids]`` in one numpy pass: ``str`` per id was most of building the
+    frames on `eval` (#302)."""
+    if not ids:
+        return []
+    raw = np.frombuffer(b"".join(u.bytes for u in ids), dtype=np.uint8).reshape(len(ids), 16)
+    digits = np.empty((len(ids), 32), dtype=np.uint8)
+    digits[:, 0::2] = _HEX_DIGITS[raw >> 4]
+    digits[:, 1::2] = _HEX_DIGITS[raw & 0x0F]
+    text = np.full((len(ids), 36), ord("-"), dtype=np.uint8)
+    text[:, _DIGIT_AT] = digits
+    strings: list[str] = text.view("S36").ravel().astype(str).tolist()
+    return strings
+
+
+def _id_strings(values: pd.Series[Any]) -> pd.Series[Any]:
+    """Each value as its ``str`` if it is a UUID, else missing: the Series the per-value
+    ``map`` gave, its inferred dtype included. Each distinct id is converted once, keyed by its
+    128-bit int, which hashes in C where a UUID's ``__hash__`` is Python: a payer or payee
+    column repeats a few thousand accounts (#302)."""
+    first: dict[int, int] = {}
+    distinct: list[UUID] = []
+    codes = np.full(len(values), -1, dtype=np.intp)  # -1: not a UUID
+    for n, value in enumerate(values.tolist()):
+        if isinstance(value, UUID):
+            code = first.get(value.int)
+            if code is None:
+                code = first[value.int] = len(distinct)
+                distinct.append(value)
+            codes[n] = code
+    names = np.array([*_uuid_strings(distinct), None], dtype=object)
+    return pd.Series(names[codes], index=values.index, name=values.name)  # dtype as map's
+
+
 def _normalised(frame: pd.DataFrame) -> pd.DataFrame:
     for column in frame.columns:  # ids as strings, as the online path keys them
         if frame[column].dtype != object:  # numbers, times, strings: no UUID or list inside
@@ -86,7 +125,7 @@ def _normalised(frame: pd.DataFrame) -> pd.DataFrame:
         # One pass over the column's value types, not a pandas map per check (#302).
         kinds = set(map(type, frame[column]))
         if any(issubclass(kind, UUID) for kind in kinds):
-            frame[column] = frame[column].map(lambda v: str(v) if isinstance(v, UUID) else None)
+            frame[column] = _id_strings(frame[column])
         elif any(issubclass(kind, list) for kind in kinds):  # uuid[] columns
             frame[column] = frame[column].map(lambda v: tuple(str(i) for i in v or ()))
     return frame
@@ -249,62 +288,79 @@ class OfflineHistories:
         )
         telemetry = frames.telemetry.set_index("payment_id")
         joined = payments.join(telemetry, on="id")
+        # Whole columns as lists, zipped: itertuples boxes every value through pandas, which
+        # was most of this loop's time on `eval`'s 2.6M payments (#302). Same values.
+        columns = (
+            "id",
+            "payer_account_id",
+            "payee_account_id",
+            "amount_paise",
+            "channel",
+            "at_us",
+            "device_id",
+            "customer_id",
+            "session_duration_s",
+            "remote_access_active",
+        )
         self._payments: dict[str, _Payment] = {
-            str(r.id): _Payment(
-                payer_account_id=str(r.payer_account_id),
-                payee_account_id=str(r.payee_account_id),
-                amount_paise=_int(r.amount_paise),
-                channel=str(r.channel),
-                at_us=_int(r.at_us),
-                device_id=_optional_str(r.device_id),
-                customer_id=_optional_str(r.customer_id),
-                session_duration_s=_optional_float(r.session_duration_s),
-                remote_access_active=_optional_bool(r.remote_access_active),
+            str(pid): _Payment(
+                payer_account_id=str(payer),
+                payee_account_id=str(payee),
+                amount_paise=_int(amount),
+                channel=str(channel),
+                at_us=_int(at),
+                device_id=_optional_str(device),
+                customer_id=_optional_str(customer),
+                session_duration_s=_optional_float(duration),
+                remote_access_active=_optional_bool(remote),
             )
-            for r in joined.itertuples(index=False)
+            for pid, payer, payee, amount, channel, at, device, customer, duration, remote in zip(
+                *(joined[c].tolist() for c in columns), strict=True
+            )
         }
 
         own = payments[payments["customer_id"].notna()].sort_values(["at_us", "id"], kind="stable")
-        by_customer = {k: g for k, g in own.groupby("customer_id", sort=False)}
-        payees = _by(frames.payees, "customer_id")
         devices = frames.devices.assign(first_us=_us(frames.devices["first_seen_at"]))
-        devices_by = _by(devices, "customer_id")
         logins = frames.logins.assign(at_us=_us(frames.logins["at"])).sort_values(
             ["at_us", "id"], kind="stable"
         )
-        logins_by = _by(logins, "customer_id")
         crm = frames.crm_events
         limits = crm[crm["type"].isin(config.limit_increase_event_types)]
-        limits_by = _by(limits.assign(at_us=_us(limits["at"])).sort_values("at_us"), "customer_id")
+        limits = limits.assign(at_us=_us(limits["at"])).sort_values("at_us")
+        payees = frames.payees.assign(added_us=_us(frames.payees["added_at"]))
+        # Each table grouped once into whole columns and per-customer spans, in each table's
+        # row order (a stable sort, as groupby keeps it), not a DataFrame per customer: on
+        # `eval` that was 100k small frames (#302). Same values, same order.
+        pay = _Grouped(own, ("at_us", "amount_paise", "payee_account_id"))
+        saved = _Grouped(payees, ("account_id", "added_us"))
+        owned = _Grouped(devices, ("id", "first_us"))
+        seen = _Grouped(logins, ("at_us", "city"))
+        raised = _Grouped(limits, ("at_us",))
 
         self._histories: dict[str, CustomerHistory] = {}
-        for row in frames.customers.itertuples(index=False):
-            cid = str(row.id)
-            pays = by_customer.get(cid)
-            saved = payees.get(cid)
-            owned = devices_by.get(cid)
-            seen = logins_by.get(cid)
-            raised = limits_by.get(cid)
+        for cid_value, age, vulnerable in zip(
+            frames.customers["id"].tolist(),
+            frames.customers["age"].tolist(),
+            frames.customers["is_vulnerable"].tolist(),
+            strict=True,
+        ):
+            cid = str(cid_value)
             self._histories[cid] = CustomerHistory(
                 customer_id=cid,
-                age_years=_int(row.age),
-                is_vulnerable=bool(row.is_vulnerable),
-                payment_at_us=_ints(pays, "at_us"),
-                payment_amount_paise=_ints(pays, "amount_paise"),
-                payment_payee=tuple(pays["payee_account_id"]) if pays is not None else (),
-                payee_added_at_us=(
-                    dict(zip(saved["account_id"], _us(saved["added_at"]).tolist(), strict=True))
-                    if saved is not None
-                    else {}
+                age_years=_int(age),
+                is_vulnerable=bool(vulnerable),
+                payment_at_us=pay.ints(cid, "at_us"),
+                payment_amount_paise=pay.ints(cid, "amount_paise"),
+                payment_payee=tuple(pay.values(cid, "payee_account_id")),
+                payee_added_at_us=dict(
+                    zip(saved.values(cid, "account_id"), saved.values(cid, "added_us"), strict=True)
                 ),
-                device_first_seen_us=(
-                    dict(zip(owned["id"], owned["first_us"].tolist(), strict=True))
-                    if owned is not None
-                    else {}
+                device_first_seen_us=dict(
+                    zip(owned.values(cid, "id"), owned.values(cid, "first_us"), strict=True)
                 ),
-                login_at_us=_ints(seen, "at_us"),
-                login_city=tuple(seen["city"]) if seen is not None else (),
-                limit_increase_at_us=_ints(raised, "at_us"),
+                login_at_us=seen.ints(cid, "at_us"),
+                login_city=tuple(seen.values(cid, "city")),
+                limit_increase_at_us=raised.ints(cid, "at_us"),
             )
 
     def snapshot(self, payment_id: str) -> tuple[PaymentView, CustomerHistory]:
@@ -339,10 +395,47 @@ class OfflineHistories:
     def features(self, payment_ids: Iterable[str]) -> pd.DataFrame:
         """One row of payment features per payment, columns in ``payment_feature_names``."""
         ids = list(payment_ids)
-        rows = [build_payment_features(*self.snapshot(i), self.config) for i in ids]
+        snapshots = [self.snapshot(i) for i in ids]
+        # All at once: the same features as build_payment_features row by row (#302).
+        payments = [payment for payment, _ in snapshots]
+        histories = [history for _, history in snapshots]
+        rows = build_payment_feature_rows(payments, histories, self.config)
         names = list(payment_feature_names(self.config))
         # columns= keeps the shape when there are no payments (an empty training split).
         return pd.DataFrame(rows, index=pd.Index(ids, name="payment_id"), columns=names)
+
+
+class _Grouped:
+    """A table's columns, whole, and each customer's span of rows in them.
+
+    The rows keep the frame's order within a customer: a stable sort by customer, as
+    ``groupby(sort=False)`` keeps each group's rows in frame order. Rows with no customer
+    are left out, as ``groupby`` drops them."""
+
+    def __init__(self, frame: pd.DataFrame, columns: tuple[str, ...]) -> None:
+        rows = frame[frame["customer_id"].notna()]
+        rows = rows.assign(_key=rows["customer_id"].map(str)).sort_values("_key", kind="stable")
+        keys: list[str] = rows["_key"].tolist()
+        self._lists: dict[str, list[Any]] = {c: rows[c].tolist() for c in columns}
+        self._arrays: dict[str, IntArray] = {}
+        self._spans: dict[str, tuple[int, int]] = {}
+        start = 0
+        for i in range(1, len(keys) + 1):
+            if i == len(keys) or keys[i] != keys[start]:
+                self._spans[keys[start]] = (start, i)
+                start = i
+
+    def values(self, customer_id: str, column: str) -> list[Any]:
+        start, end = self._spans.get(customer_id, (0, 0))
+        return self._lists[column][start:end]
+
+    def ints(self, customer_id: str, column: str) -> IntArray:
+        array = self._arrays.get(column)
+        if array is None:
+            array = np.asarray(self._lists[column], dtype=np.int64)
+            self._arrays[column] = array
+        start, end = self._spans.get(customer_id, (0, 0))
+        return array[start:end].copy()
 
 
 def _by(frame: pd.DataFrame, key: str) -> Mapping[str, pd.DataFrame]:

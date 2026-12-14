@@ -123,6 +123,11 @@ guardian_sessions(id, payment_id unique → bank.payments, status, decision null
    -- migration 0010 (#94); case_id's foreign key to cases is added by the cases migration (#97)
    -- 0027 (#353): partial index (decided_at, id) where status = 'DECIDED', for the learning
    -- run's keyset read (cases use cases_opened_at_idx)
+   -- 0031 (#129): partial index (decided_at) where decided_at is not null, for the Overview's
+   -- KPI window; (decision, started_at, id) where decision is not null and (status, started_at,
+   -- id) where status <> 'DECIDED', for the monitor's filters (§5)
+   -- 0035 (#379): partial index (decided_at) where mode = 'AUTOPLAY' and runner = 'WORKER' and
+   -- case_id is null, for BACKGROUND_PRUNE's oldest-first read (§6)
 probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, selected_by null,
            propensity null, eligible_set jsonb, candidates jsonb, lookahead_depth, voi_myopic_paise,
            net_value_paise, cost_paise, variant_id null, language null, raw_response jsonb,
@@ -130,6 +135,10 @@ probe_runs(id, session_id, seq int, probe_key, mode (PASSIVE|ACTIVE), status, se
            started_at, completed_at null, exploration_set jsonb null, unique(session_id, seq),
            unique(session_id, probe_key))
    partial unique (session_id) where status = 'AWAITING_CUSTOMER'   -- migration 0010
+   -- 0031 (#129): (session_id) include (mode, status, probe_key, info_yield_bits), for the
+   -- Overview's probe KPIs (§5)
+   partial index (completed_at) where status = 'COMPLETED'           -- migration 0030 (#356),
+   -- built CONCURRENTLY: probe_runs is a Guardian write table
    -- exploration_set (migration 0029, #319): the planner's E (doc 06 §10), a sorted array of
    -- source keys, on an ACTIVE run with a propensity, holding its own probe_key (a CHECK).
    -- Runs before 0029 have NULL.
@@ -188,10 +197,14 @@ labels(id, subject_type, subject_id, hypothesis_key, label_source, known_at, cre
 chase_operations(id, complaint_id null, source_payment_ids uuid[], status, reported_at,
                  reported_loss_paise, kb_version_id, golden_hour_ends_at, last_traced_at,
                  metrics jsonb, created_by, created_at, version)
+   partial unique (complaint_id) where status = 'OPEN'   -- migration 0033 (#449, doc 10 §1)
        -- candidates, liens and tickets go with their operation (ON DELETE CASCADE): only the
        -- demo reset deletes an operation (doc 14 §10)
 chase_candidates(id, operation_id, account_id, hop, taint_paise, balance_paise, p_present, p_mule,
                  erv_paise, wrongful_cost_paise, net_paise, rank, recommended bool, traced_at)
+chase_flows(operation_id, seq, payment_id, from_account_id, to_account_id null, from_hop,
+            to_hop null, at, taint_paise, in_flight bool)
+       -- the last trace's taint flows, rewritten by every trace and re-trace (doc 10 §7, #115)
 liens(id, operation_id, candidate_id, account_id, bank_code, amount_paise,
       taint_at_approval_paise (amount ≤ it), status, recorded_reasons,
       evidence_refs jsonb, approved_by, approved_at, placed_at null, review_due_at null,
@@ -213,6 +226,8 @@ shadow_evaluations(id bigint identity, kb_version_id, subject_type, subject_id, 
                    decision, would_select_first null, agrees bool, at)
                    -- migration 0025 (#119); subject_id is a Guardian session or a case
                    -- (polymorphic, no foreign key, §1)
+                   -- 0035 (#379): partial index (subject_id) where subject_type =
+                   -- 'GUARDIAN_SESSION', for BACKGROUND_PRUNE's delete (§6)
 
 learning_runs(id, job_id null unique (on delete set null), parent_kb_version_id, base_kb_version_id,
               candidate_kb_version_id null, report jsonb, created_at)   -- migration 0026 (#120)
@@ -223,13 +238,16 @@ learning_skips(subject_type, subject_id, active_kb_version_id, learning_run_id (
                primary key(subject_type, subject_id, active_kb_version_id))
                -- read under that ACTIVE but taught nothing; index on learning_run_id
 probe_yield_daily(source_key, day, n, mean_info_yield_bits, primary key(source_key, day))
+       -- migration 0030 (#356); day is a UTC date; n > 0; PROBE_YIELD_DAILY rebuilds the
+       -- 70 days the endpoint reads and deletes older days (#406); no alert is stored (doc 12 §5)
 
 question_variants(id, probe_key, language, text, options jsonb, status, generated_by (HUMAN|LLM),
                   llm_call_id null, job_id null, reviewed_by null, reviewed_at null,
-                  included_in_kb_version null, created_at)
+                  included_in_kb_version null, created_at, source_sha256 null)
        -- migration 0028 (#110); reviewed ⇔ not PENDING_REVIEW; included only if APPROVED;
        -- llm_call_id ⇔ LLM; text 1–300 chars; idx (status, created_at, id), (job_id),
-       -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer)
+       -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer);
+       -- source_sha256 (0032, #376): the canonical question drafted from, null before 0032
 variant_exposures(customer_id, variant_id, last_shown_at, primary key(customer_id, variant_id))
 
 model_artifacts(id, kind (PRIOR|ANOMALY|MULE), version, status (ACTIVE|RETIRED|FAILED_GATE),
@@ -308,7 +326,8 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 `CHASE_RETRACE` re-trace batch (doc 10 §5); 57 `RUN_BACKTEST`'s replay (doc 11 §4); 58 queuing
 `RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
 §1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120); 62 a `SIM_TICK`'s
-transfers (doc 10 §5, #323). Verifying a
+transfers (doc 10 §5, #323); 66 the chase API writes, taken shared, against the demo reset,
+which takes it exclusively (doc 14 §10, #393). Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its
@@ -328,6 +347,60 @@ resets.
   chase ledger scan, metrics summary) as part of M9 (doc 25). Each must be < 50 ms on the demo
   profile.
 
+### 5.1 Measurements (#129, 2026-12-08)
+
+**How.** A fresh `demo` bank (226,664 payments, 445,438 ledger entries, 4,610 accounts) with
+3,247 Guardian sessions run through the worker's Guardian (43 cases, 5,682 probe runs). The hot
+reads went through the real API. PostgreSQL 16 recorded every statement with `pg_stat_statements`
+and logged its plan with `auto_explain` (`log_analyze`, `log_buffers`). Then
+`EXPLAIN (ANALYZE, BUFFERS)` ran on each hot read. Times are per statement, on a laptop.
+
+The live demo adds a background session every 20 s on average (doc 14 §8), about 4,300 a day. So
+the reads were also run on a copy with the sessions replicated over 30 days: 97,410 sessions and
+170,460 probe runs. That is a demo left running for a month.
+
+| Hot query | Fresh `demo` | One month, before 0031 | One month, with 0031 |
+|---|---|---|---|
+| Session creation (Guardian's reads per session) | every read ≤ 20 ms; the slowest, a probe's payee-history count (`probes/sim_adapters.py`), mean 5.0 ms; the rest mean ≤ 0.9 ms | n/a: per payment | n/a |
+| Feature snapshot (payer, payee and login history) | mean 0.7–0.9 ms, max 9.6 ms | n/a: per payment | n/a |
+| Case queue (`GET /cases`, with or without `status`) | ≤ 1.6 ms | n/a: 43 cases | n/a |
+| Chase ledger scan (`POST /chase/operations`) | ≤ 13 ms, for sources whose payee paid on 210–221 times | n/a: bounded by the trace | n/a |
+| Metrics summary, Guardian KPIs (six reads) | ≤ 18 ms each | 86–305 ms each, 884 ms in all | 1.4–12.9 ms each, 42 ms in all |
+| Guardian list, unfiltered or `status=DECIDED` | 0.2–0.4 ms | 0.3 ms | 0.3 ms |
+| Guardian list, a rare `decision` or open `status` | ≤ 1 ms | 105–118 ms | ≤ 0.4 ms |
+
+**Whole requests.** Warm requests through the API on the fresh `demo` took 9–23 ms for
+`GET /cases`, 34–42 ms for `GET /metrics/summary` and 9–31 ms for `GET /guardian/sessions`; the
+first call of each was slower (up to 186 ms) while connections and caches warmed. A chase from
+one of those heavy sources took 92–199 ms warm: about 60 ms of it is the operation's ~31
+statements, the rest is the trace and the candidate scoring in Python. The chase POST is a
+write an investigator makes once per complaint, not a read.
+
+**What 0031 changes.** Before it, the KPI reads' window `decided_at IS NOT NULL AND decided_at
+>= since AND decided_at < until` matched no index, so each read scanned every session. The
+two probe-run reads scanned every probe run. A monitor filter on a rare value walked
+`started_at` past every other session. Migration 0031 adds four indexes (§3). The test
+`test_hot_query_indexes.py` checks that the code's own SQL still reaches them. 0030's partial
+index on `completed_at` also matches the yields read's `status = 'COMPLETED'`, but it doesn't
+bound the window, so through it the read takes every completed run. The window's runs come
+through their sessions and the covering index.
+
+**Not changed, with the reasons:**
+
+- **Session creation.** Its reads are per payment and indexed. The only statement over 50 ms is
+  waiting on `pg_advisory_xact_lock`: the audit chain's lock (§4) and the outbox's (doc 04
+  §5.5). There are two per session, mean 2.3 ms and up to 93 ms with the Guardian's concurrent
+  sessions. That wait is a throughput limit, not a plan, and belongs to #285.
+- **Training and seeding** (`TRAIN_SENSING`, `GENERATE_DATASET`) scan whole tables by design, for
+  up to 1.4 s a statement. They are jobs, not hot queries.
+- **Label delivery** (`LABEL_DELIVERY`) updates `sim_truth.label_schedule` in statements that
+  took 20–100 ms (median 35 ms) during the seed. That is a simulator job, not a hot query.
+- **Parallel plans on Windows.** With parallel workers allowed, PostgreSQL on Windows plans the
+  month-scale probe-run reads in parallel: 150–220 ms against 6–13 ms without workers. Nearly
+  all of it is starting the workers, because Windows starts a new process for each one. The
+  numbers above are without parallel workers. On Linux (CI, the k3s deployment) workers are
+  forked; that was not measured here.
+
 ## 6. Retention
 
 | Data | Retention |
@@ -336,4 +409,14 @@ resets.
 | `outbox_events` | 24 h |
 | `idempotency_keys` | 24 h |
 | `auth_sessions` | until expiry (12 h idle / 7 days absolute), then deleted |
+| A background live session's detail (doc 14 §8): its `guardian_sessions` row, `probe_runs`, `shadow_evaluations`, `session_telemetry`, `payment_truth` and scenario instance | 90 days after its decision (`DELPHI_BACKGROUND_RETENTION_DAYS`), then deleted by `BACKGROUND_PRUNE` (hourly, bounded batches, #379). The payment, its ledger entries, login, payee and device stay |
 | Everything else | Kept until a demo reset or dataset regeneration |
+
+**Why 90 days, and why the payment stays (#379).** The retention must cover every reader of
+those rows: the drift detector rebuilds `probe_yield_daily` from the probe runs of its range,
+2 × (`yield_recent_days` + `yield_baseline_days`) = 70 days by default (doc 12 §5; the settings
+refuse a shorter retention), and the Overview's KPI window reaches 30 days. The bank's books are
+kept: the demo reset puts balances back from the ledger entries of the payments it deletes (doc
+14 §10), and the sensing features read the payer's payment history (30-day baseline, doc 13), so
+deleting the payment would break both. At about 4,300 background sessions a day this holds about
+390,000 sessions' detail; the payments and ledger entries, a few narrow rows each, still grow.

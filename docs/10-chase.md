@@ -5,12 +5,33 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
 ## 1. Triggers
 
 - **Complaint**: a `complaints` row naming one or more *executed* payments (the demo story S-3
-  inserts it via the scenario runner; in simulation, label arrival creates it).
+  inserts it via the scenario runner, doc 14 §10; in simulation, label arrival creates it).
 - **Manual**: an INVESTIGATOR starts a chase from a disposed `CONFIRM_FRAUD` case whose payment
   had already been executed (e.g. a released payment that later turned out to be fraud).
 
 `POST /api/v1/chase/operations {complaint_id | payment_ids[]}` creates the operation with
 `reported_at` = the complaint time (or now), and returns the traced view.
+
+A complaint has at most one OPEN chase (#408). A new start from a complaint that already has
+one is refused with `409 INVALID_STATE_TRANSITION`, naming that operation, from any client and
+with any new `Idempotency-Key`; once it is CLOSED, the complaint can be chased again. A retry of
+a start with the same key replays its stored response (doc 16 §1), the 201 included, before
+this check runs. The start takes a lock
+on the complaint (`COMPLAINT_CHASE_LOCK_CLASS`, held until its transaction ends) before it
+looks, so two starts at once make one chase. It waits for that lock at most
+`DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000), then answers `409 INVALID_STATE_TRANSITION` with
+`Retry-After`: the start it waited for is still tracing, and a retry finds its chase. So starts
+queued behind a slow trace don't hold the pool's connections (#442 review). The start reads the
+clock after the lock, so one that waited for a start that rolled back traces the visibility
+window as it is then. A start from payment ids has no such limit.
+
+The database holds the rule too (#449): the partial unique `chase_operations_one_open_idx` on
+`complaint_id` where `status = 'OPEN'` (migration 0033). So it holds across api versions: an api
+pod from before #442, still serving during a rolling update (doc 23) or after a rollback, takes no
+lock, but a start whose insert loses to it gets the same `409 INVALID_STATE_TRANSITION`. Migration
+0033 first closes the duplicates a database may already hold: each complaint keeps its oldest OPEN
+chase (the one a later start's 409 would have named), and the others are closed by the system with
+reason `DUPLICATE_OPEN`, audited and published like any close (§5 step 7).
 
 ## 2. Network visibility
 
@@ -148,8 +169,22 @@ stable. The 30 days, the 80% and the 3-credit minimum are the definition above, 
 7. Auto-close: the operation becomes `CLOSED` when the golden hour has elapsed and no ticket
    is still `SENT_SIMULATED`. Manual close is allowed at any time.
 8. A complaint never starts a chase automatically in the live app (an investigator decides).
-   The evaluation harness starts one for every executed fraud with a complaint (doc 22 §4), and
-   story S-3's runner starts its chase explicitly.
+   The evaluation harness starts one for every executed fraud with a complaint (doc 22 §4).
+   Story S-3's runner files the complaint and starts no chase: the investigator starts it from
+   the complaint (owner decision 2026-12-08, #116). On `/admin`, the S-3 row's "Stage the
+   story" runs the job. The row reads Ravi's newest complaint from `GET /chase/complaints`
+   (owner decision 2026-12-08, #403): with none, it offers "Stage the story"; with one and no
+   chase yet, "Start chase", which sends `POST /chase/operations` `{complaint_id}` (with an
+   idempotency key per complaint) and opens `/chase/:id`; with a chase, "Open the chase". It
+   reads the bank, not the job history, so it holds after leaving the page, after a reset from
+   anywhere, and after a retried job. A read that fails shows its error with "Try again",
+   whatever the page last read (#408). The start in flight and its key are held by complaint
+   above that error, so the row mounted again by a recovered read replays the first request.
+   A 409 for a complaint already chased reads the complaints again, and offers "Open the chase":
+   the OPEN chase the refusal names, not the complaint's newest chase, which can be a CLOSED one
+   (#448); the newest chase only when the refusal names none.
+   A start's pending or failed state shows only on the complaint it was for: after a reset and a
+   new S-3, the new complaint's row starts clean (#442 review).
 
 **Implementation (#113 PR 1).**
 - **Operations** (`delphi.chase.operations`): `POST /chase/operations` traces and stores
@@ -259,9 +294,44 @@ today:
   approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
 
-The screen re-reads the operation on `chase.updated` and `chase.lien.updated`. Still to come,
-with the fields `ChaseView` does not carry yet: the graph, the candidates' bank and the live
-feed.
+The screen re-reads the operation on `chase.updated` and `chase.lien.updated`.
+
+**The graph's data (#115, part 2).** Every trace and re-trace stores its taint flows
+(`chase_flows`, doc 17): one row per payment that carried taint onward, with the hop of each
+end. `ChaseView.graph` reads them back with the reported payments, so a read never traces again
+and the graph matches the stored candidates:
+- **nodes** are the accounts the taint reached: the victim's account is hop 0 and the reported
+  payments' payees are hop 1. Each node has its bank, whether it is at this bank (`internal`),
+  its taint now (the candidate's, else 0) and its `p_mule`;
+- **edges** are the reported payments (`reported`), then the onward transfers, oldest first. Each
+  has the taint it carried. Its payee is null when the money was cashed out (a reported
+  `CASH_OUT` payment too, unless the last trace still holds its taint at the payee (a candidate
+  with taint now above zero; a row a re-trace kept at zero for a lien does not count), #383) or is still in flight. A reported payment the tracer also carried
+  taint through is drawn once, as reported. The onward transfers, newest first, are the demo's
+  live feed.
+
+Each candidate also carries its `bank_code`.
+
+The graph is never read in a write's transaction (#397). A write (start, approve, release, close)
+stores its idempotent reply without the graph and commits; the graph is then read in a snapshot
+of its own and added to the reply, a replay's too (so a reply stored before the graph existed
+gets it, and its candidates' banks, #384). Drawing the graph never lengthens a write or rolls one
+back. `GET /chase/operations/{id}` reads the whole view in one read-only REPEATABLE READ snapshot,
+so a re-trace committing meanwhile can't mix old flows with new taint (#380).
+
+**The graph on screen (#115, part 2).** `ChasePage` draws `ChaseView.graph` above the candidates
+table (inline SVG, no graph library): one column per hop, each column by taint now (most first),
+and one last "Out" node for the flows whose payee is null (cashed out or in flight). A node's
+area grows with its taint now; its fill runs from the surface colour (`p_mule` 0) to the alarm
+colour (1), grey when not scored; its border is solid at this bank, dashed at another. Flows
+between the same two ends are one edge, labelled with their total in ₹; the reported payments
+are drawn in the warning colour. The candidates table gains a Bank column. Below the liens, the
+onward transfers, newest first (the 20 newest shown), are the live feed: each re-read on
+`chase.updated` (a re-trace) refreshes it. There is no separate demo-mode switch: every chase
+traces simulated payments (A-06), so the feed is always shown once a trace is stored. With no
+stored trace yet, neither the graph nor the feed is drawn. Transfers both ways between two
+accounts are drawn on two lines, each with its own label. Under the drawing, a visually hidden
+list names every flow (reported or onward, masked ends, ₹) as its text alternative (docs/18 §5).
 
 ## 8. Inbound side (receiving bank)
 

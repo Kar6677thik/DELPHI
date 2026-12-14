@@ -31,6 +31,7 @@ from sqlalchemy.orm import Session, sessionmaker
 from delphi.guardian.active import ClientSignals
 from delphi.guardian.runner import AnswerBoard, SessionRunner
 from delphi.guardian.service import GuardianService, IssuedProbe, Responded
+from delphi.guardian.steps import GuardianSteps
 from delphi.guardian.store import (
     GuardianSessionRecord,
     ProbeRunStatus,
@@ -316,13 +317,24 @@ class LiveGuardian:
 
 
 def live_guardian(
-    service: GuardianService, sessions: sessionmaker[Session], clock: Clock
+    service: GuardianService,
+    sessions: sessionmaker[Session],
+    clock: Clock,
+    steps: GuardianSteps | None = None,
 ) -> LiveGuardian:
-    """Wire the slot: the phone channel, the board and an API runner around ``service``."""
+    """Wire the slot: the phone channel, the board and an API runner around ``service``.
+    ``steps`` is where start and plan run (ADR-0016); by default, threads of this process."""
     hub = PhoneHub()
     board = AnswerBoard()
     channel = PhoneChannel(hub, sessions)
     runner = SessionRunner(
-        service, channel, board, sessions, clock, runner=Runner.API, on_finished=channel.finished
+        service,
+        channel,
+        board,
+        sessions,
+        clock,
+        runner=Runner.API,
+        on_finished=channel.finished,
+        steps=steps,
     )
     return LiveGuardian(service, runner, board, channel, hub, sessions)

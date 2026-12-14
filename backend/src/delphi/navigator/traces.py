@@ -99,8 +99,11 @@ def record_client_traces(
 ) -> int:
     """Store a batch of the console's view events (docs/09 §5). Every event is checked before
     any is written: only ``CLIENT_TYPES``; an evidence-record event names a record of this case,
-    the others name none. A browser's clock may be off, so times are kept between the case's
-    opening and now. Returns how many were stored."""
+    the others name none. Each is stamped with the server's time of receipt, not the browser's
+    (#358): a browser clock running behind could put a read after the disposition before it,
+    where the stall cutoff at ``disposed_at`` would count it. The console sends at most every
+    ``TRACE_FLUSH_MS`` (5 s), so receipt is within seconds of the view, well under a stall.
+    Returns how many were stored."""
     opened = session.execute(
         select(cases.c.opened_at).where(cases.c.id == case_id)
     ).scalar_one_or_none()
@@ -132,7 +135,7 @@ def record_client_traces(
             case_id=case_id,
             user_id=user_id,
             type=e.type,
-            at=max(opened, min(e.at, now)),
+            at=now,
             payload=(
                 {"evidence_record_id": str(e.evidence_record_id)}
                 if e.evidence_record_id is not None

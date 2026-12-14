@@ -12,6 +12,12 @@ keeps the replay's own time: a policy reads the time from ``view.initiated_at``,
 A policy sees a ``PolicyView``, built from bank-visible records only (no field comes from
 ``sim_truth``). The truth needed to score the run (the scenario, the OTP stream) is joined in
 only when the ``PaymentOutcome`` is written.
+
+A hold stays HELD in the replay: the investigation queue settles it afterwards (docs/22 §3).
+The queue's releases can be handed back (``releases``): a released hold then executes, when its
+payer can fund it, at the time its case released it, as the policy's ledger books it
+(``delphi.evaluation.chase.policy_ledger``). The pipeline replays a policy that reads the
+bank's money again with its releases until they no longer change (#124).
 """
 
 from __future__ import annotations
@@ -100,9 +106,19 @@ Ask = Callable[[str], str]
 """Ask the customer a probe; returns the outcome they give (their own stream, #123 plan §3)."""
 
 
+Releases = Mapping[UUID, datetime]
+"""The held payments a policy's investigation queue released, and when (docs/22 §3)."""
+
+
 class Policy(Protocol):
     @property
     def name(self) -> str: ...  # read-only, so a frozen dataclass is a Policy too
+
+    @property
+    def reads_money(self) -> bool:
+        """Whether a decision reads the bank's money: the payer's balance, or the pairs already
+        paid. Only then can the queue's releases, which move money, change what it decides."""
+        ...
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision: ...
 
@@ -319,6 +335,7 @@ class B1:
     config: GeneratorConfig
     new_device_days: int
     name: str = "B1"
+    reads_money = True  # ``payee_ever_paid``: a pair is paid once a payment between them moves
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision:
         legacy = self.config.legacy_policy
@@ -354,6 +371,7 @@ class B2:
     profile: CompiledProfile
     sensing: Mapping[UUID, PriorInputs]
     name: str = "B2"
+    reads_money = False  # the sensing prior and the OTP only
 
     def decide(self, view: PolicyView, ask: Ask) -> PolicyDecision:
         prior = session_prior(self.profile, self.sensing[view.payment_id])
@@ -390,6 +408,26 @@ class _Event:
     seq: int
     item: StreamItem | None = field(compare=False, default=None)
     transfer: tuple[UUID, UUID, int] | None = field(compare=False, default=None)
+    released: UUID | None = field(compare=False, default=None)  # a held payment, released
+
+
+def _release_events(events: Iterable[_Event], releases: Releases) -> list[_Event]:
+    """Each released hold as a transfer at its release, ordered among the stream's payments by
+    its own place in the stream, as the policy's ledger orders them."""
+    out = []
+    for e in events:
+        if e.item is None or e.item.payment.id not in releases:
+            continue
+        p = e.item.payment
+        at = releases[p.id]
+        if at < p.initiated_at:
+            raise ValueError(f"payment {p.id} is released before it was initiated")
+        transfer = (p.payer_account_id, p.payee_account_id, p.amount_paise)
+        out.append(_Event(at, _PAYMENT, e.seq, transfer=transfer, released=p.id))
+    if len(out) != len(releases):
+        raise ValueError("a release names a payment that is not in the stream")
+    out.sort()
+    return out
 
 
 def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Event]:
@@ -408,6 +446,21 @@ def pending_events(dataset: Dataset, stream: Iterable[StreamItem]) -> list[_Even
 
 
 @dataclass(frozen=True, slots=True)
+class OtpDraws:
+    """Each stream payment's ``otp_would_pass`` for one seed and one set of response models:
+    the same for every policy, so drawn once, before the workers fork, not in every replay
+    (#302)."""
+
+    seed: int
+    models: ResponseModels
+    passes: Mapping[UUID, bool]
+
+    def of_run(self, seed: int, models: ResponseModels) -> Mapping[UUID, bool] | None:
+        """The draws, if they were drawn for this seed and these models."""
+        return self.passes if seed == self.seed and models is self.models else None
+
+
+@dataclass(frozen=True, slots=True)
 class ReplayBase:
     """What every policy's replay starts from, built once (#302). Built in the parent before
     the replay workers fork, it is shared by them: a worker that built its own walked the whole
@@ -418,34 +471,64 @@ class ReplayBase:
     truth: Mapping[UUID, PaymentTruth]
     bank: BankState
     events: tuple[_Event, ...]  # in the order the replay takes them
+    otp: OtpDraws | None = None
 
     @staticmethod
-    def of(dataset: Dataset) -> ReplayBase:
+    def of(
+        dataset: Dataset, *, seed: int | None = None, models: ResponseModels | None = None
+    ) -> ReplayBase:
+        """Given the run's ``seed`` and ``models``, the OTP draws are made here too."""
         stream = eval_stream(dataset)
         # The replay only takes events, never adds one, so their sorted order is the heap's.
         events = tuple(sorted(pending_events(dataset, stream)))
+        truth = stream_truth(dataset)
+        otp = None
+        if seed is not None and models is not None:
+            passes = {
+                i.payment.id: otp_would_pass(seed, models, i.payment.id, truth[i.payment.id])
+                for i in stream
+            }
+            otp = OtpDraws(seed, models, passes)
         return ReplayBase(
             dataset.population.history_end,
-            stream_truth(dataset),
+            truth,
             BankState.at_history_end(dataset).fork(),
             events,
+            otp,
         )
 
 
 def replay(
-    dataset: Dataset | ReplayBase, policy: Policy, *, seed: int, models: ResponseModels
+    dataset: Dataset | ReplayBase,
+    policy: Policy,
+    *,
+    seed: int,
+    models: ResponseModels,
+    releases: Releases | None = None,
 ) -> tuple[PaymentOutcome, ...]:
     """Run ``policy`` over the evaluation stream; one ``PaymentOutcome`` per stream payment.
-    A hold stays HELD here: the investigation queue (#124) settles it. Given a ``ReplayBase``,
-    several policies replay from one, each on its own fork of its bank."""
+    A hold stays HELD here: the investigation queue (#124) settles it. ``releases``, the queue's
+    released holds from an earlier pass, execute when their case released them, if this run
+    held them too (docs/22 §3). Given a ``ReplayBase``, several policies replay from one, each
+    on its own fork of its bank."""
     base = dataset if isinstance(dataset, ReplayBase) else ReplayBase.of(dataset)
     truth = base.truth
+    otp = base.otp.of_run(seed, models) if base.otp is not None else None
     bank = base.bank.fork()
     clock = VirtualClock(base.history_end)
     outcomes: list[PaymentOutcome] = []
-    for event in base.events:
+    events: Iterable[_Event] = base.events
+    if releases:
+        events = heapq.merge(base.events, _release_events(base.events, releases))
+    held: set[UUID] = set()
+    for event in events:
         if event.at > clock.now():
             clock.advance_to(event.at)
+        if event.released is not None:
+            if event.released in held:  # else this run released or declined it itself
+                assert event.transfer is not None
+                bank.transfer(*event.transfer)
+            continue
         if event.transfer is not None:
             bank.transfer(*event.transfer)
             continue
@@ -461,7 +544,10 @@ def replay(
             )
 
         decided = policy.decide(view, ask)
-        outcomes.append(_outcome(bank, view, decided, truth, seed=seed, models=models))
+        outcome = _outcome(bank, view, decided, truth, seed=seed, models=models, otp=otp)
+        if outcome.final_status is FinalStatus.HELD:
+            held.add(outcome.payment_id)
+        outcomes.append(outcome)
     return tuple(outcomes)
 
 
@@ -473,6 +559,7 @@ def _outcome(
     *,
     seed: int,
     models: ResponseModels,
+    otp: Mapping[UUID, bool] | None = None,
 ) -> PaymentOutcome:
     t = truth[view.payment_id]
     decision = decided.decision
@@ -492,7 +579,11 @@ def _outcome(
         vulnerable=view.vulnerable,
         amount_paise=view.amount_paise,
         scenario=t.scenario,
-        otp_would_pass=otp_would_pass(seed, models, view.payment_id, t),
+        otp_would_pass=(
+            otp_would_pass(seed, models, view.payment_id, t)
+            if otp is None
+            else otp[view.payment_id]
+        ),
         decision=decision,
         decided_at=decided.decided_at,
         final_status=status,

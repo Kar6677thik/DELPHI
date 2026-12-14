@@ -320,6 +320,10 @@ new_device_mean_days: 400
 # Gap: every customer session starts with a login from its device, a few minutes earlier, in
 # the customer's home city, from a stable /24 per device.
 login_lead_s: {min: 30, max: 300}
+
+# docs/14 §8 step 2: SIM_TICK's background live payments, one every mean_interval_s on average
+# (Poisson), so the monitor always shows traffic and shadow mode accumulates sessions.
+demo_background: {mean_interval_s: 20}
 cities:
   Delhi: {lat: 28.6139, lon: 77.2090}
   Lucknow: {lat: 26.8467, lon: 80.9462}

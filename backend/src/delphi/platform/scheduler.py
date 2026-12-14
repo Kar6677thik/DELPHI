@@ -60,9 +60,14 @@ class Recurring:
         return f"{self.job_type.value}:{slot.astimezone(UTC).isoformat()}"
 
 
+# docs/04 §5.4: the simulator's tick (its background payments are scaled to it, docs/14 §8).
+SIM_TICK_EVERY = timedelta(seconds=10)
+# docs/14 §8 (#379): old background live sessions are pruned in small runs through the day.
+BACKGROUND_PRUNE_EVERY = timedelta(hours=1)
+
 # docs/04 §5.4. SIM_TICK runs only in DEMO time mode; its handler is registered only then.
 SCHEDULE: tuple[Recurring, ...] = (
-    Recurring(JobType.SIM_TICK, every=timedelta(seconds=10)),
+    Recurring(JobType.SIM_TICK, every=SIM_TICK_EVERY),
     Recurring(JobType.SESSION_TIMEOUT_SWEEP, every=timedelta(seconds=30)),
     # docs/04 §5.4: `retrace_interval_min` time-scaled, with a 20 s floor. Until the DEMO time
     # mode is wired the slot is the floor; a run with nothing due does nothing (#113).
@@ -74,6 +79,8 @@ SCHEDULE: tuple[Recurring, ...] = (
     Recurring(JobType.SCOUT_AUTO_TRIGGER, every=timedelta(minutes=5)),
     Recurring(JobType.PROBE_YIELD_DAILY, daily_at=time(0, 15)),
     Recurring(JobType.RETENTION_SWEEP, daily_at=time(1, 0)),
+    # docs/14 §8: registered only with the background payments (#379).
+    Recurring(JobType.BACKGROUND_PRUNE, every=BACKGROUND_PRUNE_EVERY),
     Recurring(JobType.AUDIT_VERIFY, daily_at=time(2, 0)),
 )
 

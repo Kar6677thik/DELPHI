@@ -37,7 +37,7 @@ from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, ProblemCode
-from delphi.platform.jobs import Enqueued, JobStatus, JobType, enqueue
+from delphi.platform.jobs import Enqueued, JobStatus, JobType, enqueue, requeue_failed
 from delphi.platform.locks import EVALUATION_REQUEST_LOCK_KEY
 from delphi.platform.tables import jobs
 
@@ -62,6 +62,8 @@ POLICY_NAMES = ("B1", "B2", "DELPHI", "DELPHI-myopic", "DELPHI-no-active")
 # The profiles with an evaluation window (docs/14 §4): `demo` has none.
 WINDOWED_PROFILES = frozenset({"test", "eval"})
 INFINITY = "inf"
+# The params a RUN_EVALUATION job carries (request_evaluation).
+PARAM_NAMES = ("profile", "policies", "seed")
 _ACTIVE = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 
 Number = float | str | None  # a metric's value or bound; "inf" for +∞
@@ -97,6 +99,58 @@ def request_evaluation(
     ).scalar_one_or_none()
     if known is not None:
         return Enqueued(known, created=False)
+    _admit(session, profile=profile, policies=policies, allowed_profiles=allowed_profiles)
+    return enqueue(
+        session,
+        clock,
+        JobType.RUN_EVALUATION,
+        idempotency_key=idempotency_key,
+        params={
+            "profile": profile,
+            "policies": [p for p in POLICY_NAMES if p in set(policies)],
+            "seed": seed,
+        },
+        created_by=created_by,
+        max_attempts=1,  # deterministic: a failed run fails the same way again
+    )
+
+
+def retry_evaluation(
+    session: Session, clock: Clock, job_id: UUID, *, allowed_profiles: Collection[str]
+) -> bool:
+    """``POST /jobs/{id}/retry`` for a FAILED ``RUN_EVALUATION`` (#341), in the caller's
+    transaction. The run is queued again only if a new request with its params would be: the
+    same lock (58) and the same refusals (422 for a policy or profile this deployment does not
+    evaluate, 409 ``JOB_ALREADY_RUNNING`` while another evaluation is queued or running).
+    False if the job is not a FAILED ``RUN_EVALUATION``."""
+    session.execute(select(func.pg_advisory_xact_lock(EVALUATION_REQUEST_LOCK_KEY)))
+    params = session.execute(
+        select(jobs.c.params).where(
+            jobs.c.id == job_id,
+            jobs.c.type == JobType.RUN_EVALUATION.value,
+            jobs.c.status == JobStatus.FAILED.value,
+        )
+    ).scalar_one_or_none()
+    if params is None:
+        return False
+    policies = params.get("policies")
+    _admit(
+        session,
+        profile=str(params.get("profile")),
+        policies=[str(p) for p in policies] if isinstance(policies, list) else [],
+        allowed_profiles=allowed_profiles,
+    )
+    return requeue_failed(session, clock, job_id)
+
+
+def _admit(
+    session: Session,
+    *,
+    profile: str,
+    policies: Collection[str],
+    allowed_profiles: Collection[str],
+) -> None:
+    """The checks a run passes to be queued, new or retried. The caller holds lock 58."""
     unknown = sorted(set(policies) - set(POLICY_NAMES))
     if not policies or unknown:
         raise DelphiError(
@@ -124,19 +178,39 @@ def request_evaluation(
             f"An evaluation is already running (job {running}).",
             code=ProblemCode.JOB_ALREADY_RUNNING,
         )
-    return enqueue(
-        session,
-        clock,
-        JobType.RUN_EVALUATION,
-        idempotency_key=idempotency_key,
-        params={
-            "profile": profile,
-            "policies": [p for p in POLICY_NAMES if p in set(policies)],
-            "seed": seed,
-        },
-        created_by=created_by,
-        max_attempts=1,  # deterministic: a failed run fails the same way again
-    )
+
+
+def unrunnable(params: Mapping[str, Any], allowed_profiles: Collection[str]) -> list[str]:
+    """Why this release cannot run a ``RUN_EVALUATION`` job's params; empty when it can
+    (#341). A run queued by another release (a newer one, then rolled back) may carry a param,
+    a policy or a profile this one does not know: the job fails with these reasons instead of
+    running something other than what was asked (docs/22 §1)."""
+    problems: list[str] = []
+    extra = sorted(set(params) - set(PARAM_NAMES))
+    if extra:
+        problems.append(f"unknown params: {', '.join(extra)}")
+    missing = [name for name in PARAM_NAMES if name not in params]
+    if missing:
+        problems.append(f"missing params: {', '.join(missing)}")
+    if "profile" in params:
+        profile = params["profile"]
+        if profile not in WINDOWED_PROFILES:
+            problems.append(f"profile {profile!r} has no evaluation window")
+        elif profile not in allowed_profiles:
+            problems.append(f"profile {profile!r} is not in DELPHI_DATASET_PROFILES")
+    if "policies" in params:
+        policies = params["policies"]
+        if not isinstance(policies, list) or not policies:
+            problems.append("policies must be a non-empty list")
+        else:
+            unknown = sorted({str(p) for p in policies} - set(POLICY_NAMES))
+            if unknown:
+                problems.append(f"unknown policies: {', '.join(unknown)}")
+    if "seed" in params:
+        seed = params["seed"]
+        if isinstance(seed, bool) or not isinstance(seed, int):
+            problems.append(f"seed {seed!r} is not an integer")
+    return problems
 
 
 @dataclass(frozen=True, slots=True)

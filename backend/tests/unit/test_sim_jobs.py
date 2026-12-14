@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from delphi.platform.settings import Settings, SettingsError
 from delphi.platform.wiring import Platform
 from delphi.probes.registry import CLASSIFIER_NAMES
 from delphi.sensing.api import SensingInference
+from delphi.sim.background import submit_orphans
 from delphi.sim.generator_config import load_generator_config
 from delphi.sim.jobs import DatasetParams
 
@@ -67,9 +69,32 @@ def test_the_worker_registers_generate_dataset_only_with_its_sim_pool() -> None:
         assert JobType.DEMO_STORY in parts.registry.handlers
         # CHASE_RETRACE re-traces with the api's scored source (#112), not unscored candidates.
         assert isinstance(parts.registry.handlers[JobType.CHASE_RETRACE].candidates, Scored)
+        # No background payments without the simulation, so no orphans to submit (#385).
+        assert parts.submit_orphans is None
     finally:
         assert parts.sim_engine is not None
         parts.close()  # never started: closing is still safe
+
+
+def test_a_simulating_worker_submits_orphaned_background_payments() -> None:
+    """#385: with the background payments comes the start-up submit of the ones a tick left
+    without a session, bounded by the settings."""
+    parts = worker_registry(
+        _platform(
+            sim_database_url=URL.replace("app", "sim"),
+            simulation_enabled=True,
+            sim_orphan_submit_batch=7,
+            sim_orphan_submit_max=11,
+        ),
+        kb_source=lambda _: _repo_kb(),
+    )
+    try:
+        orphans = parts.submit_orphans
+        assert isinstance(orphans, partial) and orphans.func is submit_orphans
+        assert orphans.args == (parts.sim_engine, parts.guardian.submit)  # type: ignore[union-attr]
+        assert orphans.keywords == {"batch": 7, "limit": 11}
+    finally:
+        parts.close()
 
 
 def test_a_worker_that_should_simulate_needs_the_sim_pool() -> None:

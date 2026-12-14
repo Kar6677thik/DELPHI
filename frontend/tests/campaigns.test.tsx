@@ -299,6 +299,8 @@ describe('campaigns', () => {
 
   it('refreshes campaigns and cases on campaign.updated, and maps the F3 stages', () => {
     expect(LIVE_QUERIES['campaign.updated']).toEqual([['campaigns'], ['cases']]);
+    // The question bank follows its own drafting jobs, not every job.updated (#308 review).
+    expect(LIVE_QUERIES['job.updated']).not.toContainEqual(['question-bank']);
     expect(stagesReached(null)).toBe(0);
     expect(stagesReached('INITIAL_ACCESS')).toBe(1);
     expect(stagesReached('MONETIZATION')).toBe(4);

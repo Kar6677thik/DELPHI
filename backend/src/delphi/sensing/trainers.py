@@ -51,6 +51,7 @@ from delphi.sensing.prior import (
     encode_labels,
     matured_split,
     observed_labels,
+    stratified_split,
     train_prior,
 )
 from delphi.sim import api as bank
@@ -285,8 +286,9 @@ def load_mule_data(
       review).
     - **Non-mules:** accounts with no such event, opened at least ``negative_min_age_days``
       before their ``as_of``, which is the end of the matured window.
-    - Both need an executed payment before their ``as_of``. The split is by the date of the
-      first one, with the prior's 2/3, 1/6, 1/6 parts over the matured window (§4).
+    - Both need an executed payment before their ``as_of``, and the first one must fall in the
+      matured window (§4). Each class is split on its own, in order of that first payment,
+      with the prior's 2/3, 1/6, 1/6 parts (#434), so test holds a sixth of the mules.
     """
     settings = settings or load_sensing_config()
     cutoff = cutoff or window.end
@@ -314,8 +316,9 @@ def load_mule_data(
             continue
         candidates.append((account, as_of, label, int(flows.min()), history))
     candidates.sort(key=lambda c: (c[3], c[0]))
-    split = matured_split(
+    split = stratified_split(
         np.array([c[3] for c in candidates], dtype=np.int64),
+        np.array([c[2] for c in candidates], dtype=np.int64),
         history_start_us=to_us(window.start),
         cutoff_us=cutoff_us,
         maturity_days=window.maturity_days,

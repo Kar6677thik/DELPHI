@@ -1,6 +1,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 
-import { apiFetch } from './client';
+import { ApiError, apiFetch } from './client';
 import type { components } from './schema';
 
 type Schemas = components['schemas'];
@@ -11,6 +11,9 @@ export type ChaseView = Schemas['ChaseView'];
 export type ChaseCandidate = Schemas['CandidateView'];
 export type ChaseLien = Schemas['LienView'];
 export type ChaseTicket = Schemas['TicketView'];
+export type ChaseGraph = Schemas['GraphView'];
+export type ChaseGraphNode = Schemas['GraphNodeView'];
+export type ChaseGraphEdge = Schemas['GraphEdgeView'];
 
 /** Every chase query sits under this key, so a `chase.*` event refreshes them all. */
 export const CHASE_ROOT_KEY = ['chase'] as const;
@@ -57,4 +60,35 @@ export function useApproveLiens(id: string) {
     },
     onSettled: () => client.invalidateQueries({ queryKey: chaseQueryKey(id) }),
   });
+}
+
+/**
+ * `POST /chase/operations` (docs/10 §1, FR-CHS-01): trace a complaint's money. Only a person
+ * starts a chase (docs/10 §8). The key is the caller's, so a retry starts one operation.
+ */
+export function useStartChase() {
+  return useMutation({
+    mutationFn: async ({ complaintId, key }: { complaintId: string; key: string }) => {
+      const body: Schemas['StartChase'] = { complaint_id: complaintId };
+      const response = await apiFetch('/chase/operations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      });
+      return (await response.json()) as ChaseView;
+    },
+  });
+}
+
+// The refusal's detail names the OPEN chase: "… already has an open chase (operation <id>) …"
+// (docs/10 §1). The problem has no field for it, so it is read from the text.
+const REFUSED_BY = /\(operation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/i;
+
+/**
+ * The OPEN chase a refused start names (409, docs/10 §1, #448), or null: any other error, and the
+ * 409 for a start still waiting on another one (it names none).
+ */
+export function refusingChaseId(error: unknown): string | null {
+  if (!(error instanceof ApiError) || error.status !== 409) return null;
+  return REFUSED_BY.exec(error.problem?.detail ?? '')?.[1] ?? null;
 }

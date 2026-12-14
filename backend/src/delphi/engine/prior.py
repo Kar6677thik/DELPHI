@@ -7,10 +7,9 @@ from collections.abc import Mapping
 import numpy as np
 
 from delphi.engine.types import CompiledProfile, FloatArray
-from delphi.kb.model import UNEXPLAINED
+from delphi.kb.model import MAX_OPEN_SHARE_SUM, OPEN_SHARE_SUM_TOLERANCE, UNEXPLAINED
 
 ANOMALY_KNEE = 0.90
-MAX_OPEN_SHARE_SUM = 0.9
 
 
 def open_mass(anomaly_percentile: float, base: float, slope: float) -> float:
@@ -38,7 +37,7 @@ def build_prior(
         raise ValueError("p_model shares no hypothesis with the profile")
     kb_only = [h for h in hyps if h not in p_model and h != UNEXPLAINED]
     shares = {h: profile.open_mass_shares.get(h, 0.0) for h in kb_only}
-    if sum(shares.values()) > MAX_OPEN_SHARE_SUM + 1e-12:
+    if sum(shares.values()) > MAX_OPEN_SHARE_SUM + OPEN_SHARE_SUM_TOLERANCE:
         raise ValueError("open_mass_share of KB-only typologies exceeds 0.9")
 
     model_mass = np.array([max(float(p_model[h]), 0.0) for h in model_h])

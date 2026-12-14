@@ -298,7 +298,9 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_WORKER_DEFAULT_CONCURRENCY` / `DELPHI_WORKER_FAST_CONCURRENCY` | `2` / `1` | worker | doc 04 §5.4 |
 | `DELPHI_WORKER_POLL_INTERVAL_S` / `DELPHI_WORKER_HEARTBEAT_MAX_AGE_S` | `1.0` / `30` | worker | doc 20 §3 |
 | `DELPHI_DEMO_RESET_TIMEOUT_S` | `60` | worker | the demo reset's statement timeout (doc 14 §10, FR-SIM-08) |
+| `DELPHI_SIM_ORPHAN_SUBMIT_BATCH` / `DELPHI_SIM_ORPHAN_SUBMIT_MAX` | `50` / `200` | worker | doc 14 §8 (#385): at the worker's start, the `SIM_TICK` background payments left waiting with no Guardian session that it submits, per read and in all (`0` submits none) |
 | `DELPHI_OUTBOX_RETENTION_H` / `DELPHI_IDEMPOTENCY_RETENTION_H` | `24` / `24` | worker | doc 17 §6 |
+| `DELPHI_BACKGROUND_RETENTION_DAYS` / `DELPHI_BACKGROUND_PRUNE_BATCH` / `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` / `DELPHI_BACKGROUND_PRUNE_STATEMENT_TIMEOUT_MS` | `90` / `500` / `10000` / `30000` | worker | doc 14 §8, doc 17 §6 (#379): how long a background live session's detail is kept (at least 2 × (`DELPHI_YIELD_RECENT_DAYS` + `DELPHI_YIELD_BASELINE_DAYS`), checked at start-up), sessions pruned per transaction and per hourly `BACKGROUND_PRUNE` run, and each statement's timeout |
 | `DELPHI_SCOUT_MAX_ITEMS` / `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` | `500` / `60` | worker | doc 11 §2: the most queue items (and reference sessions) one `RUN_SCOUT` loads, and how long the auto-trigger waits after a failed run |
 | `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` | `5000` | worker | doc 11 §4: the most sessions (and as many cases) one `RUN_BACKTEST` replays, the newest of the lookback |
 | `DELPHI_SCOUT_BACKTEST_MAX_ATTEMPTS` | `6` | api | doc 11 §4: attempts a `RUN_BACKTEST` job gets; a busy lock (another backtest replaying) is a failed attempt, retried with the job backoff |
@@ -309,6 +311,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_CAMPAIGN_BATCH` / `DELPHI_CAMPAIGN_BATCHES_PER_RUN` / `DELPHI_CAMPAIGN_MAX_COMPONENT` / `DELPHI_CAMPAIGN_SETTLE_LAG_S` | `50` / `20` / `2000` / `120` | worker | doc 05 §5: touched cases per transaction, transactions per run, the most cases one regroup loads (at most 5,000; a bigger component is skipped, not regrouped), and how old a touch must be before it is taken (longer than any transaction that touches a case) |
 | `DELPHI_CHASE_TICKETS_PER_RUN` | `200` | worker | doc 10 §5: CFCFRMS tickets `CHASE_RETRACE` settles per run, and operations it closes |
 | `DELPHI_CHASE_RETRACE_BATCH` / `DELPHI_CHASE_RETRACE_MAX_PER_RUN` | `10` / `50` | worker | doc 10 §5 step 5: open operations `CHASE_RETRACE` re-traces per transaction and per run |
+| `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` | `2000` | api | doc 10 §1 (#408): how long a chase start waits behind another start for the same complaint before it answers 409 with `Retry-After` |
 | `DELPHI_SECRET_KEY` | unset | api | Secret `delphi-app` (`openssl rand -hex 32`; 32 characters or more). Keys the Guardian's OTP digest (doc 08 §4). Required in `demo` wherever the Guardian runs; `dev` and `test` fall back to a fixed development key |
 | `DELPHI_OPE_BOOTSTRAP_RESAMPLES` / `DELPHI_OPE_MIN_ESS` / `DELPHI_OPE_MIN_SUPPORT_COVERAGE` | `1000` / `30` / `0.5` | worker | doc 12 §3: read by the learning runs once they land (#120); nothing reads them yet |
 | `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` | `0.02` | api | doc 12 §2: how much worse (nats) a learning candidate's held-out log loss may be than its parent's before promoting it needs an override reason (#120) |

@@ -35,13 +35,50 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/scout` | Typology Scout | all (write: `fde`) | queue size, run button, clusters with distinguishing features |
 | `/scout/drafts/:id` | Typology draft editor | all (write: `fde`) | metadata form, likelihood row editor with live normalisation and ESS picker, source enablement, backtest report, shadow progress, promote/reject |
 | `/kb` | KB versions | all | version list with status and lineage, diff viewer, export, rollback (promotion is on the draft page) |
-| `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject |
+| `/kb/questions` | Question bank review | all (write: `fde`) | pending variants side by side with the English original; approve/edit/reject; withdraw an approval no batch holds yet |
 | `/learning` | Learning | all | learning runs and diff reports, OPE table, probe yield chart with alerts, trace analytics |
 | `/evaluation` | Evaluation | all (run: `admin`) | results table B1/B2/DELPHI with CIs, charts |
 | `/admin` | Admin | `admin` | users, datasets, sensing training, demo story runner, demo reset, jobs |
 
+**Question bank review (#110):** `/kb/questions` lists `GET /question-bank/variants?status=PENDING_REVIEW`
+oldest first, 100 at a time with "Load more" (`next_cursor`), one card per draft: the probe and language, an "AI-drafted" badge for the
+model's drafts, and the ACTIVE KB's English original (text and options) beside the draft, each
+text and option marked with its `lang`. An FDE approves, edits the question then approves, or rejects each
+one (`POST …/review`); Edit is disabled while a review is pending. A refused review (409, 422)
+shows the problem on its card, and the page keeps that card, message and all, through any other
+refresh (another card's review, a `job.updated`) until the reviewer presses "Refresh the queue";
+also when the refusal arrives after such a refresh has already taken the card away. "Draft new variants" picks one of the
+ACTIVE KB's question probes (its sources with `question: true`; if the KB changes and drops
+the one chosen, the first one is chosen) and languages and starts
+`LLM_QUESTION_VARIANTS`; the page follows that job (`GET /jobs/{id}`, with "Check again" if it
+can't be read), says when it ends (a failed one with its error, since an FDE can't open Admin →
+Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review). Draft stays
+disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
+(`status=APPROVED&included=false`, "more than N" when there's a next page), lists those
+variants (probe, language, text; 100 at a time with "Load more", #450), and makes the
+CANDIDATE, named in its result (the KB page lists it; promoting it is #119's, with the shadow
+evaluations). Until that list has loaded it says it is counting; if it can't
+be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
+and the button stays disabled (never a "0", nor a stale count). "Draft" and "Approve batch" keep their
+`Idempotency-Key` until the request works: pressing again after a failure (a lost response)
+sends the same key, so the server replays the first result instead of starting a second job or
+candidate; a success or a different request takes a new key. For "Approve batch" the request is
+the set of variants the page counted as waiting: once that set changes, pressing again is a new
+batch. A failed batch that leaves nothing waiting may have gone through, and the page says to look
+for a new CANDIDATE on the KB page. Each waiting variant has "Withdraw" (#374, docs/07 §9): it
+asks why, and "Withdraw the approval" stays disabled until there is a reason (the API requires
+one), then sends `POST …/review` `{decision: WITHDRAW, reason}`. The variant becomes REJECTED and
+leaves the batch. A refusal (409: a batch holds it now, or it was withdrawn already) shows on its
+row with "Refresh the list"; like a refused review card, the row and its message stay through any
+other refresh until that button is pressed (#450), and only the variants the server lists are
+counted or batched. The question probes come from the
+ACTIVE version, found by reading `GET /kb/versions` page by page until it turns up.
+Everyone with `view` reads the queue; the controls render only with `fde`.
+
 **The evaluation page (#125):** `/evaluation` shows the newest run of `GET /evaluations` (or one
-chosen from the list):
+chosen from the list). The list reads 20 runs a page, newest first; "Load older runs" follows
+`next_cursor` and adds the next page, so every stored run can be chosen, and the run already
+chosen stays chosen (#342). The page shows:
 - the doc 22 §4 metrics for B1, B2 and DELPHI, each "value [low, high]" (95% CI), with "∞" for an
   unresolved hold's resolution time and "n/a" where a metric is undefined;
 - the ablations' table, DELPHI's information yield per probe, and the caveats;
@@ -118,7 +155,9 @@ diff reports (#120), the OPE table and the probe yield chart are added as their 
   - **Shadow and promotion** (#119, doc 11 §5–6), below the backtest: where the draft stands
     in words; "Put revision N in shadow" for a draft backtested at its current revision;
     "Promote to the KB in use" while it is in shadow, with the server's reason when refused
-    (four-eyes, too few shadow evaluations, a stale parent); a link to its KB version; and
+    (four-eyes, too few shadow evaluations, a stale parent); "Recreate on current ACTIVE" (doc 07
+    §1, #352) instead of Promote while the shadow version's parent is no longer the version in
+    use, saying which version it was built on; a link to its KB version; and
     "Reject the draft", enabled once a reason is typed. Actions are `fde` only.
   - Promote and Reject ask for confirmation first, as the police alert does. Promote names the
     version it retires and the one taking over. Reject says that a draft in shadow takes its
@@ -237,7 +276,9 @@ disabled without a dataset), each with a fresh `Idempotency-Key`; a 409 shows as
 "Audit chain" runs `GET /admin/audit/verify` only on a click, because it reads every entry: it shows
 "Intact" with the entries checked, or "Broken" with the first bad entry. "Jobs" lists `GET /jobs`
 newest first, filtered by status and type, 25 more at a time: type, status (a live mark while
-running), progress, tries, when it was queued, how long it took, and the error; a FAILED job has
+running), progress, tries, when it was queued, how long it took, and the error. A `TRAIN_SENSING`
+job also names each kind it left on its previous model, from its result's `not_trained` (with
+the reason, such as a refused activation) and `skipped` (#477). A FAILED job has
 "Retry" (`POST /jobs/{id}/retry`). `job.updated` invalidates the `['admin']` queries. "Users"
 lists `GET /admin/users` (the signed-in admin marked "you"): a role select, "Disable" / "Enable"
 (never offered on your own row) and "Reset password" each send `PATCH /admin/users/{id}` with the

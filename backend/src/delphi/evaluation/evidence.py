@@ -106,6 +106,26 @@ def reference_transfers(dataset: Dataset) -> list[Transfer]:
     return out
 
 
+def device_fingerprints(dataset: Dataset) -> dict[UUID, str]:
+    """Every device's fingerprint: the population's, the mule network's and the history's."""
+    pop, history = dataset.population, dataset.history
+    return {d.id: d.fingerprint for d in (*pop.devices, *dataset.network.devices, *history.devices)}
+
+
+@dataclass(frozen=True, slots=True)
+class ReferenceWindow:
+    """What every policy's evidence index reads alike: the reference window's transfers and
+    every device's fingerprint. A run builds it once and hands it to each policy's
+    ``build_oracle`` (#302): built per policy, it was the same work five or six times over."""
+
+    transfers: tuple[Transfer, ...]
+    fingerprint: Mapping[UUID, str]
+
+    @staticmethod
+    def of(dataset: Dataset) -> ReferenceWindow:
+        return ReferenceWindow(tuple(reference_transfers(dataset)), device_fingerprints(dataset))
+
+
 @dataclass(frozen=True, slots=True)
 class _Entry:
     """A ledger entry of the reference bank."""
@@ -280,13 +300,14 @@ class EvidenceBank:
 
 
 def _index_logins(
-    dataset: Dataset, payers: Collection[UUID], payee_owners: Collection[UUID]
+    dataset: Dataset,
+    payers: Collection[UUID],
+    payee_owners: Collection[UUID],
+    fingerprint: Mapping[UUID, str],
 ) -> tuple[dict[UUID, list[_Login]], dict[str, list[_Login]], set[UUID]]:
     """The subjects' logins by customer, the logins from the devices a payee's owner used, and
     the customers who logged in from those devices."""
-    pop, history = dataset.population, dataset.history
-    devices = (*pop.devices, *dataset.network.devices, *history.devices)
-    fingerprint = {d.id: d.fingerprint for d in devices}
+    history = dataset.history
     window = history.window
     every_login = (*history.logins, *(window.logins if window is not None else ()))
 
@@ -316,7 +337,10 @@ def _index_logins(
 
 
 def _index_money(
-    dataset: Dataset, payees: Collection[UUID], held_pairs: Collection[tuple[UUID, UUID]]
+    dataset: Dataset,
+    payees: Collection[UUID],
+    held_pairs: Collection[tuple[UUID, UUID]],
+    transfers: Sequence[Transfer],
 ) -> tuple[
     dict[UUID, list[_Credit]],
     dict[UUID, dict[UUID, datetime]],
@@ -344,7 +368,7 @@ def _index_money(
             ledger[entry.account_id].append(
                 _Entry(entry.at, entry.delta_paise, entry.balance_after_paise, entry.payment_id)
             )
-    for t in reference_transfers(dataset):
+    for t in transfers:
         paid(t.at, t.payer, t.payee, t.amount_paise)
         if t.payer in payees:
             ledger[t.payer].append(
@@ -369,8 +393,13 @@ def _index_money(
     return credits, first_credit, pairs, ledger
 
 
-def index_bank(dataset: Dataset, subjects: Collection[Subject]) -> EvidenceBank:
-    """Index the reference bank for ``subjects``: only their payees, payers and customers."""
+def index_bank(
+    dataset: Dataset, subjects: Collection[Subject], *, reference: ReferenceWindow | None = None
+) -> EvidenceBank:
+    """Index the reference bank for ``subjects``: only their payees, payers and customers.
+    ``reference``: the run's ``ReferenceWindow``, built here when not given."""
+    if reference is None:
+        reference = ReferenceWindow.of(dataset)
     pop, history = dataset.population, dataset.history
     payees = {s.payee_account_id for s in subjects}
     payers = {s.payer_customer_id for s in subjects if s.payer_customer_id is not None}
@@ -384,13 +413,17 @@ def index_bank(dataset: Dataset, subjects: Collection[Subject]) -> EvidenceBank:
     owner = {a.id: a.customer_id for a in accounts if a.customer_id is not None}
     payee_owners = {owner[a] for a in payees if a in owner}
 
-    logins, by_fingerprint, sharers = _index_logins(dataset, payers, payee_owners)
+    logins, by_fingerprint, sharers = _index_logins(
+        dataset, payers, payee_owners, reference.fingerprint
+    )
     accounts_of: dict[UUID, list[tuple[UUID, datetime]]] = defaultdict(list)
     for a in accounts:
         if a.customer_id in sharers:
             accounts_of[a.customer_id].append((a.id, a.opened_at))
 
-    credits, first_credit, pairs, ledger = _index_money(dataset, payees, held_pairs)
+    credits, first_credit, pairs, ledger = _index_money(
+        dataset, payees, held_pairs, reference.transfers
+    )
     complaints: dict[UUID, int] = defaultdict(int)
     for complaint in history.complaints:
         for account in set(complaint.counterparty_account_ids):
@@ -422,9 +455,11 @@ def build_oracle(
     *,
     seed: int,
     payments: Collection[UUID],
+    reference: ReferenceWindow | None = None,
 ) -> EvidenceOracle:
     """The queue's ``EvidenceOracle`` for the stream payments ``payments`` (the holds of every
-    policy). An outcome is computed once and kept, so each policy's queue reads the same one."""
+    policy). An outcome is computed once and kept, so each policy's queue reads the same one.
+    ``reference``: the run's ``ReferenceWindow``, shared by every policy (#302)."""
     wanted = set(payments)
     owner = {a.id: a.customer_id for a in dataset.population.accounts}
     subjects = {
@@ -438,7 +473,7 @@ def build_oracle(
         for i in eval_stream(dataset)
         if i.payment.id in wanted
     }
-    bank = index_bank(dataset, subjects.values())
+    bank = index_bank(dataset, subjects.values(), reference=reference)
     truth = stream_truth(dataset)
     thresholds = kb.config.classifiers
     known: dict[tuple[UUID, str], str] = {}

@@ -26,7 +26,7 @@ not against the docs. Paths are relative to `backend/src/delphi/` unless they sa
 |---|---|---|
 | Every route declares its permission (deny by default) | OK | `api/security.py` `require()`; `tests/integration/test_rbac.py` fails on any route it doesn't list, and tests every role against every route |
 | Public routes: health, ready, login | Fixed (docs) | `GET /api/v1/openapi.json` is also public. The same file is in this public repo, so docs/16 now says so |
-| Four-eyes promotion | Later | No KB promotion endpoint yet (#119) |
+| Four-eyes promotion | OK | Rechecked 2026-12-08, after #347: see "Recheck: four-eyes promotion" below |
 
 ## Web security (docs/19 §4)
 
@@ -38,7 +38,7 @@ not against the docs. Paths are relative to `backend/src/delphi/` unless they sa
 | `dangerouslySetInnerHTML` banned | OK | `frontend/eslint.config.js`; it is never used |
 | DD pack HTML escaped | Fixed (docs) | `guardian/ddpack.py` escapes every value with `html.escape`. docs/19 named Jinja2, so it now says what the code does |
 | Bounded request strings | Fixed | The disposition `decision`/`typology` and the evidence request `source_key`/`outcome` were unbounded. They are now 1–64 characters (`api/routers/cases.py`) |
-| Amount ≤ ₹10 crore | Later | No request takes an amount yet; add the limit with the payment-create endpoint |
+| Amount ≤ ₹10 crore | Fixed | Payment create refuses more (`MAX_AMOUNT_PAISE`, #246). The recheck found the limit set to 10⁹ paise (₹1 crore); it is now 10¹⁰ |
 | Separate request DTOs; idempotency per docs/16 | OK | `api/routers/*`, `platform/idempotency.py` |
 
 ## Information disclosure
@@ -97,6 +97,26 @@ not against the docs. Paths are relative to `backend/src/delphi/` unless they sa
    found uv's download cache left in the image (about 450 MB); the image now builds without it.
    Waivers live in `security/waivers.yaml`; a Trivy waiver also goes in `.trivyignore`.
 2. **`If-Match`:** decided. docs/16 §1 now separates edits (`If-Match`) from actions (an `Idempotency-Key`, or a state guard).
-3. **Recheck when built:** four-eyes promotion (#119). The other two are built and checked:
-   - payment create refuses an amount over ₹10 crore (`MAX_AMOUNT_PAISE`, #246);
+3. **Recheck when built:** four-eyes promotion (#119) is rechecked below (OK). The other two are
+   built and checked:
+   - payment create refuses an amount over ₹10 crore (`MAX_AMOUNT_PAISE`, #246). The 2026-12-08
+     recheck found it set to 10⁹ paise (₹1 crore) and fixed it to 10¹⁰;
    - the live Guardian keys its OTP digests with `Settings.otp_key` from `DELPHI_SECRET_KEY` (#271).
+
+## Recheck: four-eyes promotion (2026-12-08)
+
+docs/19 §3: a typology promotion needs an approver who has never edited any revision of the
+draft, even an ADMIN. Checked on `main` after #347 (#119 part A):
+
+| Check | Status | Where |
+|---|---|---|
+| Every edit of a draft adds its editor to `editors`; a Scout run's draft starts with none | OK | `scout/drafts.py` (`edit_draft`), `scout/run.py` |
+| The approver may not be in `editors`, whatever their role | OK | `kb/lifecycle.py` `promote(not_by=…)` → 409 `FOUR_EYES_REQUIRED`; no role exemption |
+| Both promote routes apply the draft's rule | OK | `POST /typology-drafts/{id}/promote` and `POST /kb/versions/{id}/promote`. The second looks up the draft under `lifecycle_lock`, so a draft entering shadow meanwhile can't fall back to the creator-only rule |
+| A draft can't change once in shadow | OK | `EDITABLE` excludes `IN_SHADOW`; `promote_draft` locks the draft row |
+| A SHADOW version not from a draft or a learning run: anyone but its creator | OK | `api/routers/kb.py` (`not_by=[created_by]`) |
+| The shadow minimum and stale-parent rules hold at promotion | OK | `kb/lifecycle.py` (`SHADOW_INSUFFICIENT`, `KB_STALE_PARENT`) |
+| Tests | OK | `tests/integration/test_kb_lifecycle.py`: the editor is refused even with every permission, the KB route applies the draft's rule, and a draft shadowed during the lookup still gets it |
+
+With this, every docs/19 control is either OK or Fixed. The image scan and the secret scan run on
+every pull-request update and in the deploy workflow (`ci.yml`, #235).

@@ -93,3 +93,19 @@ cfcfrms_tickets = Table(
     _ts("sent_at", nullable=True),
     _ts("acknowledged_at", nullable=True),
 )
+
+# docs/10 §7 (#115): the last trace's taint flows, rewritten by every trace, for the graph.
+chase_flows = Table(
+    "chase_flows",
+    metadata,
+    Column("operation_id", UUID(as_uuid=True), primary_key=True),
+    Column("seq", Integer, primary_key=True),
+    Column("payment_id", UUID(as_uuid=True), nullable=False),
+    Column("from_account_id", UUID(as_uuid=True), nullable=False),
+    Column("to_account_id", UUID(as_uuid=True)),
+    Column("from_hop", Integer, nullable=False),
+    Column("to_hop", Integer),
+    _ts("at"),
+    Column("taint_paise", BigInteger, nullable=False),
+    Column("in_flight", Boolean, nullable=False),
+)

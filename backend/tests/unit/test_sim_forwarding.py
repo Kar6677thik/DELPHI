@@ -6,12 +6,13 @@ import statistics
 from collections import Counter
 from datetime import UTC, timedelta
 from itertools import pairwise
+from uuid import UUID
 
 import pytest
 
 from delphi.kb.model import KnowledgeBase
 from delphi.sim.dataset import Dataset, generate_dataset
-from delphi.sim.forwarding import CASH_OUT, Forwarder
+from delphi.sim.forwarding import CASH_OUT, Forwarder, Hop, plan_flows
 from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.history import _in_flight
 from delphi.sim.ids import IdStream
@@ -34,7 +35,21 @@ def network(config: GeneratorConfig) -> MuleNetwork:
 
 
 def _forwarder(config: GeneratorConfig, network: MuleNetwork) -> Forwarder:
-    return Forwarder(config, network, seed=1, start=config.fixed_history_end.astimezone(UTC))
+    return Forwarder.of_network(
+        config, network, seed=1, start=config.fixed_history_end.astimezone(UTC)
+    )
+
+
+def test_a_rings_accounts_share_one_layers_tuple(
+    config: GeneratorConfig, network: MuleNetwork
+) -> None:
+    """#394 review: memory grows with the accounts, not their square. Each account points at
+    its ring's one tuple of layers."""
+    forwarder = _forwarder(config, network)
+    rings: dict[int, object] = {}
+    for layers, _ in forwarder.layer_of.values():
+        first = layers[0][0]
+        assert rings.setdefault(id(forwarder.layer_of[first][0]), layers) is layers
 
 
 def test_dwell_splits_and_targets(config: GeneratorConfig, network: MuleNetwork) -> None:
@@ -109,6 +124,61 @@ def test_a_transfer_moves_on_once_all_its_payments_resolve(
     # Nothing executed: the flow stops.
     stopped = forwarder.arrive(ring.layers[0][0], 100, at)
     assert forwarder.resolve(stopped[0].flow, 0, at) == []
+
+
+def test_a_story_plans_its_ring_flows_to_the_end(
+    config: GeneratorConfig, network: MuleNetwork
+) -> None:
+    """A demo story schedules the whole ring at once (docs/14 §10, #116): every credit moves
+    down layer by layer, in due order, until it is cashed out or stays at the final layer; and
+    its draws are the story's own, the same on every run."""
+    ring = next(r for r in network.rings if len(r.layers) >= 3)
+    bank = {a.id: a.bank_code for a in network.accounts}
+    at = config.fixed_history_end.astimezone(UTC)
+    credits = [(account, 7_500_000, at) for account in ring.layers[0]]
+
+    def plan() -> list[Hop]:
+        story = Forwarder(
+            config, [ring.layers], bank, seed=1, start=at, stream=("story", "S3", "flow")
+        )
+        return plan_flows(story, credits)
+
+    hops = plan()
+    assert hops == plan()
+    assert [h.at for h in hops] == sorted(h.at for h in hops)
+    layer = {a: n for n, accounts in enumerate(ring.layers) for a in accounts}
+    assert all(h.at > at for h in hops)
+    for hop in hops:
+        if hop.channel == CASH_OUT:
+            assert layer[hop.payer] == len(ring.layers) - 1
+        else:
+            assert layer[hop.payee] == layer[hop.payer] + 1
+    # Whatever is not cashed out stays at the final layer: no money is made or lost.
+    out = Counter[UUID]()
+    into = Counter[UUID]()
+    for hop in hops:
+        out[hop.payer] += hop.amount_paise
+        into[hop.payee] += hop.amount_paise
+    for account, amount, _ in credits:
+        into[account] += amount
+    kept = {a: into[a] - out[a] for a in into}
+    assert all(v >= 0 for v in kept.values())
+    held = sum(v for a, v in kept.items() if a in layer)
+    cashed = sum(h.amount_paise for h in hops if h.channel == CASH_OUT)
+    assert held + cashed == 7_500_000 * len(credits)
+    assert all(layer[a] == len(ring.layers) - 1 for a, v in kept.items() if a in layer and v)
+    history = plan_flows(_forwarder(config, network), credits)
+    assert [h.at for h in history] != [h.at for h in hops]  # another stream
+
+
+def test_plan_flows_refuses_a_used_forwarder(config: GeneratorConfig, network: MuleNetwork) -> None:
+    """A retry must plan the same schedule, so it needs a fresh forwarder (#394 review)."""
+    ring = network.rings[0]
+    at = config.fixed_history_end.astimezone(UTC)
+    forwarder = _forwarder(config, network)
+    forwarder.arrive(ring.layers[0][0], 7_500_000, at)
+    with pytest.raises(ValueError, match="fresh Forwarder"):
+        plan_flows(forwarder, [(ring.layers[0][0], 7_500_000, at)])
 
 
 @pytest.fixture(scope="module")

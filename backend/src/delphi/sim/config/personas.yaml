@@ -41,7 +41,15 @@ customers:
 
 # docs/14 §6, §8: 15 collect-refund victims created at seed time, with no history of the scam;
 # otherwise drawn like any customer.
-s4_victims: {count: 15, key_prefix: S4_VICTIM}
+s4_victims:
+  count: 15
+  key_prefix: S4_VICTIM
+  # The DEMO_STORY S4 runner (docs/14 §10): one victim's payment every interval_s; once the
+  # draft is in shadow, shadow_sessions mixed sessions (shadow_refunds of them collect-refund),
+  # so the demo shadow minimum (10) is met.
+  interval_s: 2
+  shadow_sessions: 12
+  shadow_refunds: 3
 
 rings:
   # S-1: "a freshly opened layer-1 mule account at XBK2, not yet listed", with phone FRI LOW,
@@ -117,6 +125,9 @@ stories:
     answers:
       - {probe: BIOMETRIC_STEP_UP, answer: MATCH, after_s: 2}       # gap: 2 s
       - {probe: PURPOSE_QUESTION, answer: MEDICAL, after_s: 5}
+      # Asked only when a passive probe misses its timeout: Arjun waits it out, so S-2 releases
+      # whichever passive probes land (#473). It arrives at its deadline, as a drawn one does.
+      - {probe: COOLING_OFF, answer: WAITED_NORMALLY}
   S3:   # docs/14 §6, docs/21 ENG-S3
     customer: RAVI
     payee: RING_7
@@ -124,3 +135,5 @@ stories:
     channel: IMPS               # gap
     minutes_before_t0: 10       # "released earlier, at T−10 min"
     complaint_channel: NCRP_1930   # "complaint at T0" (gap: channel)
+    layer_1_payments: 4         # gap: split evenly over Ring-7's 4 layer-1 accounts (₹75,000 each)
+    scenario: APP_INVESTMENT    # gap: the released scam the payments enact (docs/14 §10)

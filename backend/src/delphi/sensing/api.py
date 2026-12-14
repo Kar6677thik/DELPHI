@@ -1,6 +1,8 @@
 """The sensing facade for the api and the CLI (docs/04 §4.1 rule 3): asking for a retrain
 (`POST /admin/sensing/train`, docs/13 §7), reading the ACTIVE artifacts, and whether the
-dataset and the models are ready (`GET /status`, docs/20 §3), the online inference
+dataset and the models are ready (`GET /status`, docs/20 §3), which hypotheses each profile's
+``p_model`` covers for a KB promotion's open-mass check (``model_hypotheses``, docs/06 §11), the
+online inference
 (``SensingInference``: the Guardian's ``PriorPort`` and ``p_mule(account)``, docs/13 §1, §7), and
 building the Guardian's ``p_model`` with the payer's mule score (``with_payer_mule``,
 docs/06 §11)."""
@@ -17,7 +19,12 @@ from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, InvalidStateTransitionError, ProblemCode
 from delphi.platform.jobs import Enqueued, JobRecord, JobStatus, JobType, enqueue, list_jobs
 from delphi.platform.tables import jobs
-from delphi.sensing.artifacts import ArtifactKind, StoredArtifact, active_artifacts
+from delphi.sensing.artifacts import (
+    ArtifactKind,
+    StoredArtifact,
+    active_artifacts,
+    model_hypotheses,
+)
 from delphi.sensing.config import FeatureConfig, load_sensing_config
 from delphi.sensing.features import build_payment_features
 from delphi.sensing.history import load_payment_snapshot
@@ -37,6 +44,7 @@ __all__ = [
     "active_artifacts",
     "initialisation",
     "label_precedence",
+    "model_hypotheses",
     "request_training",
     "scout_feature_config",
     "scout_features",

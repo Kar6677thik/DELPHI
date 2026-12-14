@@ -9,7 +9,9 @@ Quantiles (hold resolution time, the CI bounds) use the inverted CDF, with no in
 hold the run ends on counts as +∞ (it is still unresolved, the conservative reading), and an
 interpolated quantile between a finite value and +∞ is not defined.
 
-Not here yet: the golden-hour recovery ratio, tracing delay and wrongful liens (Chase, #124 part 3).
+The Chase rows (golden-hour recovery ratio, tracing delay, wrongful liens) are over the chased
+complaints (``delphi.evaluation.chase``), each weighted as its victim customer is, for DELPHI's
+Chase and the manual baseline alike. A chase that places no lien has a tracing delay of +∞.
 """
 
 from __future__ import annotations
@@ -23,6 +25,7 @@ from uuid import UUID
 import numpy as np
 from numpy.typing import NDArray
 
+from delphi.evaluation.chase import ChaseRecord, RegimeOutcome
 from delphi.evaluation.config import EvaluationConfig
 from delphi.evaluation.outcomes import (
     Decision,
@@ -55,6 +58,53 @@ class Estimate:
 
 
 @dataclass(frozen=True, slots=True)
+class _Chases:
+    """The chased complaints as columns: one row per complaint, per regime."""
+
+    customer: NDArray[np.intp]
+    loss: Floats
+    recovered: Mapping[str, Floats]  # by metric suffix: "" (DELPHI's Chase), "_manual"
+    delay: Mapping[str, Floats]
+    wrongful: Mapping[str, Floats]
+
+
+# The Chase rows' suffix: DELPHI's Chase, and the manual baseline (docs/22 §4).
+REGIMES: Mapping[str, Callable[[ChaseRecord], RegimeOutcome]] = {
+    "": lambda r: r.chase,
+    "_manual": lambda r: r.manual,
+}
+
+
+def _chases(records: Iterable[ChaseRecord], index: Mapping[UUID, int]) -> _Chases:
+    rows = list(records)
+
+    def column(
+        of: Callable[[ChaseRecord], RegimeOutcome], f: Callable[[RegimeOutcome], float]
+    ) -> Floats:
+        return np.fromiter((f(of(r)) for r in rows), np.float64, len(rows))
+
+    return _Chases(
+        customer=np.fromiter((index[r.customer_id] for r in rows), np.intp, len(rows)),
+        loss=np.fromiter((r.reported_loss_paise for r in rows), np.float64, len(rows)),
+        recovered={k: column(of, lambda o: o.recovered_paise) for k, of in REGIMES.items()},
+        delay={k: column(of, lambda o: o.tracing_delay_minutes) for k, of in REGIMES.items()},
+        wrongful={k: column(of, lambda o: o.wrongful_liens) for k, of in REGIMES.items()},
+    )
+
+
+def _chase_statistics(chases: _Chases, counts: Floats) -> dict[str, float | None]:
+    w = counts[chases.customer]
+    out: dict[str, float | None] = {}
+    for k in REGIMES:
+        out[f"golden_hour_recovery_ratio{k}"] = _ratio(
+            float((w * chases.recovered[k]).sum()), float((w * chases.loss).sum())
+        )
+        out[f"tracing_delay_minutes_median{k}"] = weighted_quantile(chases.delay[k], w, _MEDIAN)
+        out[f"wrongful_liens{k}"] = float((w * chases.wrongful[k]).sum())
+    return out
+
+
+@dataclass(frozen=True, slots=True)
 class _Frame:
     """The run as columns, one row per payment, plus one row per probe."""
 
@@ -81,6 +131,7 @@ class _Frame:
     probe_row: NDArray[np.intp]  # the payment each probe ran on
     probe_yield: Floats
     probes_by_key: Mapping[str, NDArray[np.intp]]  # the observed probes of each key
+    chases: _Chases | None  # None: the run did not chase
 
 
 def _frame(
@@ -89,6 +140,7 @@ def _frame(
     *,
     kb_hypotheses: Collection[str],
     config: EvaluationConfig,
+    chases: Iterable[ChaseRecord] | None = None,
 ) -> _Frame:
     rows = list(outcomes)
     known: dict[UUID, list[LabelRecord]] = {}
@@ -146,6 +198,7 @@ def _frame(
         probe_row=np.fromiter((i for i, _ in probes), np.intp, len(probes)),
         probe_yield=np.fromiter((p.info_yield_bits or 0.0 for _, p in probes), np.float64),
         probes_by_key={k: np.asarray(v, dtype=np.intp) for k, v in sorted(by_key.items())},
+        chases=None if chases is None else _chases(chases, index),
     )
 
 
@@ -170,8 +223,9 @@ def weighted_quantile(values: Floats, weights: Floats, q: float) -> float | None
     return float(values[order][min(at, values.size - 1)])
 
 
-def _statistics(frame: _Frame, w: Floats) -> dict[str, float | None]:
-    """Every metric under per-payment weights ``w``."""
+def _statistics(frame: _Frame, counts: Floats) -> dict[str, float | None]:
+    """Every metric with each customer weighing ``counts[customer]``."""
+    w = counts[frame.customer]
     fraud_w = w * frame.fraud
     prevented = float((fraud_w * frame.stopped * frame.amount).sum())
     genuine = ~frame.fraud
@@ -203,6 +257,8 @@ def _statistics(frame: _Frame, w: Floats) -> dict[str, float | None]:
         out[f"{INFO_YIELD}[{key}]"] = _ratio(
             float((probe_w[at] * frame.probe_yield[at]).sum()), float(probe_w[at].sum())
         )
+    if frame.chases is not None:
+        out.update(_chase_statistics(frame.chases, counts))
     return out
 
 
@@ -221,19 +277,21 @@ def evaluate_policy(
     *,
     kb_hypotheses: Collection[str],
     config: EvaluationConfig,
+    chases: Iterable[ChaseRecord] | None = None,
 ) -> Mapping[str, Estimate]:
     """One policy's docs/22 §4 metrics, each with its percentile CI from
     ``config.bootstrap.replicates`` customer resamples. ``kb_hypotheses`` are KB v1's keys
-    (typology attribution counts only those, docs/22 §4)."""
-    frame = _frame(outcomes, labels, kb_hypotheses=kb_hypotheses, config=config)
-    point = _statistics(frame, np.ones(frame.customer.size))
+    (typology attribution counts only those, docs/22 §4). The Chase rows are computed only
+    when ``chases`` (the policy's chased complaints) is given."""
+    frame = _frame(outcomes, labels, kb_hypotheses=kb_hypotheses, config=config, chases=chases)
+    point = _statistics(frame, np.ones(frame.n_customers))
     boot = config.bootstrap
     rng = np.random.default_rng(boot.seed)
     replicates: dict[str, list[float | None]] = {name: [] for name in point}
     for _ in range(boot.replicates):
         drawn = rng.integers(0, max(frame.n_customers, 1), frame.n_customers)
         counts = np.bincount(drawn, minlength=frame.n_customers).astype(np.float64)
-        for name, value in _statistics(frame, counts[frame.customer]).items():
+        for name, value in _statistics(frame, counts).items():
             replicates[name].append(value)
     return {
         name: Estimate(value, *_interval(replicates[name], boot.level))

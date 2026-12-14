@@ -19,6 +19,7 @@ live mule movement's (#114).
 
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -27,8 +28,10 @@ from uuid import UUID
 
 from sqlalchemy import Connection, Text, and_, cast, func, literal, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy.exc import IntegrityError, OperationalError
 from sqlalchemy.orm import Session
 
+from delphi.chase.graph import store_flows
 from delphi.chase.ledger import CASH_OUT_CHANNEL, load_trace_inputs, visible_until
 from delphi.chase.metrics import LienFacts, operation_metrics
 from delphi.chase.tables import cfcfrms_tickets, chase_candidates, chase_operations, liens
@@ -37,13 +40,20 @@ from delphi.kb.model import KnowledgeBase
 from delphi.kb.store import active_version, get_version
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.errors import (
+    DelphiError,
+    InvalidStateTransitionError,
+    NotFoundError,
+    ProblemCode,
+)
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
-from delphi.platform.locks import LIEN_ACCOUNT_LOCK_CLASS
+from delphi.platform.locks import COMPLAINT_CHASE_LOCK_CLASS, LIEN_ACCOUNT_LOCK_CLASS
 from delphi.sim import api as bank
 
 PAISE_PER_INR = 100
+_MS_PER_S = 1000
+LOCK_NOT_AVAILABLE = "55P03"  # PostgreSQL's SQLSTATE when lock_timeout expires
 EXECUTED = "EXECUTED"
 
 
@@ -142,6 +152,58 @@ def _balances(session: Session, accounts: Mapping[UUID, Any]) -> dict[UUID, int]
     return {r.id: int(r.balance_paise) for r in rows}
 
 
+@dataclass(frozen=True, slots=True)
+class FiledComplaint:
+    """A complaint (docs/10 §1) and the newest chase started from it, if any."""
+
+    id: UUID
+    victim_customer_id: UUID
+    channel: str
+    category: str
+    reported_at: datetime
+    payment_ids: tuple[UUID, ...]
+    operation_id: UUID | None
+
+
+def list_complaints(
+    session: Session, *, victim_customer_id: UUID | None, limit: int
+) -> list[FiledComplaint]:
+    """The complaints filed, newest first, each with its newest chase operation (None until
+    an investigator starts one, docs/10 §8): what an investigator can start a chase from."""
+    c = bank.complaints.c
+    o = chase_operations.c
+    chase = (
+        select(o.id)
+        .where(o.complaint_id == c.id)
+        .order_by(o.created_at.desc(), o.id.desc())
+        .limit(1)
+        .scalar_subquery()
+    )
+    query = select(
+        c.id,
+        c.victim_customer_id,
+        c.channel,
+        c.category,
+        c.reported_at,
+        c.payment_ids,
+        chase.label("operation_id"),
+    ).order_by(c.reported_at.desc(), c.id.desc())
+    if victim_customer_id is not None:
+        query = query.where(c.victim_customer_id == victim_customer_id)
+    return [
+        FiledComplaint(
+            id=r.id,
+            victim_customer_id=r.victim_customer_id,
+            channel=r.channel,
+            category=r.category,
+            reported_at=r.reported_at,
+            payment_ids=tuple(r.payment_ids),
+            operation_id=r.operation_id,
+        )
+        for r in session.execute(query.limit(limit))
+    ]
+
+
 def _sources(
     session: Session, complaint_id: UUID | None, payment_ids: Sequence[UUID]
 ) -> tuple[list[UUID], datetime | None]:
@@ -167,6 +229,63 @@ def visibility_lag(session: Session, kb: KnowledgeBase) -> float:
     return lags.eval if dataset is not None and dataset.profile == EVAL_PROFILE else lags.demo
 
 
+def _refuse_a_second_open_chase(
+    session: Session, complaint_id: UUID, lock_timeout_ms: int | None
+) -> None:
+    """409 when the complaint already has an OPEN chase (#408, docs/10 §1). Under the
+    complaint's lock, held until the transaction ends: two starts at once see each other. A
+    start waits at most ``lock_timeout_ms`` for it (None: no bound), then answers 409 with
+    Retry-After: the start it waited for is still tracing, and a retry then finds its chase.
+    The bound covers only this lock: the setting goes back to its default once it is held."""
+    if lock_timeout_ms is not None:
+        session.execute(text(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"))
+    try:
+        session.execute(
+            select(
+                func.pg_advisory_xact_lock(
+                    COMPLAINT_CHASE_LOCK_CLASS, func.hashtext(cast(literal(complaint_id), Text))
+                )
+            )
+        )
+    except OperationalError as e:
+        if getattr(e.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+            raise
+        assert lock_timeout_ms is not None  # only a lock_timeout raises it here
+        raise InvalidStateTransitionError(
+            f"Another start for complaint {complaint_id} is still running: try again shortly.",
+            headers={"Retry-After": str(math.ceil(lock_timeout_ms / _MS_PER_S))},
+        ) from e
+    if lock_timeout_ms is not None:
+        session.execute(text("SET LOCAL lock_timeout TO DEFAULT"))
+    found = _open_chase(session, complaint_id)
+    if found is not None:
+        raise _already_open(complaint_id, found)
+
+
+def _open_chase(session: Session, complaint_id: UUID) -> UUID | None:
+    o = chase_operations.c
+    found: UUID | None = session.execute(
+        select(o.id).where(o.complaint_id == complaint_id, o.status == "OPEN").limit(1)
+    ).scalar_one_or_none()
+    return found
+
+
+def _already_open(complaint_id: UUID, found: UUID | None) -> InvalidStateTransitionError:
+    named = f" (operation {found})" if found is not None else ""
+    return InvalidStateTransitionError(
+        f"Complaint {complaint_id} already has an open chase{named}: close it"
+        " before starting another."
+    )
+
+
+ONE_OPEN_CHASE_INDEX = "chase_operations_one_open_idx"  # migration 0033 (#449)
+
+
+def _is_one_open_violation(exc: IntegrityError) -> bool:
+    diag = getattr(exc.orig, "diag", None)
+    return getattr(diag, "constraint_name", None) == ONE_OPEN_CHASE_INDEX
+
+
 def create_operation(
     session: Session,
     clock: Clock,
@@ -176,9 +295,12 @@ def create_operation(
     created_by: UUID | None,
     source: CandidateSource,
     demo_time: bool = False,
+    lock_timeout_ms: int | None = None,
 ) -> UUID:
     """docs/10 §1: an operation from a complaint (its payments) or from payment ids, traced and
-    with its candidates stored. Only executed payments carry money; none is a 422."""
+    with its candidates stored. Only executed payments carry money; none is a 422. A start from
+    a complaint waits at most ``lock_timeout_ms`` behind another start for it (the api passes
+    ``chase_start_lock_timeout_ms``; None waits as long as it takes)."""
     if (complaint_id is None) == (not payment_ids):
         raise DelphiError(
             "Give a complaint_id or payment_ids, not both.", code=ProblemCode.VALIDATION_FAILED
@@ -187,6 +309,10 @@ def create_operation(
     if version is None:
         raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
     kb = version.kb
+    if complaint_id is not None:
+        _refuse_a_second_open_chase(session, complaint_id, lock_timeout_ms)
+    # After the lock (#408): a start that waited for one that rolled back traces the
+    # visibility window as it is now, not as it was when it began waiting.
     now = clock.now()
     ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
@@ -210,24 +336,34 @@ def create_operation(
     scale = kb.config.time.demo_time_scale if demo_time else 1.0
     reported_at = complained_at or now
     op_id = uuid7(unix_ms=int(now.timestamp() * 1000))
-    session.execute(
-        chase_operations.insert().values(
-            id=op_id,
-            complaint_id=complaint_id,
-            source_payment_ids=[UUID(s.payment_id) for s in sources],
-            status="OPEN",
-            reported_at=reported_at,
-            reported_loss_paise=traced.initial_paise,
-            kb_version_id=version.id,
-            golden_hour_ends_at=reported_at
-            + timedelta(minutes=kb.regulatory.chase.golden_hour_minutes * scale),
-            last_traced_at=now,
-            metrics={},
-            created_by=created_by,
-            created_at=now,
-            version=1,
-        )
-    )
+    try:
+        # The database holds the rule too (#449, migration 0033's partial unique): a start that
+        # took no lock (an api pod from before #442, during a rolling update) and commits first
+        # fails this insert, and the start gets the same 409 as the check above gives.
+        with session.begin_nested():
+            session.execute(
+                chase_operations.insert().values(
+                    id=op_id,
+                    complaint_id=complaint_id,
+                    source_payment_ids=[UUID(s.payment_id) for s in sources],
+                    status="OPEN",
+                    reported_at=reported_at,
+                    reported_loss_paise=traced.initial_paise,
+                    kb_version_id=version.id,
+                    golden_hour_ends_at=reported_at
+                    + timedelta(minutes=kb.regulatory.chase.golden_hour_minutes * scale),
+                    last_traced_at=now,
+                    metrics={},
+                    created_by=created_by,
+                    created_at=now,
+                    version=1,
+                )
+            )
+    except IntegrityError as exc:
+        if complaint_id is None or not _is_one_open_violation(exc):
+            raise
+        raise _already_open(complaint_id, _open_chase(session, complaint_id)) from None
+    store_flows(session, op_id, traced)
     for n, c in enumerate(source.candidates(session, kb, traced, now)):
         session.execute(
             chase_candidates.insert().values(
@@ -554,6 +690,7 @@ def retrace_due(session: Session, clock: Clock, source: CandidateSource, *, limi
                 )
                 .on_conflict_do_update(index_elements=["operation_id", "account_id"], set_=values)
             )
+        store_flows(session, op.id, traced)
         # An account this trace no longer returns (its taint moved on, or fell below the floor)
         # keeps its row, which its liens point at, but holds no taint now: taint 0 and unscored,
         # so it is neither ranked nor recommended. Its hop, balance and traced_at stay those of

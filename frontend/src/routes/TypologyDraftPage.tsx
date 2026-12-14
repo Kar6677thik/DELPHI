@@ -239,7 +239,9 @@ function Editor({ draft }: { draft: DraftView }) {
         {stored.name || 'Unnamed typology draft'}
       </h1>
       <p className="mt-1 text-[13px] text-muted">
-        {humanise(draft.status)} · revision <span className="figure">{draft.revision}</span>
+        {humanise(draft.status)}
+        {draft.rolled_back && ' · rolled back'} · revision{' '}
+        <span className="figure">{draft.revision}</span>
         {draft.editors.length > 0 && ` · edited by ${String(draft.editors.length)}`}
       </p>
 
@@ -247,6 +249,12 @@ function Editor({ draft }: { draft: DraftView }) {
         <p className="mt-3 rounded-md border border-control px-4 py-3 text-[13px] text-soft">
           A newer Scout run superseded this candidate. It is kept for the audit trail and can't be
           edited.
+        </p>
+      )}
+      {draft.rolled_back && (
+        <p className="mt-3 rounded-md border border-warning/40 px-4 py-3 text-[13px] text-soft">
+          The KB version this draft became was rolled back, so ACTIVE no longer has this typology
+          and this draft&apos;s assignment of its cluster was removed.
         </p>
       )}
       {lockedWithEdits && (
@@ -756,9 +764,26 @@ export function lifecycleNote(draft: DraftView): string {
 const REJECTABLE = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED', 'IN_SHADOW']);
 const ACTION_FAILED: Record<DraftAction, string> = {
   shadow: 'Could not put the draft in shadow',
+  rebase: 'Could not recreate the shadow on the current ACTIVE',
   promote: 'Could not promote the draft',
   reject: 'Could not reject the draft',
 };
+
+/**
+ * The parent the draft's shadow version was built on, when that is no longer the version in use
+ * (a promotion or a rollback since): promotion refuses it, and it is recreated on the current
+ * ACTIVE instead (docs/07 §1, #352). `undefined` while the versions load or when it is current.
+ */
+export function staleShadowParent(
+  draft: DraftView,
+  versions: readonly { id: number; status: string; parent_id: number | null }[] | undefined,
+): number | undefined {
+  if (draft.status !== 'IN_SHADOW' || versions === undefined) return undefined;
+  const active = versions.find((v) => v.status === 'ACTIVE');
+  const shadow = versions.find((v) => v.id === draft.shadow_kb_version_id);
+  if (active === undefined || shadow?.parent_id == null) return undefined;
+  return shadow.parent_id === active.id ? undefined : shadow.parent_id;
+}
 
 /** What a promotion or a rejection will do, asked before it is sent (#349 review). */
 export function confirmText(
@@ -787,6 +812,7 @@ function Lifecycle({ draft }: { draft: DraftView }) {
   const canShadow = draft.status === 'BACKTESTED' && draft.backtested_revision === draft.revision;
   const edited = me.data !== undefined && draft.editors.includes(me.data.id);
   const activeId = versions.data?.items.find((v) => v.status === 'ACTIVE')?.id;
+  const staleParent = staleShadowParent(draft, versions.data?.items);
   const failed = act.variables?.action;
   const send = (action: DraftAction) => {
     if (action === 'reject' && reason.trim() === '') return; // cleared after confirming opened
@@ -876,12 +902,32 @@ function Lifecycle({ draft }: { draft: DraftView }) {
                 </button>
               </div>
             )}
+            {staleParent !== undefined && (
+              <div className="mt-4">
+                <p className="mb-2 max-w-[80ch] text-[13px] text-soft">
+                  KB version {draft.shadow_kb_version_id} was built on version {staleParent}, but
+                  version {activeId} is in use now, so it cannot be promoted. Recreating it applies
+                  this revision to version {activeId} as a new shadow version, whose shadow
+                  evaluations start from none.
+                </p>
+                <button
+                  type="button"
+                  className={PRIMARY}
+                  disabled={act.isPending}
+                  onClick={() => {
+                    send('rebase');
+                  }}
+                >
+                  Recreate on current ACTIVE
+                </button>
+              </div>
+            )}
             {draft.status === 'IN_SHADOW' && (
               <div className="mt-4">
                 <button
                   type="button"
-                  className={PRIMARY}
-                  disabled={act.isPending || edited}
+                  className={staleParent === undefined ? PRIMARY : SECONDARY}
+                  disabled={act.isPending || edited || staleParent !== undefined}
                   onClick={() => {
                     act.reset();
                     setConfirming('promote');

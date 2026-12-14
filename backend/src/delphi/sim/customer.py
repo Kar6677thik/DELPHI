@@ -35,6 +35,7 @@ from sqlalchemy import Engine, select
 
 from delphi.kb.model import ClassifierThresholds
 from delphi.sim.api import current_dataset, history_window
+from delphi.sim.persona_config import COOLING_OFF
 from delphi.sim.response_models import ResponseModels
 from delphi.sim.rng import keyed_rng
 from delphi.sim.scenarios import ScenarioType
@@ -126,6 +127,9 @@ class SimulatedCustomer:
         typed wrong until the attempts run out)."""
         scripted = self.scripts.get(payment_id, {}).get(probe_key)
         if scripted is not None:
+            if probe_key == COOLING_OFF:  # sent when a drawn one is: just before its deadline
+                latency = cooling_off_latency(timeout_s, self.timings)
+                return [step._replace(latency_s=latency) for step in scripted]
             return list(scripted)
         truth = self._truth(payment_id)
         rng = keyed_rng(self.seed, "answer", str(payment_id), probe_key)
@@ -221,6 +225,12 @@ class LiveCustomer:
             return self._current[1]
 
 
+def cooling_off_latency(timeout_s: float, timings: CustomerTimings) -> float:
+    """When a cooling-off answer arrives (docs/14 §5.2): the customer waits the window out, or
+    cancels within it, so the answer is sent just before its deadline."""
+    return max(timeout_s - timings.cooling_off_slack_s, timings.min_latency_s)
+
+
 def raw_answer(
     probe_key: str,
     outcome: str,
@@ -291,13 +301,11 @@ def raw_answer(
         return [
             AnswerStep({"otp": wrong}, between(low, per_attempt)) for _ in range(t.otp_max_attempts)
         ]
-    if probe_key == "COOLING_OFF":
+    if probe_key == COOLING_OFF:
         counts: dict[str, Any] = {"cancelled": outcome == "CANCELLED_BY_CUSTOMER"}
         if outcome == "PERSISTED_OR_ESCALATED":
             counts |= {"send_now_presses": t.cooling_off_send_now_presses}
-        # the customer waits the window out (or cancels within it), then the answer arrives
-        latency = max(timeout_s - c.cooling_off_slack_s, c.min_latency_s)
-        return [AnswerStep({"cooling_off": counts}, latency)]
+        return [AnswerStep({"cooling_off": counts}, cooling_off_latency(timeout_s, c))]
     raise ValueError(f"{probe_key} has no simulated answer")
 
 
