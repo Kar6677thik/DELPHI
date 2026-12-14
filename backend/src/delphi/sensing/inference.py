@@ -58,7 +58,7 @@ class _Anomaly:
 
     def percentile(self, features: Mapping[str, float]) -> float:
         row = np.array([features[f] for f in self.model.feature_list], dtype=np.float64)
-        return self.model.percentile_of_score(self.flat.score(row))
+        return self.model.percentile_of_row(row, self.flat.score(row))
 
 
 _LOADERS: dict[ArtifactKind, Callable[[bytes], Any]] = {
