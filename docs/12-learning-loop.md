@@ -118,7 +118,7 @@ decisions taken. Label coverage on held decisions (§4) is what keeps that bias 
 ## 3. Exploration logs and off-policy evaluation (OPE)
 
 Every Guardian phase-B probe run logs `selected_by`, `propensity` and the exploration set `E`
-(doc 06 §10; `probe_runs.exploration_set` since migration 0029, #319).
+(doc 06 §10; `probe_runs.exploration_set` since migration 0036, #319).
 
 OPE scope: the **first active probe** of each session (a contextual-bandit view).
 
@@ -161,7 +161,7 @@ propensity must equal (1 − ε)·[a = a*] + ε / |E_i|. A row that disagrees is
 as `rebuild_mismatch` in the report, and so is a row whose rebuilt E is empty (a lower-tier net
 rounded down to −1 becomes the rebuilt a* while the planner's own nets round to 0, #333). Runs
 now store the planner's E (#319); reading it, and
-keeping the rebuild only for runs from before migration 0029, comes next.
+keeping the rebuild only for runs from before migration 0036, comes next.
 "Greedy under candidate KB" re-plans each context with a learning run's candidate KB, so it
 arrives with the learning runs (§2); the other targets need only the logged row
 (`delphi.learning.ope`).
