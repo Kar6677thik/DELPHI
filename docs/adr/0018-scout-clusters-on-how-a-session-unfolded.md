@@ -58,6 +58,12 @@ items (queue and reference), not with training statistics.
 - Two patterns that differ only in their payment features (the same answers and channel, but
   different amounts) are one cluster. The distinguishing features still show the difference,
   and the FDE can split the draft when editing it.
-- S-4 is not settled by this alone. The victims' answers also differ (#493 logs them): the
-  payee is a listed suspect for some and a clean known entity for others, and the Guardian
-  asks different questions. That is the next step on #119.
+- S-4 is not settled by this alone. With this change, 10 of 15 victims reached the queue on
+  the CI stack and the Scout still found no cluster, because their answers differ too (#493
+  logs them). All 10 were KNOWN_DEVICE, and all 7 asked the purpose question answered
+  BELIEVES_RECEIVING_MONEY. But BENEFICIARY_INTEL took four values, COUNTERPARTY_PHONE_RISK
+  and SESSION_BEHAVIOUR two or three each, and CALL_STATUS was on a call for some and not for
+  others. Only two victims gave the same answers on every source. When the queue holds one
+  pattern, HDBSCAN is in its single-cluster mode, where ε is a hard radius: a member needs
+  `min_samples` neighbours with identical answers. What "one pattern" should mean for answers
+  that vary within a scam is the open question on #119.
