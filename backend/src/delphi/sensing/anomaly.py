@@ -9,6 +9,11 @@ over the sorted table of ``n_quantiles`` (10,001) quantiles of the training scor
 the model. ``q`` never decreases as ``s`` rises. It feeds the Guardian prior's open mass and the
 fast-path rule (docs/06 §11, docs/08 §3).
 
+**Out of support (ADR-0017).** A forest never splits on a feature that is constant in its
+training rows, so it can't see a value that training never had (a channel no genuine payment
+used). The model keeps each such column and its value; a payment that differs on any of them
+gets ``q = 1``.
+
 Choosing the training rows (the matured window and observed labels, docs/13 §4) and storing
 the artifact (``model_artifacts``, docs/13 §7) belong to the training job, not to this module.
 """
@@ -28,7 +33,8 @@ from sklearn.ensemble import IsolationForest
 from delphi.sensing.config import AnomalyConfig
 
 FloatMatrix = NDArray[np.float64]
-_BLOB_FORMAT = 1
+_BLOB_FORMAT = 2  # 2 adds ``constant`` (ADR-0017); 1 still loads, with none
+_LEGACY_FORMATS = frozenset({1})
 _MATRIX_NDIM = 2
 
 
@@ -59,6 +65,8 @@ class AnomalyModel:
     feature_list: tuple[str, ...]
     quantiles: FloatMatrix  # shape (n_quantiles,), non-decreasing
     n_train: int
+    # The columns constant in the training rows, with their value (ADR-0017).
+    constant: tuple[tuple[int, float], ...] = ()
 
     def score(self, features: Mapping[str, float]) -> float:
         """The anomaly score ``−score_samples`` of one payment (higher = more anomalous)."""
@@ -73,9 +81,30 @@ class AnomalyModel:
         index = int(np.searchsorted(self.quantiles, score, side="right"))
         return index / len(self.quantiles)
 
+    def out_of_support(self, matrix: FloatMatrix) -> NDArray[np.bool_]:
+        """Per row: does it differ from training on a column that was constant there?"""
+        if not self.constant:
+            return np.zeros(len(matrix), dtype=np.bool_)
+        columns = [c for c, _ in self.constant]
+        values = np.array([v for _, v in self.constant], dtype=np.float64)
+        result: NDArray[np.bool_] = np.any(matrix[:, columns] != values, axis=1)
+        return result
+
+    def percentile_of_row(self, row: FloatMatrix, score: float) -> float:
+        """``q`` for one feature row (columns in ``feature_list``) and its anomaly score."""
+        if self.out_of_support(np.asarray(row, dtype=np.float64).reshape(1, -1))[0]:
+            return 1.0
+        return self.percentile_of_score(score)
+
+    def percentiles(self, matrix: FloatMatrix) -> FloatMatrix:
+        """``q`` for every row of a feature matrix, in one call per model."""
+        index = np.searchsorted(self.quantiles, self.scores(matrix), side="right")
+        q: FloatMatrix = index / len(self.quantiles)
+        return np.where(self.out_of_support(matrix), 1.0, q)
+
     def percentile(self, features: Mapping[str, float]) -> float:
         """``q ∈ [0, 1]`` for one payment's features."""
-        return self.percentile_of_score(self.score(features))
+        return float(self.percentiles(feature_matrix([features], self.feature_list))[0])
 
     def metrics(self) -> dict[str, float]:
         """Stored with the artifact: the training size and the training-score distribution."""
@@ -85,6 +114,7 @@ class AnomalyModel:
             "score_p50": float(self.quantiles[last // 2]),
             "score_p90": float(self.quantiles[round(last * 0.9)]),
             "score_p99": float(self.quantiles[round(last * 0.99)]),
+            "n_constant_features": float(len(self.constant)),
         }
 
     def to_bytes(self) -> bytes:
@@ -97,6 +127,7 @@ class AnomalyModel:
                 "feature_list": list(self.feature_list),
                 "quantiles": self.quantiles,
                 "n_train": self.n_train,
+                "constant": [[c, v] for c, v in self.constant],
             },
             buffer,
         )
@@ -105,13 +136,15 @@ class AnomalyModel:
     @classmethod
     def from_bytes(cls, blob: bytes) -> AnomalyModel:
         payload: dict[str, Any] = joblib.load(io.BytesIO(blob))
-        if payload.get("format") != _BLOB_FORMAT:
-            raise ValueError(f"unknown anomaly artifact format {payload.get('format')!r}")
+        version = payload.get("format")
+        if version != _BLOB_FORMAT and version not in _LEGACY_FORMATS:
+            raise ValueError(f"unknown anomaly artifact format {version!r}")
         return cls(
             forest=payload["forest"],
             feature_list=tuple(payload["feature_list"]),
             quantiles=np.asarray(payload["quantiles"], dtype=np.float64),
             n_train=int(payload["n_train"]),
+            constant=tuple((int(c), float(v)) for c, v in payload.get("constant", ())),
         )
 
 
@@ -239,9 +272,11 @@ def _fit(matrix: FloatMatrix, feature_list: Sequence[str], config: AnomalyConfig
     forest.fit(matrix)
     train_scores = -np.asarray(forest.score_samples(matrix), dtype=np.float64)
     quantiles = np.quantile(train_scores, np.linspace(0.0, 1.0, config.n_quantiles))
+    low, high = matrix.min(axis=0), matrix.max(axis=0)
     return AnomalyModel(
         forest=forest,
         feature_list=tuple(feature_list),
         quantiles=np.asarray(quantiles, dtype=np.float64),
         n_train=len(matrix),
+        constant=tuple((int(c), float(low[c])) for c in np.flatnonzero(low == high)),
     )
