@@ -28,7 +28,9 @@ and the numbers for the pitch.
 8. Persist to `evaluations.metrics`. Render the report page and export
    `docs/reports/evaluation-<profile>-<date>.md` (committed by the owner).
 
-Runtime target: ≤ 30 minutes for `eval` on the home server (4 cores), ≤ 2 minutes for `test`.
+Runtime target: ≤ 40 minutes for `eval` on a 4-core Kaggle CPU notebook, with
+`DELPHI_EVAL_WORKERS` at its default; ≤ 2 minutes for `test`. Kaggle is where `eval` is measured:
+it doesn't fit the home server's memory (step 1).
 Engine work is parallelised with `multiprocessing` (4 workers). Results must not depend on the
 number of workers (per-customer RNG streams). The harness splits the work **by policy**
 (`delphi.evaluation.harness.run_policies`, #123), not by customer: within one policy, customers
@@ -66,8 +68,14 @@ workers, sampled every second; `eval` on 4 workers. Kaggle's cores are slower th
 | `main` before #302 | 841 s | 958 s | 1,350 s | 57 min | 25.29 GiB (replay) |
 | + `gc.freeze` before the fork | 899 s | 1,051 s | 1,562 s | 64 min | 19.57 GiB (replay) |
 | + one shared `ReplayBase` | 914 s | 1,023 s | 1,479 s | 63 min | 18.80 GiB (replay) |
+| `9c41d6c`, after #302's later PRs | 593 s | 549 s | 1,098 s | 37.7 min | 20.41 GiB (replay) |
+| + the derived ledger, the id pass (#485, #486) | 561 s | 512 s | 1,244 s | 39.2 min | 18.87 GiB (replay) |
+| + a shared reference window and OTP draws (#487) | 633 s | 570 s | 1,094 s | 39.8 min | 18.98 GiB (replay) |
 
-Training peaks at 9.24 GiB and generation at 4.64 GiB in every row. The replay's workers still
+In the first three rows training peaks at 9.24 GiB and generation at 4.64 GiB; in the last two,
+8.16 GiB and 4.08 GiB. The last three ran on current Kaggle machines, sampled every 0.5 s, and
+their times vary by about 10% between machines: #487 doesn't touch generation or training, yet
+they took 72 s and 58 s longer in its row. The replay's workers still
 grow while they run (about 12 GiB at the start to 18.6 at the end): each touches the per-payment
 objects it reads (the stream items, the sensing inputs) and keeps its own outcomes, and touching
 an inherited object copies its page.
@@ -81,11 +89,13 @@ an inherited object copies its page.
   bank's history) that every policy's bank forks from, so the workers no longer walk the history.
   It also holds each stream payment's OTP draw, the same for every policy, so no replay draws
   it again (#302). At a tenth of `eval` the draws take 1.5 MiB, and the reference window 7.6 MiB.
-- **The runtime target is not met yet:** `eval` takes 63 minutes on Kaggle's 4 cores, about 40
-  minutes on the server's if the 1.6× holds, against ≤ 30. Generation (914 s) and training
-  (1,023 s) run on one core before the replay starts. The 4.5 GiB budget in step 1 is the
-  generation's, which peaked at 4.64 GiB PSS in these runs, before the ledger was derived
-  (#302). Times are judged on the server's cores; the owner measures them.
+- **The runtime target is met:** `eval` took 37.7, 39.2 and 39.8 minutes in the last three runs,
+  against ≤ 40 (#302). The stages are now spread evenly: about 10 minutes for generation and 9
+  for training, both on one core before the replay starts, and 18 for the replays. Going under
+  30 minutes would take a redesign, either overlapping training with the replays or changing the
+  planner's memo, and the memo would change the numbers; the owner judged a runtime target not
+  worth that. The 4.5 GiB budget in step 1 is the generation's, met at 4.08 GiB PSS once the
+  ledger was derived (#485). Times are judged on Kaggle's 4 cores; the owner measures them.
 - **Where evaluation runs.** The cluster's worker pod is limited to 1536Mi
   (`deploy/k8s/base/worker.yaml`), so an `eval` run never runs in it: it runs off-cluster or as its
   own Job sized for it (about 20 GiB for `eval` on 4 workers, #302). `DELPHI_EVAL_WORKERS` (default 4) sets the

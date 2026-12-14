@@ -227,8 +227,8 @@ the markdown export; the live KPIs on Overview.
 Exit criteria:
 
 - [ ] E2E-S5 passes on `test` (FR-EVL-04).
-- [ ] A full `eval` run completes in ≤ 30 min on the server. Two runs with the same seed give
-  identical metrics (NFR-01).
+- [ ] A full `eval` run completes in ≤ 40 min on a 4-core Kaggle CPU notebook (doc 22 §1). Two
+  runs with the same seed give identical metrics (NFR-01).
 - [ ] The report is committed to `docs/reports/` with an honest statement for each
   pre-registered target (doc 22 §5).
 
