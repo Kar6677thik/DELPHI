@@ -92,9 +92,23 @@ def test_the_matrix_one_hots_outcomes_with_not_observed_and_z_scores_features() 
 
 
 def test_two_planted_patterns_become_two_clusters_and_scattered_points_stay_in_the_queue() -> None:
+    # Far from both patterns in what HDBSCAN reads (ADR-0018): answers neither gives, another
+    # channel and F3 stages, √10 from each pattern (A and B are √8 apart), so they leave the
+    # tree before it splits; and too few to be a pattern of their own.
+    answers = (
+        ("ON_CALL_KNOWN_CONTACT", "NEW_DEVICE", "HIGH_RISK_PURPOSE"),
+        ("NOT_ON_CALL", "KNOWN_DEVICE", "TIMING_ANOMALOUS"),
+        ("NOT_ON_CALL", "NEW_DEVICE", "PLAUSIBLE_NORMAL_TIMING"),
+    )
     scattered = [
-        ScoutItem(f"n{i}", {}, {"amount_log10": float(v)}, "UPI_PUSH")
-        for i, v in enumerate((-10.0, 15.0, 30.0))  # far from both patterns and each other
+        ScoutItem(
+            f"n{i}",
+            dict(zip(SOURCES, given, strict=True)),
+            {"amount_log10": float(v)},
+            "UPI_PUSH",
+            frozenset({"INITIAL_ACCESS", "EXECUTION"}),
+        )
+        for i, (given, v) in enumerate(zip(answers, (-10.0, 15.0, 30.0), strict=True))
     ]
     result = scout(
         [*PATTERN_A, *PATTERN_B, *scattered],
@@ -204,6 +218,45 @@ def test_a_pattern_one_answer_apart_stays_its_own_cluster() -> None:
     members = sorted(sorted(c.member_ids) for c in result.clusters)  # type: ignore[attr-defined]
     assert members == sorted([sorted(i.id for i in PATTERN_B), sorted(i.id for i in near)])
     assert NOISE == -1
+
+
+def test_payment_features_that_vary_within_a_pattern_do_not_split_it() -> None:
+    """ADR-0018: S-4's victims differ in age, amount, device age and more; in the Scout's z
+    units each victim sat about 4 from its neighbours, all noise at epsilon 1.0. HDBSCAN
+    clusters on the outcome, channel and F3 columns only, and the features still distinguish
+    the cluster from the reference."""
+    rng = np.random.default_rng(11)
+    spread = [
+        ScoutItem(
+            f"s{i}",
+            {"PURPOSE_QUESTION": "BELIEVES_RECEIVING_MONEY"},
+            {  # one SPACE standard deviation each: the run's own z-scoring gives about this
+                "amount_log10": 3.5 + 0.5 * rng.normal(),
+                "hour_deviation": 1.5 + rng.normal(),
+            },
+            "UPI_COLLECT_APPROVAL",
+        )
+        for i in range(12)
+    ]
+    x = matrix(spread, SPACE)
+    gaps = np.sort(np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1)), axis=1)[:, 1]
+    assert np.median(gaps) > 0  # the features alone keep the members apart
+    [cluster] = _run(spread).clusters  # type: ignore[attr-defined]
+    assert sorted(cluster.member_ids) == sorted(i.id for i in spread)
+    assert "channel=UPI_COLLECT_APPROVAL" in [d["feature"] for d in cluster.distinguishing_features]
+    assert SPACE.clustering_columns == [
+        i for i, c in enumerate(SPACE.columns) if not c.startswith("z:")
+    ]
+    assert len(SPACE.clustering_columns) == len(SPACE.columns) - len(SPACE.feature_means)
+
+
+def test_scattered_points_that_differ_only_in_payment_features_stay_noise() -> None:
+    """Fewer than min_cluster_size alike in what HDBSCAN reads: noise, however their
+    features differ."""
+    result = _run([*PATTERN_A, *SCATTERED])
+    [cluster] = result.clusters  # type: ignore[attr-defined]
+    assert sorted(cluster.member_ids) == sorted(i.id for i in PATTERN_A)
+    assert set(result.noise_ids) == {"n0", "n1", "n2"}  # type: ignore[attr-defined]
 
 
 COLUMNS = ["flag", "noise", "same", "spread"]
