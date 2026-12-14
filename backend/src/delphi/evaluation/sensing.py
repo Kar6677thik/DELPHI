@@ -17,8 +17,6 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from uuid import UUID
 
-import numpy as np
-
 from delphi.evaluation.stream import eval_stream
 from delphi.guardian.api import PriorInputs
 from delphi.kb.model import KnowledgeBase
@@ -102,8 +100,7 @@ def train_and_score(
         {str(k): float(v) for k, v in raw.items()} for raw in features[names].to_dict("records")
     ]
     p_payment = model.probabilities(feature_matrix(rows, model.feature_list))
-    scores = anomaly.scores(feature_matrix(rows, anomaly.feature_list))
-    q = np.searchsorted(anomaly.quantiles, scores, side="right") / len(anomaly.quantiles)
+    q = anomaly.percentiles(feature_matrix(rows, anomaly.feature_list))
     inputs: dict[UUID, PriorInputs] = {}
     for n, payment_id in enumerate(stream):
         inputs[UUID(payment_id)] = PriorInputs(

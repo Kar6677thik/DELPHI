@@ -195,6 +195,13 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   matured window, observed labels only, up to the job's training cutoff).
 - `q` = the empirical percentile of the payment's anomaly score (−`score_samples`) within the
   training scores (stored as a sorted array of 10,001 quantiles in the artifact).
+- **Out of support (ADR-0017).** A forest never splits on a feature that is constant in its
+  training rows, so it can't see a value training never had (on `eval`: `limit_change_24h`,
+  `channel_UPI_COLLECT_APPROVAL` and `channel_CASH_OUT`). Training stores each constant column
+  with its value in the artifact, and a payment that differs on any of them gets `q = 1`. Every
+  scoring path applies it: the Guardian's inference, the batch scoring and the harness.
+  Artifacts stored before the rule (blob format 1) load with no constant columns and score as
+  before until the next `TRAIN_SENSING`.
 - No quality gate: the ANOMALY artifact is activated on every training
   (`delphi.sensing.trainers.train_anomaly_artifact`, #90).
 

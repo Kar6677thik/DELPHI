@@ -224,3 +224,83 @@ def test_the_flat_forest_matches_the_model_percentile(config: AnomalyConfig) -> 
     for row in _rows(100, seed=4):
         matrix = feature_matrix([row], FEATURES)
         assert model.percentile_of_score(flat.score(matrix[0])) == model.percentile(row)
+
+
+# ------------------------------------------------- out of support (ADR-0017, #359)
+
+CHANNEL = ("amount_log10", "hour_deviation", "count_24h", "channel_UPI_COLLECT_APPROVAL")
+
+
+@pytest.fixture(scope="module")
+def channel_model(config: AnomalyConfig) -> AnomalyModel:
+    """Trained on rows where the collect channel is never used: a constant 0 column."""
+    rows = [{**row, "channel_UPI_COLLECT_APPROVAL": 0.0} for row in _rows(N_TRAIN, seed=5)]
+    return train_anomaly(rows, CHANNEL, config)
+
+
+def test_training_records_the_constant_columns(channel_model: AnomalyModel) -> None:
+    assert channel_model.constant == ((3, 0.0),)
+    assert channel_model.metrics()["n_constant_features"] == 1.0
+
+
+def test_a_value_training_never_had_gets_q_1(channel_model: AnomalyModel) -> None:
+    """The forest can't split on the constant column, so its own score barely moves; the
+    rule gives q = 1 however typical the rest of the payment is."""
+    typical = {"amount_log10": 3.0, "hour_deviation": 0.5, "count_24h": 2.0}
+    seen = {**typical, "channel_UPI_COLLECT_APPROVAL": 0.0}
+    unseen = {**typical, "channel_UPI_COLLECT_APPROVAL": 1.0}
+    assert channel_model.percentile(seen) < 0.9
+    assert channel_model.percentile_of_score(channel_model.score(unseen)) < 0.9
+    assert channel_model.percentile(unseen) == 1.0
+
+
+def test_every_scoring_path_applies_the_rule(channel_model: AnomalyModel) -> None:
+    flat = FlatForest.of(channel_model.forest)
+    rows = [
+        {**row, "channel_UPI_COLLECT_APPROVAL": float(i % 2)}
+        for i, row in enumerate(_rows(40, seed=6))
+    ]
+    matrix = feature_matrix(rows, CHANNEL)
+    batch = channel_model.percentiles(matrix)
+    one_by_one = [channel_model.percentile(row) for row in rows]
+    flat_path = [channel_model.percentile_of_row(m, flat.score(m)) for m in matrix]
+    np.testing.assert_array_equal(batch, one_by_one)
+    np.testing.assert_array_equal(batch, flat_path)
+    assert np.all(batch[1::2] == 1.0)
+
+
+def test_a_model_with_no_constant_column_is_unchanged(model: AnomalyModel) -> None:
+    assert model.constant == ()
+    rows = _rows(30, seed=7)
+    matrix = feature_matrix(rows, FEATURES)
+    expected = [model.percentile_of_score(s) for s in model.scores(matrix)]
+    np.testing.assert_array_equal(model.percentiles(matrix), expected)
+
+
+def test_the_blob_keeps_the_constant_columns(channel_model: AnomalyModel) -> None:
+    restored = AnomalyModel.from_bytes(channel_model.to_bytes())
+    assert restored.constant == channel_model.constant
+
+
+def test_a_format_1_blob_still_loads_with_no_rule(channel_model: AnomalyModel) -> None:
+    """Artifacts stored before ADR-0017 keep scoring as they did until the next training."""
+    import io
+
+    import joblib
+
+    buffer = io.BytesIO()
+    joblib.dump(
+        {
+            "format": 1,
+            "forest": channel_model.forest,
+            "feature_list": list(channel_model.feature_list),
+            "quantiles": channel_model.quantiles,
+            "n_train": channel_model.n_train,
+        },
+        buffer,
+    )
+    legacy = AnomalyModel.from_bytes(buffer.getvalue())
+    assert legacy.constant == ()
+    unseen = {"amount_log10": 3.0, "hour_deviation": 0.5, "count_24h": 2.0}
+    unseen["channel_UPI_COLLECT_APPROVAL"] = 1.0
+    assert legacy.percentile(unseen) < 1.0
