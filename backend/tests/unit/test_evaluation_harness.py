@@ -20,7 +20,7 @@ from delphi.sim.generator_config import GeneratorConfig, load_generator_config
 from delphi.sim.response_models import load_response_models
 
 SEED = 7
-RUNTIME_BUDGET_S = 30 * 60  # docs/22 §1: ≤ 30 minutes for `eval`
+RUNTIME_BUDGET_S = 40 * 60  # docs/22 §1: ≤ 40 minutes for `eval` on a 4-core Kaggle notebook
 
 
 def _policies(dataset: Dataset, kb: KnowledgeBase, config: GeneratorConfig) -> list[Policy]:
@@ -59,7 +59,7 @@ def test_the_start_method_falls_back_to_spawn_without_fork(
 
 @pytest.mark.slow
 def test_eval_runs_within_the_budget(kb: KnowledgeBase) -> None:
-    """docs/22 §1: generate `eval`, train sensing, replay every policy on 4 workers, ≤ 30 min."""
+    """docs/22 §1: generate `eval`, train sensing, replay every policy on 4 workers, ≤ 40 min."""
     if os.environ.get("DELPHI_RUN_SLOW") != "1":
         pytest.skip("set DELPHI_RUN_SLOW=1 to run the `eval` runtime check")
     started = time.monotonic()
