@@ -292,11 +292,10 @@ describe('Guardian session detail (docs/18 §2 /guardian/:id)', () => {
       ),
     );
     renderApp(`/guardian/${SESSION_ID}`);
-    const timeline = await screen.findByRole('list', { name: 'Posterior by step' });
-    expect(within(timeline).getAllByRole('list')[0]).toHaveAttribute(
-      'aria-label',
-      'Prior (scripted for the story)',
-    );
+    const trail = await screen.findByRole('region', { name: 'How each answer moved the belief' });
+    const first = within(trail).getAllByRole('row')[1] as HTMLElement;
+    expect(within(first).getByText('Before any probe')).toBeInTheDocument();
+    expect(within(first).getByText('Scripted for the story')).toBeInTheDocument();
   });
 
   it('shows the timeline, the risk table, the baselines, the candidates and the DD pack link', async () => {
@@ -307,19 +306,21 @@ describe('Guardian session detail (docs/18 §2 /guardian/:id)', () => {
     );
     renderApp(`/guardian/${SESSION_ID}`);
     expect(await screen.findByRole('heading', { name: 'Guardian session' })).toBeInTheDocument();
-    const timeline = await screen.findByRole('list', { name: 'Posterior by step' });
+    const trail = await screen.findByRole('region', { name: 'How each answer moved the belief' });
     expect(
-      within(timeline)
-        .getAllByRole('list')
-        .map((b) => b.getAttribute('aria-label')),
+      within(trail)
+        .getAllByRole('rowheader')
+        .map((h) => h.textContent),
     ).toEqual([
-      'Prior',
-      '1. Call status: On call unknown number',
-      '2. Spell breaker police: Hesitation or app switch',
+      'Before any probe',
+      'Call statusOn call unknown number',
+      'Spell breaker policeHesitation or app switch',
     ]);
+    // The trail follows the leading hypothesis, named from the KB, to its share now.
     expect(
-      await within(timeline).findByText('Coerced victim — digital arrest 71%'),
+      await within(trail).findByRole('columnheader', { name: 'Coerced victim — digital arrest' }),
     ).toBeInTheDocument();
+    expect(within(trail).getAllByRole('row').at(-1)).toHaveTextContent('71%');
     // The current belief, on its own card (the Oracle, or the bar where there is no WebGL).
     const belief = screen.getByRole('region', { name: 'What DELPHI believes' });
     expect(within(belief).getByText('Coerced victim — digital arrest 71%')).toBeInTheDocument();

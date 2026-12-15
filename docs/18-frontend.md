@@ -26,7 +26,7 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | `/` | Overview | all | KPI tiles (doc 22 §7), queues summary, recent decisions, active alerts |
 | `/phone` | Mock phone (presenter view) | `demo:drive` | Left: phone frame (persona picker, payee list, amount, pay button, probe screens per `ui` type, decision screens). Right: live DELPHI panel (hypothesis bar, candidates, decision). Toggle "Phone only" for the judge projector |
 | `/guardian` | Guardian monitor | all | session list (live via SSE), filters, unexplained flag |
-| `/guardian/:id` | Session detail | all | hypothesis-bar timeline, candidates table per step, decision and risk table, baseline comparison, DD pack link |
+| `/guardian/:id` | Session detail | all | evidence trail, candidates table per step, decision and risk table, baseline comparison, DD pack link |
 | `/cases` | Case queue | all | sortable table: SLA countdown, type, protocol, leading hypothesis, expected loss, campaign |
 | `/cases/:id` | Navigator console | all (write: `case:write`) | doc 09 §2 layout |
 | `/cases/:id/dd-pack` | DD pack (printable) | all | print stylesheet; browser "Save as PDF" |
@@ -301,8 +301,9 @@ pinned KB version) with an "Unexplained" badge, status, decision and the B1 / B2
 middle band reads "OTP step-up"). Filters: status and mode (from the schema's enums), decision
 (the ACTIVE KB's `GUARDIAN_PAYMENT` decisions) and "unexplained only". `/guardian/:id` shows the
 decision with its terminal reason (a customer cancel shows the reason alone), the
-`HypothesisTimeline` (the prior, then the posterior after each completed probe; "No observations
-yet." when there are none), the `RiskTable`, the baseline comparison (B2's `OTP_STEP_UP` reads
+`EvidenceTrail` (a table: the prior, then each completed probe with its outcome, giving the share
+of the leading hypothesis after it and the change in points; "No observations yet." when there are
+none), the `RiskTable`, the baseline comparison (B2's `OTP_STEP_UP` reads
 "released if the OTP passes"), one `CandidatesTable` per planning step and the DD pack link.
 Hypothesis names and colours come from the session's pinned KB version (`GET /kb/versions/{id}`,
 fetched once per version). The candidates come typed as `ProbeCandidateView` (#198); only the
@@ -387,7 +388,11 @@ motion), and it stays honest: what moves is the engine's numbers.
 
 - `HypothesisBar`: horizontal stacked bar. Fixed colour per hypothesis (doc 07 §4). Every
   segment ≥ 4% shows its label and percentage; smaller segments are grouped into "other" with a
-  tooltip. A `timeline` variant stacks one bar per step.
+  tooltip.
+- `EvidenceTrail`: one row per observation (the prior, then each probe with its outcome), the
+  share of one hypothesis after it as a bar in its KB colour and a percentage, and the change in
+  points from the row before. It follows the leading hypothesis, so a step's effect reads as one
+  number, not as a change in stacked segments.
 - `CandidatesTable`: source, eligible/reason, cost ₹, VoI ₹, net value ₹, settle %, selected
   badge (GREEDY/EXPLORE + propensity).
 - `RiskTable`: decision → expected loss ₹, lowest first, with one row highlighted and marked in

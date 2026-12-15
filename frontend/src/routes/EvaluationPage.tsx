@@ -72,6 +72,24 @@ export function cell(estimate: Estimate | undefined, kind: Kind): string {
   return `${figure(estimate.value, kind)} [${figure(estimate.low, kind)}, ${figure(estimate.high, kind)}]`;
 }
 
+/** A cell as two lines: the value, then its 95% CI in smaller grey figures. */
+function Cell({ estimate, kind }: { estimate: Estimate | undefined; kind: Kind }) {
+  if (estimate?.value === undefined || estimate.value === null) {
+    return <span className="text-muted">n/a</span>;
+  }
+  const hasCi = estimate.low !== null && estimate.high !== null;
+  return (
+    <>
+      <span className="block text-ink">{figure(estimate.value, kind)}</span>
+      {hasCi && (
+        <span className="mt-0.5 block text-[12px] text-muted">
+          {figure(estimate.low, kind)} – {figure(estimate.high, kind)}
+        </span>
+      )}
+    </>
+  );
+}
+
 function ResultsTable({
   run,
   policies,
@@ -93,7 +111,11 @@ function ResultsTable({
               Metric
             </th>
             {shown.map((p) => (
-              <th key={p} scope="col" className="py-2 pr-6 text-right font-normal">
+              <th
+                key={p}
+                scope="col"
+                className={`py-2 pr-6 text-right ${p === 'DELPHI' ? 'font-semibold text-ink' : 'font-normal'}`}
+              >
                 {p}
               </th>
             ))}
@@ -102,12 +124,12 @@ function ResultsTable({
         <tbody>
           {ROWS.map(([key, label, kind]) => (
             <tr key={key} className="border-b border-line last:border-0">
-              <th scope="row" className="py-3 pr-6 font-normal text-soft">
+              <th scope="row" className="py-3 pr-6 align-top font-normal text-ink">
                 {label}
               </th>
               {shown.map((p) => (
-                <td key={p} className="figure py-3 pr-6 text-right whitespace-nowrap text-ink">
-                  {cell(run.metrics[p]?.[key], kind)}
+                <td key={p} className="figure py-3 pr-6 text-right align-top whitespace-nowrap">
+                  <Cell estimate={run.metrics[p]?.[key]} kind={kind} />
                 </td>
               ))}
             </tr>

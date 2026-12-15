@@ -85,7 +85,7 @@ export function OverviewPage() {
 
       <KpiStrip summary={summary.data} />
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      <div className="mt-6 grid items-start gap-6 lg:grid-cols-2">
         <Decisions summary={summary.data} window={window} />
         <Queue summary={summary.data} />
         <Yields summary={summary.data} window={window} />
@@ -238,7 +238,7 @@ function Card({
   return (
     <section aria-labelledby={id} className="rounded-md bg-surface p-8">
       <div className="flex items-baseline justify-between gap-4">
-        <h2 id={id} className="text-[20px] text-muted">
+        <h2 id={id} className="text-[18px] font-semibold text-ink">
           {title}
         </h2>
         {action}

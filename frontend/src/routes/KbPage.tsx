@@ -172,7 +172,7 @@ function Card({
   return (
     <section aria-labelledby={id} className="rounded-md bg-surface p-8">
       <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
-        <h2 id={id} className="text-[20px] text-muted">
+        <h2 id={id} className="text-[18px] font-semibold text-ink">
           {title}
         </h2>
         {action}

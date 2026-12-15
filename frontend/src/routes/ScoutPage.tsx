@@ -119,7 +119,7 @@ export function ScoutPage() {
       )}
       <JobFollowAlert job={followed} />
 
-      <h2 className="mt-8 text-[20px] text-muted">Clusters</h2>
+      <h2 className="mt-8 text-[18px] font-semibold text-ink">Clusters</h2>
       {clusters.isError && (
         <div className="mt-3">
           <ProblemAlert error={clusters.error} title="Could not load the clusters" />
