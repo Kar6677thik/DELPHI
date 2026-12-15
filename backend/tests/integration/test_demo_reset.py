@@ -394,6 +394,32 @@ def test_a_second_reset_at_once_skips(seeded: Bank) -> None:
     assert job["result"] == {"skipped": "another demo reset is running"}
 
 
+def test_kb_v1_loaded_after_the_seed_is_kept_and_active_again(
+    seeded: Bank, kb: KnowledgeBase
+) -> None:
+    """#505: a database whose KB was loaded again after the seed holds a KB v1 newer than the
+    marker, under another id. The reset keeps it and makes it ACTIVE, not "KB v1 is missing"."""
+    with seeded.sessions.begin() as s:
+        seed_done = s.execute(select(datasets.c.seed_completed_at)).scalar_one()
+        s.execute(update(kb_versions).values(status=KbStatus.RETIRED.value))
+        v1 = s.execute(select(func.min(kb_versions.c.id))).scalar_one()
+        # As on a database whose KB v1 row was written after the seed: newer than the marker.
+        s.execute(
+            update(kb_versions)
+            .where(kb_versions.c.id == v1)
+            .values(created_at=seed_done + timedelta(days=5))
+        )
+    seeded.clock.advance(timedelta(days=6))
+    with seeded.sessions.begin() as s:
+        later = insert_version(s, seeded.clock, kb, status=KbStatus.ACTIVE, change_summary="later")
+    job = _reset(seeded)
+    assert job["status"] == JobStatus.SUCCEEDED, job["error"]
+    with seeded.owner.connect() as conn:
+        kbs = dict(conn.execute(select(kb_versions.c.id, kb_versions.c.status)).all())
+    assert kbs == {v1: KbStatus.ACTIVE.value}
+    assert later not in kbs
+
+
 def test_a_kept_variant_batched_after_the_seed_is_unbatched(
     seeded: Bank, kb: KnowledgeBase
 ) -> None:
