@@ -27,19 +27,40 @@ queue since the last run.
 
 - probe/evidence outcomes, one-hot per source, plus one `not_observed` indicator per source;
 - every payment feature in doc 13 §3 marked `scout` ✔ (including the ones excluded from the
-  prior model), z-scored using the training means and standard deviations;
+  prior model, and `amount_log10`, the amount band), z-scored with the means and standard
+  deviations of the run's items (its queue items and the reference sessions);
 - payment channel one-hot;
-- amount band (log10 amount, z-scored);
 - F3 stage indicators of the customer's last 24 h of events.
 
 **Clustering:** scikit-learn `HDBSCAN(min_cluster_size=5, min_samples=3, metric="euclidean",
-allow_single_cluster=True)` on the queue items from the last 30 days. A queue holding one
-pattern (the Scout's main case: in S-4, collect-refund scams dominate the queue) is one cluster,
-not all noise. With a single cluster, HDBSCAN keeps only its densest members unless
-`cluster_selection_epsilon` is set: `scout.cluster_selection_epsilon` (1.0, a KB model default,
-approved on #117), below the √2 distance of one differing outcome, so a
-pattern keeps all its members while a pattern that differs in one answer stays separate. Points
-labelled noise stay in the queue.
+allow_single_cluster=True)` on the queue items from the last 30 days, over the columns that
+say how the session unfolded, weighted by what in them is unexplained:
+
+- **Payment features** are left out of the distance
+  ([ADR-0018](adr/0018-scout-clusters-on-how-a-session-unfolded.md)). They describe who paid
+  what (age, amount, device age), which varies within one scam. They still feed each cluster's
+  distinguishing features below.
+- **Each answer** counts by how strongly it points to ∅
+  ([ADR-0019](adr/0019-scout-weighs-answers-by-what-is-unexplained.md)). With
+  `r(o) = (1/|O|) / max_h P(o | h)` over the ACTIVE KB's hypotheses (∅'s row is uniform,
+  doc 06 §2), `w(o) = ln r(o)` when `r(o) ≥ scout.min_unexplained_ratio` (2.0, a KB model
+  default), else 0. In KB v1:
+  - BELIEVES_RECEIVING_MONEY weighs ln 25 ≈ 3.2;
+  - an answer some hypothesis explains, or nearly does, weighs 0. Context that varies within
+    one scam (the payee's listing, phone risk, session behaviour, call status) drops out.
+
+  A promoted typology's answers stop drawing the Scout. `not_observed` weighs 0: a question
+  not asked says nothing about the scam.
+- **Channel and F3 stages** count 1.
+
+A queue holding one pattern (the Scout's main case: in S-4, collect-refund scams dominate the
+queue) is one cluster, not all noise. No `cluster_selection_epsilon` is passed (ADR-0019): the
+weighted distances fall below it, and scikit-learn's epsilon search fails when two clusters
+closer than it merge at the root. `scout.cluster_selection_epsilon` stays a KB model default
+only so a stored version that sets it still loads. **A cluster is a candidate only if at least
+half its members gave the same answer with a weight above 0.** A cluster that shares nothing
+unexplained (sessions queued on the anomaly percentile alone) has nothing new to name. Its
+members, like the points labelled noise, stay in the queue.
 
 **For each cluster:**
 

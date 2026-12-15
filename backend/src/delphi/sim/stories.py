@@ -101,8 +101,9 @@ from delphi.sim.truth import payment_truth, persona_manifests, scenario_instance
 
 # Story S-4's next step, from the KB's state (`delphi.sim.api.s4_step`).
 S4StepFn = Callable[[], S4Step]
-# A genuine draw can make no payment (docs/14 §4): S-4 tries this many times over per session.
-_S4_TRIES = 4
+# A draw can make no payment (docs/14 §4): S-4 draws a session up to this many times, then fails
+# the step (docs/14 §10), so a step writes all its sessions or none (#495).
+_S4_TRIES = 64
 
 # The namespace of the ids a story keys (its payment, its truth, S-2's new phone).
 STORY_ID_NAMESPACE = UUID("4f0c2a52-1d8e-4b7a-9a43-6d2b5e8c1f70")
@@ -573,8 +574,11 @@ def reveal(
             if made_one is not None:
                 written.append((made_one.payment_id, made_one.payer_account_id))
                 break
-    if not written:
-        raise ValueError(f"story {S4}: no session of step {step} could be made")
+        else:
+            raise ValueError(
+                f"story {S4}: a {scenario.value} session of step {step} could not be made"
+                f" in {_S4_TRIES} draws"
+            )
     return Reveal(_customers(conn, [a for _, a in written]), tuple(i for i, _ in written), step)
 
 

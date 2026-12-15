@@ -2,10 +2,13 @@
 items, with no I/O. The ``RUN_SCOUT`` job loads the items and stores what this returns.
 
 - **Feature vector per item:** each source's outcome one-hot plus a ``not_observed`` indicator;
-  the doc 13 §3 ``scout`` payment features, z-scored with the sensing model's training means and
-  standard deviations; the channel one-hot; and the F3 stage indicators of the customer's last
-  24 h.
-- **Clustering:** scikit-learn ``HDBSCAN`` with the KB's ``scout.min_cluster_size`` and
+  the doc 13 §3 ``scout`` payment features, z-scored with the means and standard deviations
+  the caller gives (``RUN_SCOUT``: the run's queue and reference items); the channel one-hot;
+  and the F3 stage indicators of the customer's last 24 h.
+- **Clustering:** on the columns that say how the session unfolded, the outcome, channel and
+  F3 columns (``FeatureSpace.clustering_columns``); the payment features describe who paid
+  what, differ within one scam, and feed only the distinguishing features (ADR-0018).
+  scikit-learn ``HDBSCAN`` with the KB's ``scout.min_cluster_size`` and
   ``min_samples`` (Euclidean), allowing a single cluster: a queue that holds one pattern (the
   Scout's main case, e.g. S-4's collect-refund scams) gives that one cluster, not all noise.
   In that case HDBSCAN keeps only the pattern's densest members unless a
@@ -20,6 +23,7 @@ items, with no I/O. The ``RUN_SCOUT`` job loads the items and stores what this r
 
 from __future__ import annotations
 
+import math
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
@@ -33,6 +37,7 @@ NOISE = -1
 TOP_FEATURES = 8  # docs/11 §2
 NAME_FEATURES = 3  # the template name lists the top 3
 NOT_OBSERVED = "not_observed"
+Z_PREFIX = "z:"  # a payment feature's column
 _EPS = 1e-9
 
 FloatArray = NDArray[np.float64]
@@ -54,18 +59,68 @@ class FeatureSpace:
     """The columns of the Scout's matrix, fixed for one run."""
 
     sources: Mapping[str, Sequence[str]]  # source → its outcomes (KB order)
-    feature_means: Mapping[str, float]  # the training means of the scout features
+    feature_means: Mapping[str, float]  # the scout features' means (RUN_SCOUT: the run's items)
     feature_stds: Mapping[str, float]
     channels: Sequence[str]
     f3_stages: Sequence[str]
+    # source → one weight per outcome (KB order): how strongly the answer points to ∅
+    # (``novelty_weights``, ADR-0019). None: every answer and ``not_observed`` count 1.
+    answer_weights: Mapping[str, Sequence[float]] | None = None
 
     @property
     def columns(self) -> list[str]:
         cols = [f"{s}={o}" for s, outs in self.sources.items() for o in (*outs, NOT_OBSERVED)]
-        cols += [f"z:{f}" for f in self.feature_means]
+        cols += [f"{Z_PREFIX}{f}" for f in self.feature_means]
         cols += [f"channel={c}" for c in self.channels]
         cols += [f"f3={stage}" for stage in self.f3_stages]
         return cols
+
+    @property
+    def clustering_columns(self) -> list[int]:
+        """The columns HDBSCAN clusters on: every column but the payment features (ADR-0018).
+        A z-scored feature varies within one scam (each victim's age, amount, device age), and
+        14 of them on S-4's victims put each one about 4 from its neighbours."""
+        return [i for i, c in enumerate(self.columns) if not c.startswith(Z_PREFIX)]
+
+    @property
+    def clustering_scale(self) -> FloatArray:
+        """Each clustering column's weight (ADR-0019): an answer's ``answer_weights`` entry,
+        ``not_observed`` 0 (a question not asked says nothing about the scam), channel and F3
+        1. Without ``answer_weights``, all 1."""
+        scale: list[float] = []
+        for source, outcomes in self.sources.items():
+            if self.answer_weights is None:
+                scale += [1.0] * (len(outcomes) + 1)
+            else:
+                scale += [*self.answer_weights[source], 0.0]
+        scale += [1.0] * (len(self.channels) + len(self.f3_stages))
+        return np.asarray(scale, dtype=np.float64)
+
+
+def novelty_weights(
+    sources: Mapping[str, Sequence[str]],
+    likelihoods: Sequence[Mapping[str, Sequence[float]]],
+    *,
+    min_ratio: float,
+) -> dict[str, list[float]]:
+    """ADR-0019: each answer's weight, ``ln(r)`` where ``r = (1/|O|) / max_h P(o | h)`` over
+    the hypotheses' likelihood rows (``likelihoods``: one mapping source → probabilities per
+    hypothesis), and 0 when ``r`` is below ``min_ratio`` (the KB's
+    ``scout.min_unexplained_ratio``). ∅'s row is uniform (docs/06 §2), so ``r`` is how much more
+    likely the answer is under ∅ than under the hypothesis that explains it best: KB v1's
+    BELIEVES_RECEIVING_MONEY (0.01 under every hypothesis) weighs ln 25; an answer a hypothesis
+    explains, or nearly does, weighs 0."""
+    weights: dict[str, list[float]] = {}
+    for source, outcomes in sources.items():
+        rows = [h[source] for h in likelihoods if source in h]
+        uniform = 1.0 / len(outcomes)
+        out: list[float] = []
+        for i in range(len(outcomes)):
+            best = max((r[i] for r in rows), default=0.0)
+            ratio = uniform / best if best > 0 else 0.0
+            out.append(math.log(ratio) if ratio >= min_ratio else 0.0)
+        weights[source] = out
+    return weights
 
 
 def matrix(items: Sequence[ScoutItem], space: FeatureSpace) -> FloatArray:
@@ -202,6 +257,33 @@ class ScoutResult:
     noise_ids: tuple[str, ...] = field(default_factory=tuple)
 
 
+def _weight(space: FeatureSpace, source: str, outcome: str) -> float:
+    outcomes = space.sources.get(source, ())
+    if space.answer_weights is None or outcome not in outcomes:
+        return 0.0
+    return float(space.answer_weights[source][list(outcomes).index(outcome)])
+
+
+def _without_nothing_new(
+    labels: NDArray[np.int64], queue: Sequence[ScoutItem], space: FeatureSpace
+) -> NDArray[np.int64]:
+    """ADR-0019: a cluster is a candidate only if at least half its members gave the same answer
+    with a weight above 0. A cluster that shares nothing ∅ points to (sessions queued on the
+    anomaly percentile alone) has nothing new to name: its members stay in the queue."""
+    out = labels.copy()
+    for label in set(labels.tolist()) - {NOISE}:
+        members = [item for item, lab in zip(queue, labels, strict=True) if lab == label]
+        new = Counter(
+            (source, outcome)
+            for item in members
+            for source, outcome in item.outcomes.items()
+            if _weight(space, source, outcome) > 0
+        )
+        if not new or max(new.values()) * 2 < len(members):
+            out[labels == label] = NOISE
+    return out
+
+
 def scout(
     queue: Sequence[ScoutItem],
     reference: Sequence[ScoutItem],
@@ -218,11 +300,13 @@ def scout(
         return ScoutResult(())
     x = matrix(queue, space)
     labels = cluster_labels(
-        x,
+        x[:, space.clustering_columns] * space.clustering_scale,
         min_cluster_size=min_cluster_size,
         min_samples=min_samples,
         selection_epsilon=selection_epsilon,
     )
+    if space.answer_weights is not None:
+        labels = _without_nothing_new(labels, queue, space)
     # No known-typology items in the period: nothing to compare against, so no features.
     ref = matrix(reference, space) if reference else np.zeros((0, x.shape[1]))
     columns = space.columns

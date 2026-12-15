@@ -23,7 +23,7 @@ Money is in ₹ (the tests use paise or ₹ as noted). Hypothesis vectors are in
 | S-1 on the Theatre | The same run, step by step | The committed replay is exactly what the engine computes today | P(`GENUINE`) 0.9125 after the session behaviour → P(`APP_DIGITAL_ARREST`) 0.38283 after the call status → P(`GENUINE`) 0.75201 after the coached answer → P(`APP_DIGITAL_ARREST`) 0.73124 after the spell-breaker → `PROTECTIVE_HOLD` | `test_theatre_replay.py` |
 | S-2 Arjun | Genuine: a hospital bill from a new phone, ₹1,80,000 | First active probe `BIOMETRIC_STEP_UP`; `OTP_STEP_UP` never runs; ≤ 2 active probes; decision `RELEASE` | Prior 0.69 / 0.20 / 0.04 / 0.03 / 0.02 / 0.02 | `test_story_behaviour.py::TestArjun` |
 | S-3 Ravi | Investment scam already released, ₹3,00,000 into Ring-7 | Investigator approves the top 3 lien candidates | Each of the top 3 has net > 0; every lien ≤ the traced taint; conservation gap 0 on ₹3,00,000 | `test_eng_s3.py` |
-| S-4 The reveal | 15 UPI collect-refund victims, no known typology | **Known failure (TD-6).** Not a slide claim yet | Needs ≥ 70% of sessions at P(`UNEXPLAINED`) ≥ 0.35; on the `demo` prior 3 of 15 reach it (`xfail(strict=True)`, #36, #359) | `test_s4_calibration.py` |
+| S-4 The reveal | 15 UPI collect-refund victims, no known typology | **Known failure (TD-6).** Not a slide claim yet | Needs ≥ 70% of sessions at P(`UNEXPLAINED`) ≥ 0.35; on the `demo` prior 3 of 15 reached it before ADR-0017, and it is still short after it (`xfail(strict=True)`, #36, #359) | `test_s4_calibration.py` |
 | S-5 The results table | B1, B2 and DELPHI side by side | No golden test: the numbers are the evaluation report's (§3) | See §3 | E2E-S5 (`frontend/e2e/evaluation.spec.ts`) renders the three policies |
 
 ### 1.2 The detail behind each row
@@ -85,9 +85,11 @@ have net > 0; each approved lien is > 0 and ≤ the taint traced at approval; th
 from exactly ₹3,00,000 with a conservation gap of 0.
 
 **S-4** (`test_s4_calibration.py`): 15 collect-refund sessions on the `demo` profile; needs a
-share ≥ 0.70 at P(`UNEXPLAINED`) ≥ 0.35. The measured share is 3 of 15 (0.20), so the check is
-`xfail(strict=True, raises=S4Shortfall)` and `slow` (nightly), by the owner's decision on #36;
-the anomaly-percentile question is #359. The "after" half of ENG-S4 (≥ 80% attributed to the
+share ≥ 0.70 at P(`UNEXPLAINED`) ≥ 0.35. The measured share was 3 of 15 (0.20) before ADR-0017 gave an
+unseen channel q = 1, and the nightly still records it short after (14 Dec), so the check is
+`xfail(strict=True, raises=S4Shortfall)` and `slow` (nightly), by the owner's decision on #36.
+Live, 10 to 12 of the 15 victims reach the Scout queue; whether the Scout then finds them a
+cluster depends on how many answer the purpose question with "receiving money" (TD-6). The "after" half of ENG-S4 (≥ 80% attributed to the
 new typology) has no test yet.
 
 **Not pinned by a golden test:** the baseline verdicts in docs/21 §3 (ENG-S1: B2 `RELEASE`;
@@ -127,15 +129,33 @@ recoverable value (docs/10), not by value of information. If a judge asks, say s
 
 ## 3. Evaluation headline numbers
 
-**Pending.** These come from the committed evaluation report: #124 (the simulated investigation
-queue and the metrics with cluster-bootstrap CIs) and #302 (a full evaluation run within
-docs/22's budget). Neither is closed, so there are no headline numbers yet, and none may be
-quoted from anywhere else. When the report is committed, fill this section with its B1, B2 and
-DELPHI values and their 95% CIs (docs/22 §4), each linked to the report.
+From the committed report
+[`evaluation-eval-2026-12-14.md`](evaluation-eval-2026-12-14.md) (the `eval` profile, seeds 7,
+KB v1 `7ae6bb22…`, code `46d7b4f`; #124). Quote no other numbers. Value [95% cluster-bootstrap
+CI over customers]. The data is synthetic and fraud is oversampled: say so with any number.
 
 | Metric (docs/22 §4) | B1 | B2 | DELPHI |
 |---|---|---|---|
-| *(from the committed report, #124)* | — | — | — |
+| Fraud ₹ prevented | ₹20.36 cr [₹18.79 cr, ₹22.09 cr] | ₹5.67 cr [₹4.93 cr, ₹6.39 cr] | ₹17.77 cr [₹16.33 cr, ₹19.23 cr] |
+| Fraud recall (count) | 60.9% [58.2%, 63.2%] | 14.7% [13.3%, 15.9%] | 50.9% [48.8%, 53.0%] |
+| Coercion catch rate | 48.6% [44.7%, 52.2%] | 3.4% [2.7%, 4.2%] | 38.8% [36.1%, 41.4%] |
+| Genuine-hold rate | 1.1% [1.1%, 1.1%] | 0.0% [0.0%, 0.0%] | 0.2% [0.2%, 0.2%] |
+| Label coverage (held, 7 days) | 6.7% [6.1%, 7.3%] | 98.9% [97.8%, 99.8%] | 91.7% [90.6%, 92.9%] |
+| Uncertainty reduced per investigator minute (bits) | 0.0488 [0.0474, 0.0504] | 0.0522 [0.0488, 0.0552] | 0.0836 [0.0791, 0.0884] |
+| Typology attribution accuracy | 0.0% | 0.0% | 33.9% [30.9%, 36.7%] |
+
+**What to say.** DELPHI holds about a fifth as many genuine payments as B1 (0.2% against 1.1%)
+while stopping 87% of B1's fraud by value, and catches over ten times B2's share of coercion
+payments whose OTP passes (38.8% against 3.4%). It gets the most uncertainty out of each
+investigator minute, and it is the only policy that names a typology.
+
+**What not to say.** Not that DELPHI beats B1 on both false alarms and fraud stopped: the
+pre-registered genuine-hold target (docs/22 §5) is **missed**, because DELPHI prevents about 13%
+less fraud than B1. Not that the Chase doubles golden-hour recovery: that target is missed too
+(75.4% against the manual baseline's 70.7%), and as written it can't be met (2× 70.7% is over
+100%). The hold-resolution target is met only because B1's median is unbounded, and
+due-diligence completeness was not measured. The report's last section states each target
+plainly; if a judge asks, read from it.
 
 ## 4. The 7-minute run-of-show
 
@@ -159,6 +179,9 @@ as an admin, who also has `demo:drive`) and the projector.
 4. Open the tabs in order: `/phone?story=S1`, `/theatre?step=0&paused`, `/admin`, `/guardian`,
    `/scout`, `/evaluation`. Opening `/phone?story=S1` stages S-1 (an interactive `DEMO_STORY`
    job); wait until Kamala's form is filled in.
+5. `/admin` → Demo stories → **S-4 The reveal** → **Run the next step** (the victims step). Wait
+   until their sessions end, then check that `/scout` shows them under "Unexplained items
+   waiting". Don't run the Scout yet: that is the stage beat.
 
 ### 4.2 On stage
 
@@ -169,15 +192,18 @@ as an admin, who also has `demo:drive`) and the projector.
 | 2:20–3:00 | S-1 on the Theatre | The `/theatre` tab, space to play. The decision lands 33.2 s in (`holdMs` in `src/theatre/replay.ts`); to save time, step past the passive probes with the arrows | The same run as particles: only the surplus mass flies; the shockwave from the winning well is the decision. Golden-tested to 1e-4 (§1.1). This is also the fallback if the live phone fails |
 | 3:00–3:50 | **S-2 Arjun** | `/admin` → Demo stories → S-2 Arjun → **Autoplay** (`POST /admin/demo/scenarios/S2/run`, `mode: autoplay`), then the Guardian monitor link → the newest session | The session detail: the first active probe is the biometric, not the OTP (one step-up per session); `RELEASE` within 30 s; the B1 verdict beside it holds a genuine bill |
 | 3:50–5:20 | **S-3 Ravi** | `/admin` → S-3 Ravi → **Stage the story** (`POST /admin/demo/scenarios/S3/run`). When it says the complaint is filed, **Start chase**. On `/chase/:id`, keep the recommended top 3 and **Approve selected (3)** | The golden-hour timer; candidates ranked by net expected recoverable value; each lien only for its traced amount; ₹ recovered against ₹ lost while Ring-7 keeps moving money |
-| 5:20–6:10 | **S-4 The reveal** | The `/scout` tab | Unexplained mass is a first-class outcome: what fits no typology is queued for the Scout, not forced into one. Say plainly that the S-4 story itself is not runnable yet (§4.3) |
+| 5:20–6:10 | **S-4 The reveal** | The `/scout` tab: the victims are already in the queue (§4.1 step 5). Press **Run the Scout now** | Unexplained mass is a first-class outcome: what fits no typology is queued for the Scout, not forced into one. "Unexplained items waiting" counts the collect-refund victims. If a cluster appears, open it: its members share "I am receiving money". If none does, say so: too few victims gave that answer to make a group (§4.3) |
 | 6:10–7:00 | **S-5 The results** | The `/evaluation` tab | B1, B2 and DELPHI side by side with 95% CIs. Close on the novelty statement (§2) |
 
 ### 4.3 Gaps the rehearsal will meet
 
-- **S-4 runs from the API only.** `POST /admin/demo/scenarios/S4/run` plays the story's next
-  step (docs/14 §10, #119), but `/admin` has no S-4 card yet, and ENG-S4 is a known failure
-  (TD-6): few of the victims' sessions may reach the Scout queue until #359 settles. The slot
-  above is narration over `/scout`, not the story.
+- **S-4 may end without a cluster.** `/admin`'s S-4 card plays the story's next step (docs/14
+  §10, #119), and live 10 to 12 of the 15 victims reach the Scout queue. The Scout clusters
+  them on what they answered (ADR-0018, ADR-0019), so a cluster needs at least 5 victims who
+  said they expect to receive money; each victim asked says it with probability 0.70, so some
+  runs fall short. ENG-S4 is still a known failure (TD-6), and the shadow and promotion steps
+  are not part of the 7 minutes. Rehearse it twice: if neither run gives a cluster, narrate the
+  queue.
 - **No one-click "play all stories".** Each story is started by hand, as above. The spec asks
   for "a 7-minute autoplay script for all stories" (docs/25 M9) without saying it must be one
   button; this page is that script. A sequencer is a follow-up if the owner wants one.

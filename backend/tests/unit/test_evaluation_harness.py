@@ -62,6 +62,11 @@ def test_eval_runs_within_the_budget(kb: KnowledgeBase) -> None:
     """docs/22 §1: generate `eval`, train sensing, replay every policy on 4 workers, ≤ 40 min."""
     if os.environ.get("DELPHI_RUN_SLOW") != "1":
         pytest.skip("set DELPHI_RUN_SLOW=1 to run the `eval` runtime check")
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        # docs/22 §1: the budget is judged on a 4-core Kaggle notebook (31 GiB). A standard
+        # GitHub runner has 16 GiB, under `eval`'s ~19 GiB peak at 4 workers (#302), so the
+        # nightly died here every run and hid the other slow checks (#492).
+        pytest.skip("docs/22 §1: the `eval` runtime is measured on Kaggle, not a GitHub runner")
     started = time.monotonic()
     config = load_generator_config()
     dataset = generate_dataset(config, "eval", kb=kb)
