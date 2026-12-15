@@ -119,14 +119,14 @@ export function AdminPage() {
       )}
       <Readiness status={status.data} />
 
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
-        <Setup status={status.data} />
-        <AuditChain />
-      </div>
-
-      <div className="mt-6 grid gap-6 lg:grid-cols-2">
+      {/* The presenter's job first: the stories, with what prepares them beside it. */}
+      <div className="mt-6 grid items-start gap-6 lg:grid-cols-[minmax(0,1.4fr)_minmax(0,1fr)]">
         <DemoStories ready={status.data?.models_ready ?? false} />
-        <DemoReset hasDataset={status.data?.dataset_ready ?? false} />
+        <div className="grid gap-6">
+          <DemoReset hasDataset={status.data?.dataset_ready ?? false} />
+          <Setup status={status.data} />
+          <AuditChain />
+        </div>
       </div>
 
       <Jobs />
@@ -215,7 +215,7 @@ function Card({
   return (
     <section aria-labelledby={id} className="min-w-0 rounded-md bg-surface p-8">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 id={id} className="text-[20px] text-muted">
+        <h2 id={id} className="text-[18px] font-semibold text-ink">
           {title}
         </h2>
         {action}

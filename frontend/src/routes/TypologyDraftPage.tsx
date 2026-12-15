@@ -605,7 +605,7 @@ function Backtest({ draft, lookbackDays }: { draft: DraftView; lookbackDays: num
   return (
     <section aria-labelledby="backtest-title" className="mt-8 rounded-md bg-surface p-6">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 id="backtest-title" className="text-[20px] text-muted">
+        <h2 id="backtest-title" className="text-[18px] font-semibold text-ink">
           Backtest
         </h2>
         <RoleGate permission="fde">
@@ -840,7 +840,7 @@ function Lifecycle({ draft }: { draft: DraftView }) {
         id="lifecycle-title"
         ref={heading}
         tabIndex={-1}
-        className="text-[20px] text-muted focus:outline-none"
+        className="text-[18px] font-semibold text-ink focus:outline-none"
       >
         Shadow and promotion
       </h2>

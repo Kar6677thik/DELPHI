@@ -91,10 +91,10 @@ describe('the evaluation page (docs/22 §6, docs/18 §2)', () => {
       'DELPHI',
     ]);
     expect(table.getByRole('row', { name: /^Fraud recall \(count\)/ })).toHaveTextContent(
-      '30.0% [0.0%, 100.0%]10.0% [0.0%, 100.0%]50.0% [0.0%, 100.0%]',
+      '30.0%0.0% – 100.0%10.0%0.0% – 100.0%50.0%0.0% – 100.0%',
     );
     expect(table.getByRole('row', { name: /^Median hold resolution time/ })).toHaveTextContent(
-      '940.8 min [16.5 min, ∞]',
+      '940.8 min16.5 min – ∞',
     );
     expect(table.getByRole('row', { name: /^Due-diligence completeness/ })).toHaveTextContent(
       'n/a',

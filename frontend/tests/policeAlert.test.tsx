@@ -67,7 +67,8 @@ function serve(detail: CaseDetail | (() => CaseDetail)) {
 async function open(user = 'investigator') {
   setMockSession(user);
   const app = renderApp(`/cases/${CASE_ID}`);
-  await screen.findByRole('heading', { name: 'Hypotheses and recommendation' });
+  // The first render loads the console route lazily; give a cold start time.
+  await screen.findByRole('heading', { name: 'Hypotheses and recommendation' }, { timeout: 5_000 });
   return app;
 }
 

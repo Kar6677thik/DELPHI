@@ -595,7 +595,7 @@ function IdlePanel({ persona }: { persona: Persona | null }) {
     <div className="space-y-6">
       {persona && (
         <section aria-labelledby="customer-title" className="rounded-md bg-surface p-8">
-          <h2 id="customer-title" className="text-[20px] text-muted">
+          <h2 id="customer-title" className="text-[18px] font-semibold text-ink">
             The customer
           </h2>
           <p className="mt-4 text-[26px] font-semibold tracking-tight">{persona.name}</p>
@@ -612,7 +612,7 @@ function IdlePanel({ persona }: { persona: Persona | null }) {
         </section>
       )}
       <section aria-labelledby="weighs-title" className="rounded-md bg-surface p-8">
-        <h2 id="weighs-title" className="text-[20px] text-muted">
+        <h2 id="weighs-title" className="text-[18px] font-semibold text-ink">
           What DELPHI weighs
         </h2>
         <p className="mt-3 max-w-xl text-[15px] leading-relaxed text-soft">
@@ -681,7 +681,7 @@ function Thinking({ session, styles }: { session: GuardianSessionView; styles: H
     <div className="space-y-6">
       <section aria-labelledby="belief-title" className="rounded-md bg-surface p-8">
         <div className="flex flex-wrap items-baseline justify-between gap-2">
-          <h2 id="belief-title" className="text-[20px] text-muted">
+          <h2 id="belief-title" className="text-[18px] font-semibold text-ink">
             What DELPHI believes
           </h2>
           <p className="text-[13px] text-muted">
@@ -737,7 +737,7 @@ function Thinking({ session, styles }: { session: GuardianSessionView; styles: H
 
       {answered.length > 0 && (
         <section aria-labelledby="answers-title" className="rounded-md bg-surface p-8">
-          <h2 id="answers-title" className="text-[20px] text-muted">
+          <h2 id="answers-title" className="text-[18px] font-semibold text-ink">
             What the customer said
           </h2>
           <ol className="mt-4">
@@ -759,7 +759,7 @@ function Thinking({ session, styles }: { session: GuardianSessionView; styles: H
 
       {current && !session.decision && (
         <section aria-labelledby="why-title" className="rounded-md bg-surface p-8">
-          <h2 id="why-title" className="text-[20px] text-muted">
+          <h2 id="why-title" className="text-[18px] font-semibold text-ink">
             Why this question
           </h2>
           <div className="mt-4 overflow-x-auto">
@@ -775,7 +775,7 @@ function Thinking({ session, styles }: { session: GuardianSessionView; styles: H
 
       {session.decision && session.risk_by_decision && (
         <section aria-labelledby="risk-title" className="rounded-md bg-surface p-8">
-          <h2 id="risk-title" className="text-[20px] text-muted">
+          <h2 id="risk-title" className="text-[18px] font-semibold text-ink">
             Expected loss by decision
           </h2>
           <div className="mt-4">
