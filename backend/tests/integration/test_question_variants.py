@@ -48,7 +48,7 @@ from delphi.platform.wiring import Platform
 from delphi.probes.questions import serve_question
 from delphi.probes.registry import CLASSIFIER_NAMES
 
-from ._db import MIGRATIONS_DIR, engine_as, upgrade
+from ._db import MIGRATIONS_DIR, OWN_DATABASE, engine_as, upgrade
 
 T0 = datetime(2026, 11, 26, 12, 0, tzinfo=UTC)
 KB_DIR = Path(__file__).resolve().parents[3] / "kb"
@@ -245,7 +245,7 @@ def test_a_demo_reset_during_the_model_call_leaves_no_draft(env: Env) -> None:
             for _ in range(200):  # until the job waits on the reset's lock
                 waiting = conn.execute(
                     text(
-                        "SELECT count(*) FROM pg_locks WHERE NOT granted"
+                        f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND NOT granted"
                         " AND relation = 'delphi.question_variants'::regclass"
                     )
                 ).scalar_one()

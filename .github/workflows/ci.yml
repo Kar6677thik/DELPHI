@@ -19,7 +19,7 @@ concurrency:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    timeout-minutes: 30  # the suite takes 16-20 min with several PRs in CI at once
+    timeout-minutes: 30  # the tests take about 23 min one at a time; in parallel, far less (#509)
     services:
       postgres:
         # postgres:16.15; the same major as production (docs/24 §3)
@@ -56,8 +56,12 @@ jobs:
         run: uv run lint-imports
       - name: Validate KB
         run: uv run delphi kb validate ../kb
-      - name: Tests (unit, property, golden, integration on PostgreSQL 16)
-        run: uv run coverage run -m pytest
+      # Each worker has its own databases (tests/integration/conftest.py). The timing checks
+      # (`benchmark`) run afterwards, alone, so their limits measure the code, not the other workers.
+      - name: Tests in parallel (unit, property, golden, integration on PostgreSQL 16)
+        run: uv run pytest -n auto --dist loadfile -m "not benchmark" --cov --cov-report=
+      - name: Timing checks, alone
+        run: uv run pytest -m benchmark --cov --cov-append --cov-report=
       - name: Coverage gates (engine ≥ 95%, overall ≥ 80%)
         run: |
           uv run coverage report --include="src/delphi/engine/*" --fail-under=95

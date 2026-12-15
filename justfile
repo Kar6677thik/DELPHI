@@ -26,7 +26,8 @@ kb-validate:
 # Run the backend test suite with coverage gates
 [working-directory: 'backend']
 test:
-    uv run coverage run -m pytest
+    uv run pytest -n auto --dist loadfile -m "not benchmark" --cov --cov-report=
+    uv run pytest -m benchmark --cov --cov-append --cov-report=
     uv run coverage report --include="src/delphi/engine/*" --fail-under=95
     uv run coverage report --fail-under=80
 

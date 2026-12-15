@@ -56,8 +56,8 @@ When a guide principle and this document conflict, this document wins for DELPHI
 
 Key backend libraries: fastapi, uvicorn, pydantic v2, pydantic-settings, sqlalchemy 2,
 alembic, psycopg 3, numpy, pandas, scikit-learn, lightgbm, structlog, prometheus-client,
-argon2-cffi, jinja2, anthropic. Dev: pytest, pytest-asyncio, hypothesis, coverage, ruff, mypy,
-import-linter, locust, bandit, pip-audit. Adding a runtime dependency requires a line in the PR
+argon2-cffi, jinja2, anthropic. Dev: pytest, pytest-asyncio, pytest-xdist, pytest-cov, hypothesis,
+coverage, ruff, mypy, import-linter, locust, bandit, pip-audit. Adding a runtime dependency requires a line in the PR
 description explaining why (make vs reuse, EFG §1).
 
 ## 4. Coding standards

@@ -183,6 +183,7 @@ def test_reconnect_with_last_event_id_replays_missed_events(
     assert [e["data"]["entity_id"] for e in received] == ["missed-0", "missed-1", "missed-2"]
 
 
+@pytest.mark.benchmark
 def test_the_stream_says_it_is_open_at_once(server: str) -> None:
     """#73: a comment goes out first, so proxies that hold the response head until the first
     body bytes (Vite's dev proxy) do not keep the client waiting for the 15 s heartbeat."""

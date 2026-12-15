@@ -50,7 +50,7 @@ from delphi.sim.stories import DemoStoryJob, StoryCancelledError
 from delphi.sim.tick import advance_transfers
 from delphi.sim.truth import label_schedule
 
-from ._db import engine_as, pending_on_advisory_lock, upgrade
+from ._db import OWN_DATABASE, engine_as, pending_on_advisory_lock, upgrade
 from .test_demo_story import (
     MAX_TICKS,
     WORKER,
@@ -475,7 +475,7 @@ def test_a_campaign_recompute_in_flight_finishes_before_the_reset(seeded: Bank) 
             # It holds no table lock yet, so the recompute can still write.
             taken = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'relation'"
                     " AND mode = 'ExclusiveLock' AND relation = 'delphi.campaigns'::regclass"
                 )
             ).scalar_one()
@@ -504,7 +504,7 @@ def test_a_probe_yield_refresh_in_flight_finishes_before_the_reset(seeded: Bank)
             # It holds no table lock yet, so the refresh can still write its rows.
             taken = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'relation'"
                     " AND mode = 'ExclusiveLock'"
                     " AND relation = 'delphi.probe_yield_daily'::regclass"
                 )
@@ -536,7 +536,7 @@ def test_a_chase_write_in_flight_finishes_before_the_reset(seeded: Bank) -> None
         with seeded.owner.connect() as conn:
             taken = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'relation'"
                     " AND mode = 'ExclusiveLock' AND relation = 'delphi.chase_flows'::regclass"
                 )
             ).scalar_one()
@@ -843,7 +843,7 @@ def test_a_draft_lifecycle_change_in_flight_finishes_before_the_reset(seeded: Ba
         with seeded.owner.connect() as conn:
             taken = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'relation'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'relation'"
                     " AND mode = 'ExclusiveLock' AND relation = 'delphi.kb_versions'::regclass"
                 )
             ).scalar_one()

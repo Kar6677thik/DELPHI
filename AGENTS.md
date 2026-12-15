@@ -155,7 +155,8 @@ Push a risky change as a **draft** and mark it ready only once CI's full run is 
 full set locally only to reproduce a CI failure:
 
 ```sh
-uv run coverage run -m pytest
+uv run pytest -n auto --dist loadfile -m "not benchmark" --cov --cov-report=
+uv run pytest -m benchmark --cov --cov-append --cov-report=   # timing checks, alone
 uv run coverage report --include="src/delphi/engine/*" --fail-under=95
 uv run coverage report --fail-under=80
 ```

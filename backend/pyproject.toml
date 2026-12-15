@@ -38,6 +38,8 @@ dev = [
   "httpx>=0.29.0",
   "pandas-stubs>=3.1.2.261202",
   "locust>=2.48.0",
+  "pytest-xdist>=3.9.0",
+  "pytest-cov>=7.1.0",
 ]
 
 [build-system]
@@ -52,7 +54,7 @@ packages = ["src/delphi"]
 testpaths = ["tests"]
 addopts = "-ra --strict-markers"
 markers = [
-  "benchmark: timing checks (warn-level in CI per docs/21 §1)",
+  "benchmark: timing checks; CI runs them alone, after the parallel pass (docs/21 §1)",
   "load: against a running stack, only with `-m load` (`just smoke-load`); docs/21 §5",
   "integration: needs PostgreSQL (DELPHI_TEST_DATABASE_URL); docs/21 §1",
   "slow: minutes-long checks, e.g. the eval-profile stats (run with DELPHI_RUN_SLOW=1)",

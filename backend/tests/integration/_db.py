@@ -30,6 +30,11 @@ def engine_as(url: str, role: str | None = None) -> Engine:
 
 LOCK_WAIT_S = 10  # how long a test waits for a session to queue on a lock
 
+# `pg_locks` covers the whole server. Tests run in parallel, each on its own databases, and every
+# database is migrated alike, so the same table can have the same oid in another test's database.
+# A lock check counts only sessions connected to its own database.
+OWN_DATABASE = "pid IN (SELECT pid FROM pg_stat_activity WHERE datname = current_database())"
+
 
 def pending_on_advisory_lock(engine: Engine, key: int, mode: str) -> bool:
     """Whether a session waits for one-key advisory lock ``key`` in ``mode`` (``ShareLock`` or
@@ -40,7 +45,8 @@ def pending_on_advisory_lock(engine: Engine, key: int, mode: str) -> bool:
         with engine.connect() as conn:
             waiting = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE}"
+                    " AND locktype = 'advisory' AND NOT granted"
                     " AND classid = 0 AND objid = :key AND objsubid = 1 AND mode = :mode"
                 ),
                 {"key": key, "mode": mode},

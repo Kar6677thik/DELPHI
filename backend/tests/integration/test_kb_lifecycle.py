@@ -34,6 +34,7 @@ from delphi.sensing.api import model_hypotheses
 from delphi.sensing.artifacts import ArtifactKind, TrainedModel, model_artifacts, store_artifact
 from delphi.sensing.prior import _BLOB_FORMAT as PRIOR_BLOB_FORMAT
 
+from ._db import OWN_DATABASE
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_scout_drafts import DRAFTS, VALID, _patch, candidate  # noqa: F401 - fixtures
 from .test_scout_queue import _decided
@@ -678,7 +679,7 @@ def _waiting_on_lifecycle_lock(env: Env, timeout_s: float = 10.0) -> bool:  # no
         with env.owner.connect() as conn:
             waiting = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'advisory'"
                     " AND objid = :k AND NOT granted"
                 ),
                 {"k": KB_LIFECYCLE_LOCK_KEY},

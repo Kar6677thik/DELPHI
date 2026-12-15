@@ -46,7 +46,7 @@ from delphi.platform.settings import Settings
 from delphi.platform.wiring import Platform
 from delphi.platform.worker import run_job
 
-from ._db import MIGRATIONS_DIR, engine_as, upgrade
+from ._db import MIGRATIONS_DIR, OWN_DATABASE, engine_as, upgrade
 from .test_guardian_store import T0, Env, env  # noqa: F401 - the env fixture
 from .test_yield_drift_coaching import CONFIG, PROBE, N, _stream
 
@@ -420,7 +420,8 @@ def test_the_gauge_is_set_while_the_refresh_holds_its_lock(
                 held.append(
                     conn.execute(
                         text(
-                            "SELECT count(*) > 0 FROM pg_locks WHERE locktype = 'advisory'"
+                            f"SELECT count(*) > 0 FROM pg_locks WHERE {OWN_DATABASE}"
+                            " AND locktype = 'advisory'"
                             " AND granted AND classid = 0 AND objid = :k"
                         ),
                         {"k": PROBE_YIELD_LOCK_KEY},
