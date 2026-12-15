@@ -2,9 +2,9 @@
 items, with no I/O. The ``RUN_SCOUT`` job loads the items and stores what this returns.
 
 - **Feature vector per item:** each source's outcome one-hot plus a ``not_observed`` indicator;
-  the doc 13 §3 ``scout`` payment features, z-scored with the sensing model's training means and
-  standard deviations; the channel one-hot; and the F3 stage indicators of the customer's last
-  24 h.
+  the doc 13 §3 ``scout`` payment features, z-scored with the means and standard deviations
+  the caller gives (``RUN_SCOUT``: the run's queue and reference items); the channel one-hot;
+  and the F3 stage indicators of the customer's last 24 h.
 - **Clustering:** on the columns that say how the session unfolded, the outcome, channel and
   F3 columns (``FeatureSpace.clustering_columns``); the payment features describe who paid
   what, differ within one scam, and feed only the distinguishing features (ADR-0018).
@@ -58,7 +58,7 @@ class FeatureSpace:
     """The columns of the Scout's matrix, fixed for one run."""
 
     sources: Mapping[str, Sequence[str]]  # source → its outcomes (KB order)
-    feature_means: Mapping[str, float]  # the training means of the scout features
+    feature_means: Mapping[str, float]  # the scout features' means (RUN_SCOUT: the run's items)
     feature_stds: Mapping[str, float]
     channels: Sequence[str]
     f3_stages: Sequence[str]
