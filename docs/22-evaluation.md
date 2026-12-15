@@ -30,7 +30,9 @@ and the numbers for the pitch.
 
 Runtime target: ≤ 40 minutes for `eval` on a 4-core Kaggle CPU notebook, with
 `DELPHI_EVAL_WORKERS` at its default; ≤ 2 minutes for `test`. Kaggle is where `eval` is measured:
-it doesn't fit the home server's memory (step 1).
+it doesn't fit the home server's memory (step 1), nor a standard GitHub runner's 16 GiB, so the
+nightly skips `test_eval_runs_within_the_budget` there (#492) and the time comes from the Kaggle
+run.
 Engine work is parallelised with `multiprocessing` (4 workers). Results must not depend on the
 number of workers (per-customer RNG streams). The harness splits the work **by policy**
 (`delphi.evaluation.harness.run_policies`, #123), not by customer: within one policy, customers
