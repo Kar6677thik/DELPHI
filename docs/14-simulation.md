@@ -855,7 +855,9 @@ any failed attempt, until the reset or the next step).
 
 - `POST /admin/demo/reset`: deletes every row of the demo's data created after the
   `seed_completed_at` marker (in dependency order, in one transaction), re-activates KB v1, and
-  resets the persona state. Must finish in ≤ 60 s.
+  resets the persona state. Must finish in ≤ 60 s. KB v1 is the oldest version (`delphi migrate`
+  inserts it only into an empty table), whatever its id; the reset never deletes it, even when
+  it was loaded after the seed (#505).
   Labels (#159): it also deletes the `delphi.labels` rows delivered after the marker, sets
   `sim_truth.label_schedule.delivered` back to false for the rows due after the history's end,
   and lets `LABEL_DELIVERY` re-map complaint keys against the re-activated KB v1.

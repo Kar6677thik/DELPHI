@@ -44,7 +44,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import Engine, column, func, or_, select, table, text, update
+from sqlalchemy import Engine, and_, column, func, or_, select, table, text, update
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.kb.store import KbStatus, kb_versions
@@ -65,7 +65,6 @@ from delphi.sim.catalog import datasets
 from delphi.sim.truth import label_schedule
 
 RESET_ACTION = "DEMO_RESET"  # the reset's audit action, written in its transaction
-KB_V1_ID = 1  # `delphi migrate` inserts KB v1 first (docs/07 §1)
 # typology_drafts statuses (delphi.scout.drafts.DraftStatus; the sim does not import the Scout).
 _IN_SHADOW = "IN_SHADOW"
 _BACKTESTED = "BACKTESTED"
@@ -245,7 +244,16 @@ def _undeliver_labels(session: Session, marker: Marker) -> int:
     return int(done.rowcount)  # type: ignore[attr-defined]
 
 
-def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
+def _kb_v1(session: Session) -> int:
+    """KB v1's id: the oldest version, since `delphi migrate` inserts it only into an empty
+    table (docs/07 §1). Not a fixed id: a database whose KB was loaded again has another."""
+    found = session.execute(select(func.min(kb_versions.c.id))).scalar_one()
+    if found is None:
+        raise LookupError("KB v1 is missing: run `delphi migrate`")
+    return int(found)
+
+
+def _delete_after(session: Session, marker: datetime, kb_v1: int) -> dict[str, int]:
     # A variant drafted before the seed but batched into a KB version after it is kept, while
     # its version goes: it is approved but not yet in a version again (#307 review). The
     # column has no ON DELETE, so without this the delete below would fail every time.
@@ -258,7 +266,7 @@ def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
         .where(
             variants.c.created_at <= marker,
             variants.c.included_in_kb_version.in_(
-                select(versions.c.id).where(versions.c.created_at > marker)
+                select(versions.c.id).where(versions.c.created_at > marker, versions.c.id != kb_v1)
             ),
         )
         .values(included_in_kb_version=None)
@@ -266,11 +274,13 @@ def _delete_after(session: Session, marker: datetime) -> dict[str, int]:
     deleted: dict[str, int] = {}
     for name, created in RESET_TABLES:
         schema, table_name = name.split(".")
-        t = table(table_name, column(created), schema=schema)
+        t = table(table_name, column(created), column("id"), schema=schema)
         if created in DAY_COLUMNS:  # its marker day may hold rows from after the marker
             after = t.c[created] >= marker.astimezone(UTC).date()
         else:
             after = t.c[created] > marker
+        if name == "delphi.kb_versions":  # KB v1 stays even when loaded after the seed (#505)
+            after = and_(after, t.c.id != kb_v1)
         done = session.execute(t.delete().where(after))
         deleted[name] = int(done.rowcount)  # type: ignore[attr-defined]
     return deleted
@@ -303,24 +313,22 @@ def _return_shadowed_drafts(session: Session, now: datetime) -> int:
     return int(done.rowcount)  # type: ignore[attr-defined]
 
 
-def _reactivate_kb_v1(session: Session, now: datetime) -> bool:
+def _reactivate_kb_v1(session: Session, now: datetime, kb_v1: int) -> bool:
     """KB v1 ACTIVE again; any other version the reset kept is RETIRED. True if v1 was not
     ACTIVE."""
     k = kb_versions.c
-    status = session.execute(select(k.status).where(k.id == KB_V1_ID)).scalar_one_or_none()
-    if status is None:
-        raise LookupError("KB v1 is missing: run `delphi migrate`")
+    status = session.execute(select(k.status).where(k.id == kb_v1)).scalar_one()
     live = (KbStatus.ACTIVE.value, KbStatus.SHADOW.value)
     session.execute(
         update(kb_versions)
-        .where(k.id != KB_V1_ID, k.status.in_(live))
+        .where(k.id != kb_v1, k.status.in_(live))
         .values(status=KbStatus.RETIRED.value, retired_at=now, version=k.version + 1)
     )
     if status == KbStatus.ACTIVE.value:
         return False
     session.execute(
         update(kb_versions)
-        .where(k.id == KB_V1_ID)
+        .where(k.id == kb_v1)
         .values(
             status=KbStatus.ACTIVE.value,
             activated_at=now,
@@ -382,9 +390,10 @@ class DemoResetJob:
             undelivered = _undeliver_labels(session, marker)
             # Before the deletes: a kept draft may point at a version they delete.
             unshadowed = _return_shadowed_drafts(session, now)
-            deleted = _delete_after(session, at)
+            kb_v1 = _kb_v1(session)
+            deleted = _delete_after(session, at, kb_v1)
             deleted["bank.ledger_entries"] = entries
-            kb_changed = _reactivate_kb_v1(session, now)
+            kb_changed = _reactivate_kb_v1(session, now, kb_v1)
             # The deleted probe yields leave the worker's PROBE_YIELD_DEGRADED gauge stale until
             # the next daily run: queue a refresh now. It is visible once the reset commits, so
             # it never reads the rows the reset is deleting.
