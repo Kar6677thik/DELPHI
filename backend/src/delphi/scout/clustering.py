@@ -2,10 +2,13 @@
 items, with no I/O. The ``RUN_SCOUT`` job loads the items and stores what this returns.
 
 - **Feature vector per item:** each source's outcome one-hot plus a ``not_observed`` indicator;
-  the doc 13 §3 ``scout`` payment features, z-scored with the sensing model's training means and
-  standard deviations; the channel one-hot; and the F3 stage indicators of the customer's last
-  24 h.
-- **Clustering:** scikit-learn ``HDBSCAN`` with the KB's ``scout.min_cluster_size`` and
+  the doc 13 §3 ``scout`` payment features, z-scored with the means and standard deviations
+  the caller gives (``RUN_SCOUT``: the run's queue and reference items); the channel one-hot;
+  and the F3 stage indicators of the customer's last 24 h.
+- **Clustering:** on the columns that say how the session unfolded, the outcome, channel and
+  F3 columns (``FeatureSpace.clustering_columns``); the payment features describe who paid
+  what, differ within one scam, and feed only the distinguishing features (ADR-0018).
+  scikit-learn ``HDBSCAN`` with the KB's ``scout.min_cluster_size`` and
   ``min_samples`` (Euclidean), allowing a single cluster: a queue that holds one pattern (the
   Scout's main case, e.g. S-4's collect-refund scams) gives that one cluster, not all noise.
   In that case HDBSCAN keeps only the pattern's densest members unless a
@@ -33,6 +36,7 @@ NOISE = -1
 TOP_FEATURES = 8  # docs/11 §2
 NAME_FEATURES = 3  # the template name lists the top 3
 NOT_OBSERVED = "not_observed"
+Z_PREFIX = "z:"  # a payment feature's column
 _EPS = 1e-9
 
 FloatArray = NDArray[np.float64]
@@ -54,7 +58,7 @@ class FeatureSpace:
     """The columns of the Scout's matrix, fixed for one run."""
 
     sources: Mapping[str, Sequence[str]]  # source → its outcomes (KB order)
-    feature_means: Mapping[str, float]  # the training means of the scout features
+    feature_means: Mapping[str, float]  # the scout features' means (RUN_SCOUT: the run's items)
     feature_stds: Mapping[str, float]
     channels: Sequence[str]
     f3_stages: Sequence[str]
@@ -62,10 +66,18 @@ class FeatureSpace:
     @property
     def columns(self) -> list[str]:
         cols = [f"{s}={o}" for s, outs in self.sources.items() for o in (*outs, NOT_OBSERVED)]
-        cols += [f"z:{f}" for f in self.feature_means]
+        cols += [f"{Z_PREFIX}{f}" for f in self.feature_means]
         cols += [f"channel={c}" for c in self.channels]
         cols += [f"f3={stage}" for stage in self.f3_stages]
         return cols
+
+    @property
+    def clustering_columns(self) -> list[int]:
+        """The columns HDBSCAN clusters on: every column but the payment features (ADR-0018).
+        A z-scored feature varies within one scam (each victim's age, amount, device age), and
+        14 of them on S-4's victims put each one about 4 from its neighbours, past
+        ``cluster_selection_epsilon`` (1.0), which is set against one differing answer (√2)."""
+        return [i for i, c in enumerate(self.columns) if not c.startswith(Z_PREFIX)]
 
 
 def matrix(items: Sequence[ScoutItem], space: FeatureSpace) -> FloatArray:
@@ -218,7 +230,7 @@ def scout(
         return ScoutResult(())
     x = matrix(queue, space)
     labels = cluster_labels(
-        x,
+        x[:, space.clustering_columns],
         min_cluster_size=min_cluster_size,
         min_samples=min_samples,
         selection_epsilon=selection_epsilon,
