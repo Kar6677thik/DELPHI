@@ -836,6 +836,9 @@ the job starts:
 - **FRESH**, once ACTIVE has `APP_COLLECT_REFUND`: one more collect-refund payment from a
   victim, which the promoted typology should explain.
 
+A draw can make no payment (a genuine draw with no plan, or an amount the payer can't fund,
+§4), so each session is drawn again, up to 64 times; a session still not made fails the step,
+which then writes nothing. A step writes all its sessions or none (#495).
 The payments are written in one transaction, origin `DEMO`, each with its truth (scenario
 `params` `{"story": "S4", "step": …}`, so `BACKGROUND_PRUNE` keeps them). Then they go to the
 worker's Guardian runner one every `interval_s` (2 s, `personas.yaml` `s4_victims`); the
