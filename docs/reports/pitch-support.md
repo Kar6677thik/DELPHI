@@ -164,6 +164,12 @@ as an admin, who also has `demo:drive`) and the projector.
 
 ### 4.1 Before the audience (T − 15 min)
 
+**Before the pitch day:** two full rehearsals in a row on the live site (reset, then S-1 … S-5)
+with no manual intervention, as #132 asked. The owner decided on 2026-12-15 that these are the
+presenter's to run before the pitch, not a gate on the project. A rehearsal that needs a manual
+step goes into §4.3.
+
+
 1. `/admin`: the readiness line is green (dataset and sensing models ACTIVE, none "below its
    gate").
 2. **Reset the demo** → "Yes, reset" (`POST /admin/demo/reset`, a `DEMO_RESET` job). Wait for the
