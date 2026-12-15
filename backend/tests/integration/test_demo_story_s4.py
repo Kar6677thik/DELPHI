@@ -19,6 +19,7 @@ from delphi.platform.errors import InvalidStateTransitionError
 from delphi.platform.jobs import JobRegistry, JobStatus, JobType, enqueue
 from delphi.platform.tables import jobs
 from delphi.platform.worker import run_job
+from delphi.sim import stories
 from delphi.sim.api import S4_HYPOTHESIS, S4Step, request_story, s4_step
 from delphi.sim.bank import accounts, customers, payments
 from delphi.sim.persona_config import load_persona_config
@@ -213,6 +214,38 @@ def test_the_shadow_step_mixes_refunds_with_genuine_sessions(
     assert {s.scenario_type for s in genuine} == {"GENUINE_ROUTINE"}
     assert all(s.persona_key is None and not s.is_fraud for s in genuine)
     assert all(s.params == {"story": "S4", "step": "SHADOW"} for s in sessions)
+
+
+def test_a_session_whose_draws_make_no_payment_is_drawn_again(
+    seeded: Bank,  # noqa: F811
+    kb: KnowledgeBase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """#495: a genuine draw can make no payment; the step still writes all its sessions."""
+    real = stories.make_background_payment
+    misses = iter(range(10))  # more than the 4 draws a session had before #495
+
+    def flaky(*args: Any, **kwargs: Any) -> Any:
+        return None if next(misses, None) is not None else real(*args, **kwargs)
+
+    monkeypatch.setattr(stories, "make_background_payment", flaky)
+    row = Runner(seeded, kb, "SHADOW").run()
+    assert row["status"] == JobStatus.SUCCEEDED.value, row["error"]
+    assert len(row["result"]["payment_ids"]) == CONFIG.shadow_sessions
+
+
+def test_a_session_that_is_never_made_fails_the_step(
+    seeded: Bank,  # noqa: F811
+    kb: KnowledgeBase,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(stories, "make_background_payment", lambda *a, **k: None)
+    row = Runner(seeded, kb, "SHADOW").run()
+    assert row["status"] != JobStatus.SUCCEEDED.value
+    assert "could not be made" in row["error"]
+    keyed = [uuid5(STORY_ID_NAMESPACE, f"{row['id']}:s4:{n}") for n in range(64)]
+    with seeded.owner.connect() as conn:
+        assert conn.execute(select(payments.c.id).where(payments.c.id.in_(keyed))).first() is None
 
 
 def test_the_fresh_step_is_one_more_victims_payment(
