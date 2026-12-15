@@ -27,13 +27,17 @@ queue since the last run.
 
 - probe/evidence outcomes, one-hot per source, plus one `not_observed` indicator per source;
 - every payment feature in doc 13 §3 marked `scout` ✔ (including the ones excluded from the
-  prior model), z-scored using the training means and standard deviations;
+  prior model, and `amount_log10`, the amount band), z-scored with the means and standard
+  deviations of the run's items (its queue items and the reference sessions);
 - payment channel one-hot;
-- amount band (log10 amount, z-scored);
 - F3 stage indicators of the customer's last 24 h of events.
 
 **Clustering:** scikit-learn `HDBSCAN(min_cluster_size=5, min_samples=3, metric="euclidean",
-allow_single_cluster=True)` on the queue items from the last 30 days. A queue holding one
+allow_single_cluster=True)` on the queue items from the last 30 days, over the columns that
+say how the session unfolded: the outcomes (with `not_observed`), the channel and the F3
+stages. The payment features are left out of the distance ([ADR-0018](adr/0018-scout-clusters-on-how-a-session-unfolded.md)):
+they describe who paid what (age, amount, device age), which varies within one scam, and they
+still feed each cluster's distinguishing features below. A queue holding one
 pattern (the Scout's main case: in S-4, collect-refund scams dominate the queue) is one cluster,
 not all noise. With a single cluster, HDBSCAN keeps only its densest members unless
 `cluster_selection_epsilon` is set: `scout.cluster_selection_epsilon` (1.0, a KB model default,
