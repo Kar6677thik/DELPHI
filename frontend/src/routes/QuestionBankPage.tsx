@@ -192,7 +192,7 @@ function Queue() {
   };
   return (
     <div className="mt-6">
-      <h2 className="text-[20px] text-muted">Waiting for review</h2>
+      <h2 className="text-[18px] font-semibold text-ink">Waiting for review</h2>
       {pending.isError && (
         <div className="mt-3">
           <ProblemAlert error={pending.error} title="Could not load the drafts" />

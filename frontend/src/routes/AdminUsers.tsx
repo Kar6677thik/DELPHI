@@ -40,7 +40,7 @@ export function Users() {
   return (
     <section aria-labelledby="users-title" className="mt-6 min-w-0 rounded-md bg-surface p-8">
       <div className="flex flex-wrap items-baseline justify-between gap-4">
-        <h2 id="users-title" className="text-[20px] text-muted">
+        <h2 id="users-title" className="text-[18px] font-semibold text-ink">
           Users
         </h2>
         {!adding && (

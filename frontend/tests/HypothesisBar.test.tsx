@@ -4,7 +4,6 @@ import { describe, expect, it } from 'vitest';
 import {
   forDark,
   HypothesisBar,
-  HypothesisTimeline,
   LABEL_MIN_SHARE,
   segments,
   textColor,
@@ -83,26 +82,6 @@ describe('HypothesisBar (docs/18 §3)', () => {
   it('picks the label colour with the better contrast (docs/18 §5)', () => {
     expect(textColor('#C2410C')).toBe('#FFFFFF');
     expect(textColor('#FDE68A')).toBe('#131217'); // a light colour gets dark text
-  });
-
-  it('stacks one bar per step in the timeline variant', () => {
-    render(
-      <HypothesisTimeline
-        styles={STYLES}
-        steps={[
-          { label: 'Prior', probs: { GENUINE: 0.9, APP_DIGITAL_ARREST: 0.1 } },
-          { label: '1. Call status', probs: { GENUINE: 0.4, APP_DIGITAL_ARREST: 0.6 } },
-        ]}
-      />,
-    );
-    expect(screen.getAllByRole('list').map((e) => e.getAttribute('aria-label'))).toEqual([
-      'Posterior by step',
-      'Prior',
-      '1. Call status',
-    ]);
-    expect(screen.getByRole('list', { name: '1. Call status' })).toHaveTextContent(
-      'Digital arrest 60%Genuine 40%',
-    );
   });
 });
 

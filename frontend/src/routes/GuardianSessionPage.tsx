@@ -5,12 +5,8 @@ import { useGuardianSession, useKbDisplay } from '../api/guardian';
 import { CHANNEL_LABEL } from '../api/phone';
 import type { GuardianSessionView } from '../api/types';
 import { CandidatesTable } from '../components/CandidatesTable';
-import {
-  HypothesisBar,
-  type HypothesisStyles,
-  HypothesisTimeline,
-  percent,
-} from '../components/HypothesisBar';
+import { EvidenceTrail, type TrailStep } from '../components/EvidenceTrail';
+import { HypothesisBar, type HypothesisStyles, percent } from '../components/HypothesisBar';
 import { MoneyText } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RiskTable } from '../components/RiskTable';
@@ -18,24 +14,38 @@ import { decisionText, humanise } from '../lib/format';
 import { BeliefView, hasWebGL } from '../theatre/BeliefView';
 
 /** The prior, then the posterior after each completed observation (docs/08 §6). */
-function steps(session: GuardianSessionView) {
-  const out: { label: string; probs: Record<string, number> }[] = [];
+function steps(session: GuardianSessionView): TrailStep[] {
+  const out: TrailStep[] = [];
   if (session.prior.probs) {
     // A demo story's session starts from its scripted prior (docs/06 §17, #291).
-    const label =
-      session.prior.source === 'STORY_SCRIPT' ? 'Prior (scripted for the story)' : 'Prior';
-    out.push({ label, probs: session.prior.probs });
+    const outcome = session.prior.source === 'STORY_SCRIPT' ? 'Scripted for the story' : undefined;
+    out.push({ observation: 'Before any probe', outcome, probs: session.prior.probs });
   }
   for (const run of session.probe_runs) {
     if (run.posterior_after) {
-      const outcome = run.outcome ? `: ${humanise(run.outcome)}` : '';
       out.push({
-        label: `${String(run.seq)}. ${humanise(run.probe_key)}${outcome}`,
+        observation: humanise(run.probe_key),
+        outcome: run.outcome ? humanise(run.outcome) : undefined,
         probs: run.posterior_after,
       });
     }
   }
   return out;
+}
+
+/** The hypothesis the trail follows: the leading one, else the largest share. */
+function focusOf(
+  session: GuardianSessionView,
+  probs: Record<string, number> | null,
+): string | null {
+  if (session.leading_hypothesis) return session.leading_hypothesis;
+  if (!probs) return null;
+  return (
+    Object.entries(probs).reduce<[string, number] | null>(
+      (best, entry) => (best === null || entry[1] > best[1] ? entry : best),
+      null,
+    )?.[0] ?? null
+  );
 }
 
 /**
@@ -85,10 +95,10 @@ function Card({
 }) {
   return (
     <section aria-labelledby={id} className={`min-w-0 rounded-md bg-surface p-8 ${className}`}>
-      <h2 id={id} className="text-[20px] text-muted">
+      <h2 id={id} className="text-[18px] font-semibold text-ink">
         {title}
       </h2>
-      {note && <p className="mt-1 max-w-[70ch] text-[13px] text-muted">{note}</p>}
+      {note && <p className="mt-1 max-w-[70ch] text-[14px] text-muted">{note}</p>}
       <div className="mt-5">{children}</div>
     </section>
   );
@@ -135,6 +145,7 @@ function SessionDetail({
   const leading = session.leading_hypothesis;
   const leadingName = leading ? (styles[leading]?.name ?? humanise(leading)) : null;
   const leadingShare = leading && posterior ? posterior[leading] : undefined;
+  const focus = focusOf(session, posterior);
 
   return (
     <div className="mt-1 space-y-6">
@@ -196,9 +207,13 @@ function SessionDetail({
             </div>
           </Card>
         )}
-        <Card id="timeline-title" title="Hypotheses over time">
-          {timeline.length > 0 ? (
-            <HypothesisTimeline steps={timeline} styles={styles} />
+        <Card
+          id="timeline-title"
+          title="How each answer moved the belief"
+          note="The probability of the explanation DELPHI leans to, after each observation."
+        >
+          {timeline.length > 0 && focus ? (
+            <EvidenceTrail steps={timeline} focus={focus} styles={styles} />
           ) : (
             <p className="text-[14px] text-muted">No observations yet.</p>
           )}

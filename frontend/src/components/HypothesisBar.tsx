@@ -5,7 +5,6 @@
  * carries its percentage, and a legend under the bar, in the same order, carries the label and
  * percentage in full (it wraps, so long KB names are never cut). Smaller segments are grouped into
  * one "Other" segment whose members are listed in its tooltip and for screen readers.
- * `HypothesisTimeline` stacks one bar per step.
  */
 
 /** A hypothesis's display name and colour, from the session's pinned KB version. */
@@ -195,28 +194,5 @@ export function HypothesisBar({
         ))}
       </ul>
     </div>
-  );
-}
-
-/** One bar per step (docs/18 §3 `timeline` variant): the prior, then each observation. */
-export function HypothesisTimeline({
-  steps,
-  styles,
-}: {
-  steps: readonly { label: string; probs: Readonly<Record<string, number>> }[];
-  styles: HypothesisStyles;
-}) {
-  return (
-    <ol aria-label="Posterior by step" className="space-y-2">
-      {steps.map((step, i) => (
-        <li
-          key={`${String(i)}-${step.label}`}
-          className="grid grid-cols-[10rem_1fr] items-start gap-3"
-        >
-          <span className="break-words text-[13px] text-soft">{step.label}</span>
-          <HypothesisBar probs={step.probs} styles={styles} label={step.label} />
-        </li>
-      ))}
-    </ol>
   );
 }
