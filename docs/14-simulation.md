@@ -498,8 +498,8 @@ silent:
   - opened 3 days before the history ends, with full KYC
   - no money through it, and FRI LOW
   - so her passive outcomes are exactly CLEAN_UNKNOWN, LOW_OR_UNKNOWN, KNOWN_DEVICE, NORMAL and
-    ON_CALL_UNKNOWN_NUMBER (a test applies the doc 08 §5 rules to the generated rows). Her
-    p_mule < 0.5 can only be checked once the M3 scorer exists (docs/tech-debt TD-9).
+    ON_CALL_UNKNOWN_NUMBER (a test applies the doc 08 §5 rules to the generated rows). A
+    nightly test trains the mule scorer on `demo` and checks her payee's p_mule < 0.5 (#489).
 - **Ring-7** has 4 accounts in each of its 3 layers, at fixed banks across DLPH, XBK1 and XBK3.
   Its 3 home-bank mules share one phone.
 - **Sunrise Multispeciality Hospital.** Accounts have no name column, so the first generated
