@@ -27,6 +27,7 @@ interface Session {
   decision: string | null;
   posterior: Record<string, number> | null;
   unexplained: boolean;
+  probe_runs: { probe_key: string; outcome: string | null }[];
 }
 
 interface Cluster {
@@ -80,6 +81,13 @@ test('E2E-S4: the victims’ sessions are queued and the Scout clusters them', a
     `queued for the Scout ${String(sessions.filter((s) => s.unexplained).length)} of ${String(VICTIMS)};`,
     `decisions ${sessions.map((s) => s.decision ?? s.status).join(' ')}`,
   );
+  // What the Scout clusters on (docs/11 §2): each queued session's observed probe outcomes.
+  for (const s of sessions.filter((x) => x.unexplained)) {
+    const seen = s.probe_runs.filter((r) => r.outcome !== null);
+    console.log(
+      `S-4 queued ${s.id}: ${seen.map((r) => `${r.probe_key}=${r.outcome ?? ''}`).join(' ')}`,
+    );
+  }
 
   await page.goto('/scout');
   await page.getByRole('button', { name: 'Run the Scout now' }).click();
