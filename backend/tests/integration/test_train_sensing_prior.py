@@ -107,6 +107,7 @@ def _seed_and_train(worker: Worker) -> tuple[dict[str, Any], dict[str, Any], flo
     return seeded, trained, time.perf_counter() - started
 
 
+@pytest.mark.benchmark
 def test_the_seed_trains_an_active_prior_from_delivered_labels(worker: Worker) -> None:
     seeded, trained, elapsed = _seed_and_train(worker)
     assert seeded["rows"]["labels"] > 0

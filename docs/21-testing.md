@@ -24,6 +24,12 @@ real LLM, fixed seeds.
 | LLM eval | `just llm-eval` | doc 15 §8 | manual |
 | Restore drill | runbook | doc 23 §7 | M9, then monthly |
 
+CI runs the pytest levels on parallel workers (`pytest-xdist`, one test module per worker at a
+time). Each worker creates its own databases, and lock checks against `pg_locks` count only their
+own database. Tests that assert a time limit carry the `benchmark` marker. CI runs them afterwards
+in a second pass with nothing else running, so their limits stay as strict as before. Coverage is
+combined across both passes, and the gates apply to the whole suite.
+
 ## 2. Engine invariants (property tests)
 
 For random valid KBs (2–8 hypotheses, 1–8 sources, 2–4 outcomes, probabilities ≥ 1e-3),

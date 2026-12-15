@@ -29,6 +29,7 @@ from delphi.learning.run import (
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import LEARNING_REQUEST_LOCK_KEY, LEARNING_RUN_LOCK_KEY
 
+from ._db import OWN_DATABASE
 from .test_cases import T0, Env, env  # noqa: F401 - fixtures
 from .test_scout_queue import _decided
 from .test_scout_run import _with_outcomes
@@ -101,7 +102,7 @@ def _waiting_on(env: Env, key: int, timeout_s: float = 10.0) -> bool:  # noqa: F
         with env.owner.connect() as conn:
             waiting = conn.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'advisory'"
                     " AND objid = :k AND NOT granted"
                 ),
                 {"k": key},

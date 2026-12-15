@@ -26,6 +26,7 @@ from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.locks import KB_LIFECYCLE_LOCK_KEY
 from delphi.platform.tables import audit_log
 
+from ._db import OWN_DATABASE
 from .test_cases import BROWSER, Env, _investigator, env, writer  # noqa: F401 - fixtures
 from .test_learning_run import _labelled, _run
 
@@ -272,7 +273,7 @@ def _lifecycle_waiters(env: Env) -> int:  # noqa: F811
     with env.owner.connect() as conn:
         waiting: int = conn.execute(
             text(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory'"
+                f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'advisory'"
                 " AND objid = :k AND NOT granted"
             ),
             {"k": KB_LIFECYCLE_LOCK_KEY},

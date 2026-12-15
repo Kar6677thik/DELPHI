@@ -451,6 +451,7 @@ def test_payee_relationship_counts_earlier_executed_payments(bank: Bank) -> None
 @pytest.mark.skipif(
     os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
 )
+@pytest.mark.benchmark
 def test_nfr_04_evidence_fetch_on_the_demo_dataset(
     create_database: Callable[[], str], kb: KnowledgeBase
 ) -> None:

@@ -17,7 +17,7 @@ from sqlalchemy.exc import IntegrityError
 from delphi.api.security import Principal
 from delphi.chase.operations import ONE_OPEN_CHASE_INDEX
 
-from ._db import LOCK_WAIT_S, downgrade, upgrade
+from ._db import LOCK_WAIT_S, OWN_DATABASE, downgrade, upgrade
 from .test_cases import Env, env, writer  # noqa: F401 - pytest fixtures
 from .test_chase_complaint_once import _complaint
 from .test_chase_liens import _post
@@ -92,8 +92,8 @@ def test_a_start_that_loses_to_a_pod_without_the_lock_gets_the_same_409(
             with env.owner.connect() as probe:
                 waiting = probe.execute(
                     text(
-                        "SELECT count(*) FROM pg_locks"
-                        " WHERE locktype = 'transactionid' AND NOT granted"
+                        f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE}"
+                        " AND locktype = 'transactionid' AND NOT granted"
                     )
                 ).scalar_one()
             time.sleep(0.02)

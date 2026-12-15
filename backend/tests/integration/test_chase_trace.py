@@ -189,6 +189,7 @@ def _check(t: Traced) -> None:
     assert t.elapsed_s < NFR_04_SECONDS
 
 
+@pytest.mark.benchmark
 def test_a_reported_fraud_is_traced_into_the_mule_network(
     create_database: Callable[[], str], kb: KnowledgeBase
 ) -> None:
@@ -210,6 +211,7 @@ def test_any_step_size_gives_the_full_scan(
 @pytest.mark.skipif(
     os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
 )
+@pytest.mark.benchmark
 def test_nfr_04_on_the_demo_dataset(create_database: Callable[[], str], kb: KnowledgeBase) -> None:
     """NFR-04: a chase trace on the demo dataset takes 5 s or less."""
     traced = _trace_a_layered_fraud(create_database, kb, "demo", every_fraud=True)

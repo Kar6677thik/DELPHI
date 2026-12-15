@@ -18,12 +18,34 @@ from pathlib import Path
 
 import pytest
 from sqlalchemy import Engine, create_engine, make_url, text
+from sqlalchemy.exc import DBAPIError
 
 from delphi.platform.settings import sqlalchemy_url
 
 from ._db import engine_as, upgrade
 
 ADMIN_URL_ENV = "DELPHI_TEST_DATABASE_URL"
+
+# The baseline migration creates these roles when they are missing. A role belongs to the server,
+# not to one database, so test workers migrating in parallel would race to create them (#509).
+# Each worker creates them before it migrates anything, and a worker that loses the race moves on.
+ROLES = ("delphi_app", "delphi_sim")
+DUPLICATE = {"42710", "23505"}  # duplicate_object; unique_violation when two creates overlap
+
+
+def _ensure_roles(admin: Engine) -> None:
+    for role in ROLES:
+        with admin.connect() as conn:
+            exists = conn.execute(
+                text("SELECT 1 FROM pg_roles WHERE rolname = :r"), {"r": role}
+            ).first()
+            if exists:
+                continue
+            try:
+                conn.execute(text(f"CREATE ROLE {role} NOLOGIN"))
+            except DBAPIError as exc:
+                if getattr(exc.orig, "sqlstate", None) not in DUPLICATE:
+                    raise
 
 
 def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
@@ -47,6 +69,7 @@ def admin_url() -> str:
 def create_database(admin_url: str) -> Iterator[Callable[[], str]]:
     """Factory for empty, uniquely named databases; all are dropped at the end of the session."""
     admin = create_engine(admin_url, isolation_level="AUTOCOMMIT")
+    _ensure_roles(admin)
     created: list[str] = []
 
     def make() -> str:

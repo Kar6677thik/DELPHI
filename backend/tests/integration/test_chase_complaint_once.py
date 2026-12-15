@@ -18,6 +18,7 @@ from delphi.api.security import Principal
 from delphi.chase.api import chase_operations
 from delphi.platform.locks import COMPLAINT_CHASE_LOCK_CLASS
 
+from ._db import OWN_DATABASE
 from .test_cases import T0, Env, env, writer  # noqa: F401 - pytest fixtures
 from .test_chase_liens import _account, _pay, _post
 
@@ -71,7 +72,8 @@ def _waiting(conn: Any) -> int:
     return int(
         conn.execute(
             text(
-                "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE}"
+                " AND locktype = 'advisory' AND NOT granted"
                 " AND classid = :k"
             ),
             {"k": COMPLAINT_CHASE_LOCK_CLASS},
@@ -132,7 +134,8 @@ def test_two_starts_at_once_make_one_chase(
         for _ in range(200):
             waiting = holder.execute(
                 text(
-                    "SELECT count(*) FROM pg_locks WHERE locktype = 'advisory' AND NOT granted"
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE}"
+                    " AND locktype = 'advisory' AND NOT granted"
                     " AND classid = :k"
                 ),
                 {"k": COMPLAINT_CHASE_LOCK_CLASS},
