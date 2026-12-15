@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -15,6 +17,7 @@ from delphi.scout.clustering import (
     distinguishing_features,
     draft_likelihoods,
     matrix,
+    novelty_weights,
     outcome_profile,
     scout,
     template_name,
@@ -92,9 +95,23 @@ def test_the_matrix_one_hots_outcomes_with_not_observed_and_z_scores_features() 
 
 
 def test_two_planted_patterns_become_two_clusters_and_scattered_points_stay_in_the_queue() -> None:
+    # Far from both patterns in what HDBSCAN reads (ADR-0018): answers neither gives, another
+    # channel and F3 stages, √10 from each pattern (A and B are √8 apart), so they leave the
+    # tree before it splits; and too few to be a pattern of their own.
+    answers = (
+        ("ON_CALL_KNOWN_CONTACT", "NEW_DEVICE", "HIGH_RISK_PURPOSE"),
+        ("NOT_ON_CALL", "KNOWN_DEVICE", "TIMING_ANOMALOUS"),
+        ("NOT_ON_CALL", "NEW_DEVICE", "PLAUSIBLE_NORMAL_TIMING"),
+    )
     scattered = [
-        ScoutItem(f"n{i}", {}, {"amount_log10": float(v)}, "UPI_PUSH")
-        for i, v in enumerate((-10.0, 15.0, 30.0))  # far from both patterns and each other
+        ScoutItem(
+            f"n{i}",
+            dict(zip(SOURCES, given, strict=True)),
+            {"amount_log10": float(v)},
+            "UPI_PUSH",
+            frozenset({"INITIAL_ACCESS", "EXECUTION"}),
+        )
+        for i, (given, v) in enumerate(zip(answers, (-10.0, 15.0, 30.0), strict=True))
     ]
     result = scout(
         [*PATTERN_A, *PATTERN_B, *scattered],
@@ -206,6 +223,45 @@ def test_a_pattern_one_answer_apart_stays_its_own_cluster() -> None:
     assert NOISE == -1
 
 
+def test_payment_features_that_vary_within_a_pattern_do_not_split_it() -> None:
+    """ADR-0018: S-4's victims differ in age, amount, device age and more; in the Scout's z
+    units each victim sat about 4 from its neighbours, all noise at epsilon 1.0. HDBSCAN
+    clusters on the outcome, channel and F3 columns only, and the features still distinguish
+    the cluster from the reference."""
+    rng = np.random.default_rng(11)
+    spread = [
+        ScoutItem(
+            f"s{i}",
+            {"PURPOSE_QUESTION": "BELIEVES_RECEIVING_MONEY"},
+            {  # one SPACE standard deviation each: the run's own z-scoring gives about this
+                "amount_log10": 3.5 + 0.5 * rng.normal(),
+                "hour_deviation": 1.5 + rng.normal(),
+            },
+            "UPI_COLLECT_APPROVAL",
+        )
+        for i in range(12)
+    ]
+    x = matrix(spread, SPACE)
+    gaps = np.sort(np.sqrt(((x[:, None] - x[None]) ** 2).sum(-1)), axis=1)[:, 1]
+    assert np.median(gaps) > 0  # the features alone keep the members apart
+    [cluster] = _run(spread).clusters  # type: ignore[attr-defined]
+    assert sorted(cluster.member_ids) == sorted(i.id for i in spread)
+    assert "channel=UPI_COLLECT_APPROVAL" in [d["feature"] for d in cluster.distinguishing_features]
+    assert SPACE.clustering_columns == [
+        i for i, c in enumerate(SPACE.columns) if not c.startswith("z:")
+    ]
+    assert len(SPACE.clustering_columns) == len(SPACE.columns) - len(SPACE.feature_means)
+
+
+def test_scattered_points_that_differ_only_in_payment_features_stay_noise() -> None:
+    """Fewer than min_cluster_size alike in what HDBSCAN reads: noise, however their
+    features differ."""
+    result = _run([*PATTERN_A, *SCATTERED])
+    [cluster] = result.clusters  # type: ignore[attr-defined]
+    assert sorted(cluster.member_ids) == sorted(i.id for i in PATTERN_A)
+    assert set(result.noise_ids) == {"n0", "n1", "n2"}  # type: ignore[attr-defined]
+
+
 COLUMNS = ["flag", "noise", "same", "spread"]
 
 
@@ -233,3 +289,123 @@ def test_with_no_reference_items_there_are_no_distinguishing_features() -> None:
     [cluster_a] = result.clusters
     assert cluster_a.distinguishing_features == []
     assert cluster_a.suggested_name == f"Candidate pattern {cluster_a.number}"
+
+
+# ADR-0019: answers weighted by how strongly they point to ∅, from KB v1's likelihood rows.
+KB_SOURCES = {k: tuple(s.outcomes) for k, s in KB.sources.items()}
+WEIGHTS = novelty_weights(
+    KB_SOURCES,
+    [{s: row.probs for s, row in h.likelihoods.items()} for h in KB.hypotheses.values()],
+    min_ratio=KB.config.scout.min_unexplained_ratio,
+)
+WEIGHTED = FeatureSpace(
+    sources=KB_SOURCES,
+    feature_means={"amount_log10": 3.5},
+    feature_stds={"amount_log10": 0.5},
+    channels=("UPI_PUSH", "IMPS", "UPI_COLLECT_APPROVAL"),
+    f3_stages=("INITIAL_ACCESS", "EXECUTION"),
+    answer_weights=WEIGHTS,
+)
+
+
+def _weight(source: str, outcome: str) -> float:
+    return WEIGHTS[source][KB_SOURCES[source].index(outcome)]
+
+
+def test_an_answer_weighs_how_much_more_likely_it_is_under_unexplained() -> None:
+    """ln((1/|O|) / max_h P(o|h)), and 0 below the KB's ratio (2): BELIEVES_RECEIVING_MONEY is
+    0.01 under every KB v1 hypothesis and 1/4 under ∅; an answer a hypothesis explains, or
+    nearly does (VERY_HIGH phone risk: 1/3 against 0.30), weighs nothing."""
+    assert KB.config.scout.min_unexplained_ratio == 2.0
+    assert _weight("PURPOSE_QUESTION", "BELIEVES_RECEIVING_MONEY") == pytest.approx(np.log(25))
+    for explained in (
+        ("PURPOSE_QUESTION", "PLAUSIBLE_NORMAL_TIMING"),
+        ("BENEFICIARY_INTEL", "LISTED_SUSPECT"),
+        ("SESSION_BEHAVIOUR", "HESITANT_OR_PASTED"),
+        ("CALL_STATUS", "NOT_ON_CALL"),
+        ("DEVICE_POSTURE", "KNOWN_DEVICE"),
+        ("COUNTERPARTY_PHONE_RISK", "VERY_HIGH"),
+        ("DEVICE_POSTURE", "REMOTE_ACCESS_ACTIVE"),
+    ):
+        assert _weight(*explained) == 0.0, explained
+    scale = dict(
+        zip(
+            [WEIGHTED.columns[i] for i in WEIGHTED.clustering_columns],
+            WEIGHTED.clustering_scale,
+            strict=True,
+        )
+    )
+    assert scale["PURPOSE_QUESTION=not_observed"] == 0.0  # not asked says nothing
+    assert scale["channel=UPI_COLLECT_APPROVAL"] == 1.0 and scale["f3=EXECUTION"] == 1.0
+
+
+def _victim(n: int, asked: bool) -> ScoutItem:
+    """S-4's victims as the CI stack measured them (#119): context answers vary victim to
+    victim; those asked the purpose question believe they are receiving money."""
+    payee = ("CLEAN_KNOWN_ENTITY", "LISTED_SUSPECT", "HIGH_MULE_SCORE", "CLEAN_UNKNOWN")[n % 4]
+    outcomes = {
+        "BENEFICIARY_INTEL": payee,
+        "COUNTERPARTY_PHONE_RISK": ("VERY_HIGH", "MEDIUM_HIGH")[n % 2],
+        "DEVICE_POSTURE": "KNOWN_DEVICE",
+        "SESSION_BEHAVIOUR": ("NORMAL", "HESITANT_OR_PASTED", "CADENCE_MISMATCH")[n % 3],
+        "CALL_STATUS": ("NOT_ON_CALL", "ON_CALL_UNKNOWN_NUMBER")[n % 2],
+    }
+    if asked:
+        outcomes["PURPOSE_QUESTION"] = "BELIEVES_RECEIVING_MONEY"
+    return ScoutItem(f"v{n}", outcomes, {"amount_log10": 3.0 + n / 10}, "UPI_COLLECT_APPROVAL")
+
+
+def _weighted(queue: list[ScoutItem]) -> Any:
+    return scout(
+        queue,
+        REFERENCE,
+        WEIGHTED,
+        min_cluster_size=KB.config.scout.min_cluster_size,
+        min_samples=KB.config.scout.min_samples,
+        max_ess=KB.config.elicitation.default_ess,
+    )
+
+
+def test_victims_whose_context_answers_vary_are_one_cluster_by_what_is_unexplained() -> None:
+    asked = [_victim(n, True) for n in range(8)]
+    not_asked = [_victim(n, False) for n in range(8, 11)]
+    result = _weighted([*asked, *not_asked])
+    [cluster] = result.clusters
+    assert sorted(cluster.member_ids) == sorted(i.id for i in asked)
+    # The ones never asked share nothing unexplained with them: they stay in the queue.
+    assert set(result.noise_ids) == {i.id for i in not_asked}
+    unweighted = _run([*asked, *not_asked])  # the same queue, every answer counting 1
+    assert unweighted.clusters == ()  # type: ignore[attr-defined]
+
+
+def test_a_cluster_that_shares_nothing_unexplained_is_not_a_candidate() -> None:
+    """Sessions queued on the anomaly percentile alone, whose answers a hypothesis explains:
+    alike, but with nothing new to name, so no draft."""
+    explained = [
+        ScoutItem(
+            f"e{i}",
+            {"CALL_STATUS": "NOT_ON_CALL", "DEVICE_POSTURE": "NEW_DEVICE"},
+            {},
+            "UPI_PUSH",
+        )
+        for i in range(8)
+    ]
+    result = _weighted(explained)
+    assert result.clusters == ()
+    assert set(result.noise_ids) == {i.id for i in explained}
+
+
+def test_two_unexplained_answers_are_two_clusters() -> None:
+    refunds = [_victim(n, True) for n in range(8)]
+    known = [
+        ScoutItem(
+            f"k{i}",
+            {"CALL_STATUS": "ON_CALL_KNOWN_CONTACT", "DEVICE_POSTURE": "KNOWN_DEVICE"},
+            {},
+            "UPI_PUSH",
+        )
+        for i in range(7)
+    ]
+    assert _weight("CALL_STATUS", "ON_CALL_KNOWN_CONTACT") > 0
+    members = sorted(sorted(c.member_ids) for c in _weighted([*refunds, *known]).clusters)
+    assert members == sorted([sorted(i.id for i in refunds), sorted(i.id for i in known)])

@@ -68,7 +68,7 @@ def _passive(  # docs/08 §5, first match wins
     elif accounts[payee].is_merchant or established:
         beneficiary = "CLEAN_KNOWN_ENTITY"
     else:
-        beneficiary = "CLEAN_UNKNOWN"  # p_mule < 0.5 is the M3 scorer's (docs/tech-debt TD-9)
+        beneficiary = "CLEAN_UNKNOWN"  # p_mule < 0.5: test_story_payee_mule_score.py (#489)
     fri = {r.phone_number: r.category for r in dataset.phone_risk}
     category = fri.get(accounts[payee].phone_number or "", "LOW")
     phone = {"VERY_HIGH": "VERY_HIGH", "HIGH": "MEDIUM_HIGH", "MEDIUM": "MEDIUM_HIGH"}.get(

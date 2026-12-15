@@ -322,10 +322,13 @@ scout:
   auto_trigger_new_items: 10
   shadow_min_sessions: 200
   shadow_min_sessions_demo: 10            # used when DELPHI_ENV=demo
-  # cluster_selection_epsilon: 1.0       # docs/11 §2; a model default (#117), so KB v1 omits it and
-                                          # keeps its hash; a later version may set it
+  # cluster_selection_epsilon: 1.0       # a model default (#117), unused since ADR-0019 (docs/11
+                                          # §2); kept so a stored version that sets it still loads
   # f3_window_h: 24                      # docs/11 §2: the customer events read for an item's F3
                                           # stages; a model default (#255), like the one above
+  # min_unexplained_ratio: 2.0            # docs/11 §2 (ADR-0019): an answer counts in the Scout's
+                                          # distance if ∅ makes it ≥ 2× as likely as any hypothesis;
+                                          # a model default, like the ones above
 time:
   demo_time_scale: 0.0333333333           # 1/30: time-scaled durations shrink 30× when DELPHI_TIME_MODE=DEMO
 elicitation:

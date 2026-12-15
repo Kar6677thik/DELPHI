@@ -90,7 +90,10 @@ def test_one_pattern_is_one_cluster_with_a_candidate_draft(env: Env) -> None:  #
     row = draft.spec["likelihoods"]["PURPOSE_QUESTION"]
     assert max(row["probs"], key=float) == row["probs"][3]  # BELIEVES_RECEIVING_MONEY
     assert run.n_items == 6 and run.n_clusters == 1
-    assert run.params["cluster_selection_epsilon"] == 1.0
+    # ADR-0019: the answers that count, from the ACTIVE KB; no epsilon is passed.
+    assert run.params["answer_weights"]["PURPOSE_QUESTION=BELIEVES_RECEIVING_MONEY"] > 3
+    assert "PURPOSE_QUESTION=PLAUSIBLE_NORMAL_TIMING" not in run.params["answer_weights"]
+    assert "cluster_selection_epsilon" not in run.params
     # A candidate assigns nothing: the members stay in the queue until it is promoted.
     with env.sessions() as s:
         assert len(queue_items(s, _kb(env), limit=200)) == 6

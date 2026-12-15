@@ -9,10 +9,10 @@ loads what the Scout sees (``ScoutItem``):
 - the payment channel.
 
 It then runs the clustering core (``delphi.scout.clustering.scout``) with the KB's `scout:`
-numbers, `cluster_selection_epsilon` included. It stores the run, one ``scout_clusters`` row per
-cluster (members as ``{subject_type, subject_id}`` refs, its size and time span) and one
-``typology_drafts`` row per cluster, status CANDIDATE, whose spec holds the suggested name, the
-draft likelihood rows and the outcome profile.
+numbers, each answer weighted by how strongly it points to ∅ (ADR-0019). It stores the run,
+one ``scout_clusters`` row per cluster (members as ``{subject_type, subject_id}`` refs, its
+size and time span) and one ``typology_drafts`` row per cluster, status CANDIDATE, whose spec
+holds the suggested name, the draft likelihood rows and the outcome profile.
 
 **Bounds (after #263).** A run loads at most ``scout_max_items`` queue items (the newest of the
 lookback) and as many reference sessions, with the sensing config parsed once. The reference
@@ -69,7 +69,7 @@ from delphi.platform.ids import uuid7
 from delphi.platform.jobs import JobContext, JobStatus, JobType, enqueue
 from delphi.platform.locks import SCOUT_RUN_LOCK_KEY
 from delphi.platform.tables import jobs
-from delphi.scout.clustering import Cluster, FeatureSpace, ScoutItem, scout
+from delphi.scout.clustering import Cluster, FeatureSpace, ScoutItem, novelty_weights, scout
 from delphi.scout.f3 import STAGES, f3_stages
 from delphi.scout.queue import (
     QueueItem,
@@ -129,12 +129,18 @@ def _space(kb: KnowledgeBase, items: Sequence[ScoutItem]) -> FeatureSpace:
     sources = {k: tuple(s.outcomes) for k, s in kb.sources.items()}
     names = sorted({f for i in items for f in i.features})
     values = {n: np.asarray([i.features[n] for i in items if n in i.features]) for n in names}
+    likelihoods = [
+        {s: row.probs for s, row in h.likelihoods.items()} for h in kb.hypotheses.values()
+    ]
     return FeatureSpace(
         sources=sources,
         feature_means={n: float(v.mean()) for n, v in values.items()},
         feature_stds={n: float(v.std()) for n, v in values.items()},
         channels=CHANNELS,
         f3_stages=STAGES,
+        answer_weights=novelty_weights(  # ADR-0019
+            sources, likelihoods, min_ratio=kb.config.scout.min_unexplained_ratio
+        ),
     )
 
 
@@ -184,14 +190,16 @@ def run_scout(
         for r in _reference(session, since=since, limit=max_items)
     ]
     items = [q.item for q in queue]
+    space = _space(kb, [*items, *reference])
     result = scout(
         items,
         reference,
-        _space(kb, [*items, *reference]),
+        space,
         min_cluster_size=cfg.min_cluster_size,
         min_samples=cfg.min_samples,
         max_ess=kb.config.elicitation.default_ess,
-        selection_epsilon=cfg.cluster_selection_epsilon,
+        # No cluster_selection_epsilon (ADR-0019): the weighted distances fall below it, and
+        # scikit-learn's epsilon search fails when two clusters closer than it merge at the root.
     )
     by_id = {q.item.id: q.ref for q in queue}
     clusters, active_changed = _still_unassigned(session, kb, result.clusters, by_id)
@@ -208,7 +216,12 @@ def run_scout(
         "lookback_days": cfg.lookback_days,
         "min_cluster_size": cfg.min_cluster_size,
         "min_samples": cfg.min_samples,
-        "cluster_selection_epsilon": cfg.cluster_selection_epsilon,
+        "answer_weights": {  # ADR-0019: the answers that count, from the ACTIVE KB
+            f"{source}={outcome}": round(w, 4)
+            for source, outcomes in space.sources.items()
+            for outcome, w in zip(outcomes, (space.answer_weights or {})[source], strict=True)
+            if w > 0
+        },
         "n_reference": len(reference),
         "max_items": max_items,
         "active_changed": active_changed,  # no checkpoint for the auto-trigger (#119)
