@@ -1732,7 +1732,7 @@
           "cases"
         ],
         "summary": "Open Review",
-        "description": "docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown\naccount, 422 for another bank's account or a blank reason, 409 if a review is open.",
+        "description": "docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown\naccount, 422 for another bank's account or a blank reason, 409 if a review is open or a demo\nreset is in progress.",
         "operationId": "open_review_api_v1_cases_post",
         "parameters": [
           {
