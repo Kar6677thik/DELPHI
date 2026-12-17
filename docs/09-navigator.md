@@ -373,17 +373,28 @@ The case's sections:
    summary", with its citations resolved to the cited records' sources. It is empty while any
    narrative is still being written. A case decided without evidence says "No evidence was
    fetched for this case."
-7. Liens and tickets: not applicable until the chase (M6).
+7. Liens and tickets (#512): the subject's chases, read through `delphi.chase.api`, each with its
+   liens (account, bank, amount, status, recorded reasons, approval and release) and their
+   CFCFRMS tickets. A chase exists for the subject when the case's payment is one of its source
+   payments, or, for an account review, when the reviewed account has a lien in it (only that
+   account's liens are then shown). Without one the section is not applicable. An open chase with
+   no lien yet leaves the section empty; a closed one is shown with no liens.
 8. Audit: the case's chain check, plus the session's.
 9. Method note.
 
 `cases.dd_pack_complete` is recomputed after a disposition (in its transaction) and whenever a
-narrative is written, which can complete section 6 after the decision. Both recomputations take the case row lock first (the narrative job before it writes, in the
-fetch's order: case, then evidence), so a disposition racing the last narrative is serialised
+narrative is written, which can complete section 6 after the decision. Both recomputations take
+the case row lock first (the narrative job before it writes, in the fetch's order: case, then
+evidence), so a disposition racing the last narrative is serialised
 with it and the later of the two stores the complete flag (#229). The recomputation runs in
 a savepoint: a failure is logged, leaves the flag as it was and never blocks the change. The flag
 is derived, so it does not bump the case's version. Reading it records `DD_PACK_VIEWED`
 (§5).
+
+It is also recomputed when the subject's chase changes (started, a lien approved or released, a
+ticket settled, closed), once that change has committed and in a transaction of its own: inside the
+chase's it could deadlock with a disposition, which locks the case before the audit chain. Only a
+disposed case is recomputed, since an open one is never complete.
 
 ## 8. Campaigns
 
