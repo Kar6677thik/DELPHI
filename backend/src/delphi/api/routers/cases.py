@@ -19,7 +19,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, run_idempotent
@@ -62,6 +62,7 @@ from delphi.navigator.api import (
     get_alert,
     get_case,
     list_cases,
+    open_manual_review,
     record_client_traces,
     record_trace,
     refresh_dd_pack_complete,
@@ -76,6 +77,7 @@ from delphi.navigator.api import (
 from delphi.platform.ddpack import render_html as render_dd_pack_html
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.wiring import Platform
+from delphi.sensing.api import mule_score_fallback
 
 router = APIRouter(prefix=API_PREFIX, tags=["cases"])
 
@@ -399,6 +401,46 @@ def _detail(session: Session, record: CaseRecord, now: datetime) -> CaseDetail:
             else None
         ),
     )
+
+
+class OpenReview(BaseModel):
+    """docs/16: `{account_id, reason}`."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    account_id: UUID
+    reason: str = Field(min_length=1, max_length=500)
+
+
+@router.post("/cases", status_code=HTTPStatus.CREATED, response_model=CaseDetail)
+def open_review(
+    *,
+    principal: Annotated[Principal, Depends(require(Permission.CASE_WRITE))],
+    body: OpenReview,
+    raw: RawBody,
+    key: IdempotencyKey,
+    request: Request,
+) -> JSONResponse:
+    """docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown
+    account, 422 for another bank's account or a blank reason, 409 if a review is open."""
+    platform = _platform(request)
+
+    def run(session: Session) -> tuple[int, Any]:
+        case = open_manual_review(
+            session,
+            platform.clock,
+            account_id=body.account_id,
+            reason=body.reason,
+            opened_by=principal.user_id,
+            p_mule_fallback=mule_score_fallback(),
+        )
+        detail = _detail(session, case, platform.clock.now())
+        return HTTPStatus.CREATED, detail.model_dump(mode="json")
+
+    reply = run_idempotent(request, raw, principal, key, run)
+    if reply.status_code == HTTPStatus.CREATED:
+        reply.headers["ETag"] = f'"{json.loads(bytes(reply.body))["version"]}"'
+    return reply
 
 
 @router.get("/cases/{case_id}")

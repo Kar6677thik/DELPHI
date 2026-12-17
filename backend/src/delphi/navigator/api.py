@@ -46,6 +46,7 @@ from delphi.navigator.police_alert import (
     act_on_alert,
     get_alert,
 )
+from delphi.navigator.reviews import open_manual_review
 from delphi.navigator.store import (
     HOLD_DECISIONS,
     CaseCursor,
@@ -124,6 +125,7 @@ __all__ = [
     "observed_sources",
     "open_case",
     "open_case_for_payment",
+    "open_manual_review",
     "recommend",
     "record_client_traces",
     "record_trace",

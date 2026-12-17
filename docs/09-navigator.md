@@ -93,6 +93,14 @@ the mule-scorer prior alone.
 - `mule_credit_window_h` is a KB model default (24), left out of KB v1's canonical content so its
   hash stays the same.
 
+**The manual trigger (#518).** `POST /cases {account_id, reason}` (`case:write`) opens an
+ACCOUNT_REVIEW under the ACTIVE KB (`delphi.navigator.reviews.open_manual_review`), with the
+mule-scorer prior alone, as the mule-scorer trigger, and the same fallback for an account with no
+stored score. The score threshold and the credit window don't apply: the investigator decides. The
+`case.opened` audit entry names them and their reason, which the published event leaves out, and
+`CASE_OPENED` is traced for them (§5). An unknown account is 404, one of another bank 422, and one
+with an open review 409.
+
 **The stored recommendation (#208).** The case row keeps `recommended_decision` and
 `risk_by_decision` current from the start, not only at disposition. Opening stores them for the
 initial posterior. Each evidence record stores them for the new posterior, in the same
@@ -234,7 +242,8 @@ time since opened), `DD_PACK_VIEWED`. The frontend sends view events through
 
 **Implementation** (#108): `delphi.navigator.traces`, table `trace_events` (migration 0015). The
 server writes the actions in the action's own transaction:
-- `CASE_OPENED` (`open_case`; no user, `{protocol, decision}`);
+- `CASE_OPENED` (`open_case`; no user, `{protocol, decision}`; and a manual review, for the
+  investigator, `{protocol}`, #518);
 - `EVIDENCE_REQUESTED` (`request_evidence`, a new record only, not an idempotent replay;
   `{source_key, evidence_record_id, rank_shown, net_value_shown_paise, settle_pct_shown,
   refresh}`, ranked as the console showed it);
