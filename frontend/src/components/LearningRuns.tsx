@@ -83,7 +83,7 @@ export function LearningRuns() {
         </p>
       </div>
       <RoleGate permission="fde">
-        <StartRun />
+        <StartRun runs={items} reading={runs.isFetching || runs.isError} />
       </RoleGate>
       {runs.isPending && <p className="text-[14px] text-muted">Loading the learning runs…</p>}
       {runs.isSuccess && items.length === 0 && (
@@ -148,8 +148,17 @@ export function LearningRuns() {
   );
 }
 
+/**
+ * Which of the runs listed is the one that just ended. Another engineer's may be newer, and a demo
+ * reset deletes the runs but keeps their jobs.
+ */
+function endedText(run: LearningRunSummary | undefined, reading: boolean): string {
+  if (run) return `The run ended. It is the one of ${WHEN.format(new Date(run.created_at))}.`;
+  return reading ? 'The run ended.' : 'The run ended, but it is not among the runs below.';
+}
+
 /** "Run learning" (`fde`): queue the job, follow it, and say how it ended. */
-function StartRun() {
+function StartRun({ runs, reading }: { runs: LearningRunSummary[]; reading: boolean }) {
   const start = useStartLearningRun();
   // The key of the run being asked for: a retry after a lost answer sends the same one.
   const [key, setKey] = useState(() => crypto.randomUUID());
@@ -177,7 +186,11 @@ function StartRun() {
         </button>
         <p role="status" className="text-[13px] text-soft">
           {running && 'The run has started. It appears below when it ends.'}
-          {status === 'SUCCEEDED' && 'The run ended. It is the first one below.'}
+          {status === 'SUCCEEDED' &&
+            endedText(
+              runs.find((r) => r.job_id === start.data?.id),
+              reading,
+            )}
           {status === 'CANCELLED' && 'The run was cancelled.'}
           {status === 'FAILED' && `The run failed: ${job.data?.error ?? 'no reason was given'}`}
         </p>
@@ -315,7 +328,7 @@ function Decide({ versionId, waiting }: { versionId: number; waiting: boolean })
           <p>
             {asked === 'promote'
               ? `The version in use is retired, and version ${String(versionId)} decides every later session.`
-              : `Version ${String(versionId)} can no longer be promoted, and what it learnt is dropped.`}
+              : `Version ${String(versionId)} can no longer be promoted. A newer candidate that was built on it keeps what it learnt.`}
           </p>
           {needsReason && asked === 'promote' && (
             <label className="block text-[12px] text-muted">

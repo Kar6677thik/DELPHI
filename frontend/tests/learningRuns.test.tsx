@@ -178,7 +178,16 @@ describe('the learning runs (docs/18 §2, docs/12 §2, #520)', () => {
         return HttpResponse.json(job('QUEUED'), { status: 202 });
       }),
       http.get('/api/v1/jobs/:id', () => {
-        runs.push(run());
+        // Someone else's run, newer than this one.
+        runs.push(
+          run({
+            id: '01930000-0000-7000-8000-0000000000a3',
+            job_id: null,
+            candidate_kb_version_id: 8,
+            created_at: '2026-11-22T12:00:00Z',
+          }),
+          run({ job_id: JOB, created_at: '2026-11-22T10:00:00Z' }),
+        );
         return HttpResponse.json(job('SUCCEEDED'));
       }),
     );
@@ -187,10 +196,37 @@ describe('the learning runs (docs/18 §2, docs/12 §2, #520)', () => {
     await user.click(start);
     expect(await screen.findByText('Could not start the run')).toBeVisible();
     await user.click(start);
-    expect(await screen.findByText(/The run ended/)).toBeVisible();
+    expect(
+      await screen.findByText(/The run ended\. It is the one of 22 Nov 2026/),
+    ).toHaveTextContent(
+      '3:30 pm', // IST, and not the newest run's
+    );
     expect(await screen.findByRole('link', { name: 'KB version 7' })).toBeVisible();
     expect(keys).toHaveLength(2);
     expect(keys[1]).toBe(keys[0]); // the same run, asked for again
+  });
+
+  it('says so when the run that ended is not in the list', async () => {
+    setMockSession('fde');
+    serve([run({ job_id: null })]); // a demo reset keeps the job and deletes its run
+    const ended = {
+      id: JOB,
+      type: 'RUN_LEARNING',
+      status: 'SUCCEEDED',
+      progress: 1,
+      result: null,
+      error: null,
+      attempts: 1,
+      created_at: '2026-11-22T10:00:00Z',
+      finished_at: '2026-11-22T10:01:00Z',
+    };
+    server.use(
+      http.post(RUNS, () => HttpResponse.json(ended, { status: 202 })),
+      http.get('/api/v1/jobs/:id', () => HttpResponse.json(ended)),
+    );
+    const { user } = renderApp('/learning');
+    await user.click(await screen.findByRole('button', { name: 'Run learning' }));
+    expect(await screen.findByText(/it is not among the runs below/)).toBeVisible();
   });
 
   it('promotes a candidate, with a reason when the guard asks for one', async () => {
@@ -232,6 +268,9 @@ describe('the learning runs (docs/18 §2, docs/12 §2, #520)', () => {
     });
     const { user } = renderApp('/learning');
     await user.click(await screen.findByRole('button', { name: 'Reject version 7' }));
+    expect(screen.getByRole('group', { name: 'Confirm' })).toHaveTextContent(
+      'A newer candidate that was built on it keeps what it learnt.', // docs/12 §2: runs accumulate
+    );
     await user.click(screen.getByRole('button', { name: 'Yes, reject it' }));
     expect(await screen.findByText(/\(rejected\)/)).toBeVisible();
     expect(await screen.findByRole('alert')).toHaveTextContent('It is REJECTED.');

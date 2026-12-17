@@ -113,10 +113,12 @@ candidate with its status now.
 - "Report" opens the diff report (`GET /learning/runs/{id}`): what was read, held out and skipped,
   both losses, the 20 rows that changed most (each outcome's probability before and after, the
   change in bits, the observations) and the selection-bias note.
-- "Run learning" (`fde`) sends `POST /learning/runs`, follows the job, says how it ended and reads
-  the list again. A retry after a lost answer reuses its idempotency key.
+- "Run learning" (`fde`) sends `POST /learning/runs`, follows the job, reads the list
+  again and says which of the listed runs it was (by its `job_id`), or that it isn't listed. A
+  retry after a lost answer reuses its idempotency key.
 - "Promote" and "Reject" (`fde`), on a run whose candidate is still a CANDIDATE, ask for
-  confirmation, then post `POST /kb/versions/{id}/promote` or `…/reject`. The server's guard
+  confirmation (a rejection says that a newer candidate built on this one keeps its learning,
+  doc 12 §2), then post `POST /kb/versions/{id}/promote` or `…/reject`. The server's guard
   decides whether a promotion needs an override reason (doc 12 §2): a `409 LEARNING_GUARD` shows
   its message and opens the reason field. Any other refusal shows its message, and the runs are
   read again.
