@@ -466,6 +466,123 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('A candidate already has a lien.');
   });
 
+  it('closes the chase after a confirmation (#519)', async () => {
+    setMockSession('investigator');
+    let current = chase();
+    const keys: (string | null)[] = [];
+    server.use(
+      http.get(URL, () => HttpResponse.json(current)),
+      http.post(`${URL}/close`, ({ request }) => {
+        keys.push(request.headers.get('Idempotency-Key'));
+        if (keys.length === 1) return HttpResponse.error(); // an answer lost on the way
+        current = chase({ status: 'CLOSED', version: 2 });
+        return HttpResponse.json(current);
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Close the chase' }));
+    expect(screen.getByRole('group', { name: 'Confirm the close' })).toHaveTextContent(
+      'Liens already placed stay',
+    );
+    expect(keys).toEqual([]);
+    await user.click(screen.getByRole('button', { name: 'Yes, close it' }));
+    expect(await screen.findByText('Could not close the chase')).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Yes, close it' }));
+    expect(await screen.findByText('Closed')).toBeVisible();
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]); // the same close, sent again
+    expect(screen.queryByRole('button', { name: /close/i })).toBeNull();
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('shows why a close was refused, and what is true now (#519)', async () => {
+    setMockSession('investigator');
+    let current = chase();
+    server.use(
+      http.get(URL, () => HttpResponse.json(current)),
+      http.post(`${URL}/close`, ({ request }) => {
+        current = chase({ status: 'CLOSED', version: 2 }); // someone else closed it first
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'The operation is already closed.',
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Close the chase' }));
+    await user.click(screen.getByRole('button', { name: 'Yes, close it' }));
+    expect(await screen.findByText('Closed')).toBeVisible();
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'The operation is already closed.',
+    );
+  });
+
+  it('releases a placed lien, with a reason (#519)', async () => {
+    setMockSession('investigator');
+    // A closed chase's lien can still be released (docs/10 §5).
+    let current = chase({ status: 'CLOSED', liens: [lien()] });
+    const sent: unknown[] = [];
+    server.use(
+      http.get(URL, () => HttpResponse.json(current)),
+      http.post(`${URL}/liens/${lien().id}/release`, async ({ request }) => {
+        sent.push(await request.json());
+        current = chase({ status: 'CLOSED', liens: [lien({ status: 'RELEASED' })], version: 2 });
+        return HttpResponse.json(current);
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Release the lien on ••••a111' }));
+    const form = within(screen.getByRole('form', { name: 'Release the lien on ••••a111' }));
+    const confirm = form.getByRole('button', { name: 'Yes, release it' });
+    expect(confirm).toBeDisabled(); // it needs a reason
+    await user.type(form.getByLabelText('Why is the lien released?'), ' A refund, not fraud. ');
+    await user.click(confirm);
+    expect(
+      await screen.findByRole('row', { name: /••••a111 DLPH ₹80,000.00 Released/ }),
+    ).toBeVisible();
+    expect(sent).toEqual([{ reason: 'A refund, not fraud.' }]);
+    expect(screen.queryByRole('form')).toBeNull();
+    expect(screen.queryByRole('button', { name: /Release/ })).toBeNull();
+  });
+
+  it('shows why a release was refused, and reads the lien again (#519)', async () => {
+    setMockSession('investigator');
+    let current = chase({ liens: [lien()] });
+    server.use(
+      http.get(URL, () => HttpResponse.json(current)),
+      http.post(`${URL}/liens/${lien().id}/release`, ({ request }) => {
+        current = chase({ liens: [lien({ status: 'RELEASED' })], version: 2 });
+        return problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'A RELEASED lien cannot be released.',
+          request.url,
+        );
+      }),
+    );
+    const { user } = renderApp(`/chase/${OP}`);
+    await user.click(await screen.findByRole('button', { name: 'Release the lien on ••••a111' }));
+    await user.type(screen.getByLabelText('Why is the lien released?'), 'Refunded.');
+    await user.click(screen.getByRole('button', { name: 'Yes, release it' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'A RELEASED lien cannot be released.',
+    );
+    expect(await screen.findByRole('row', { name: /₹80,000.00 Released/ })).toBeVisible();
+    expect(screen.queryByRole('form')).toBeNull();
+  });
+
+  it('offers a viewer neither the close nor a release (#519)', async () => {
+    setMockSession('viewer');
+    server.use(http.get(URL, () => HttpResponse.json(chase({ liens: [lien()] }))));
+    renderApp(`/chase/${OP}`);
+    expect(await screen.findByRole('table', { name: /Liens/ })).toBeVisible();
+    expect(screen.queryByRole('button', { name: /Close|Release/ })).toBeNull();
+  });
+
   it('offers no approval on a closed operation, and shows a ticket’s status', async () => {
     setMockSession('investigator');
     const ticketed = lien({ bank_code: 'XBK1', status: 'TICKET_SENT', placed_at: null });
