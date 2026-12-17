@@ -515,9 +515,7 @@ describe('the Chase screen (docs/10 §7, docs/18 §2)', () => {
     await user.click(await screen.findByRole('button', { name: 'Close the chase' }));
     await user.click(screen.getByRole('button', { name: 'Yes, close it' }));
     expect(await screen.findByText('Closed')).toBeVisible();
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'The operation is already closed.',
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('The operation is already closed.');
   });
 
   it('releases a placed lien, with a reason (#519)', async () => {
