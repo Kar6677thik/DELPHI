@@ -27,10 +27,20 @@ scraper the owner runs. If none runs, the in-app metrics pages cover the busines
 - **Which process:** HTTP and SSE metrics come from the api; job metrics from the worker.
   `delphi_jobs_queued` is sampled by the worker's scheduler loop (every
   `worker_poll_interval_s`), with a series for every job type.
+- **Guardian metrics (#526)** come from the process whose runner drives the session (`runner`: the
+  api for the phone, the worker for simulated customers). They are recorded by the runner, never
+  inside a step, since a step may run in a pool process that nobody scrapes (ADR-0016); the
+  planner's time comes back with the step's result. A session is counted when it ends, with
+  decision `NONE` if the customer cancelled it, and its probe runs are counted then, by their
+  final status.
+- **Sampled by the worker (#526):** `delphi_cases_open`, `delphi_case_sla_breached` and
+  `delphi_kb_active_version`, every `DELPHI_METRICS_SAMPLE_INTERVAL_S` (15), each statement cut
+  off after `DELPHI_METRICS_SAMPLE_STATEMENT_TIMEOUT_MS` (2000). A failed sample keeps the last
+  values. Every case type and protocol has a series, and 0 means no ACTIVE KB.
+- **LLM metrics (#526)** count what `llm_calls` records, in the process that made the call. The
+  template's calls are counted, with no tokens.
 - **`delphi_jobs_total{status}`:** one per finished attempt: `SUCCEEDED`, `RETRY` (failed,
   queued again with backoff), `FAILED` (no attempts left) or `LOST` (the lease was taken over).
-- **Rollout:** each metric is added with the module it measures. Today: the HTTP, job and SSE
-  metrics. The Guardian, probe, case, LLM and KB-version metrics arrive in M1–M5.
 
 | Metric | Type | Labels |
 |---|---|---|
@@ -47,7 +57,7 @@ scraper the owner runs. If none runs, the in-app metrics pages cover the busines
 | `delphi_job_duration_seconds` | histogram | type |
 | `delphi_jobs_queued` | gauge | type |
 | `delphi_llm_calls_total` | counter | purpose, status, provider |
-| `delphi_llm_tokens_total` | counter | direction |
+| `delphi_llm_tokens_total` | counter | direction (`input`, `output`) |
 | `delphi_sse_clients` | gauge | — |
 | `delphi_kb_active_version` | gauge | — (value = version id) |
 

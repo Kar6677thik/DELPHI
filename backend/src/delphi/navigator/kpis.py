@@ -10,8 +10,9 @@ from datetime import datetime
 from sqlalchemy import and_, func, select
 from sqlalchemy.orm import Session
 
-from delphi.navigator.store import CaseStatus
+from delphi.navigator.store import CaseProtocol, CaseStatus, CaseType
 from delphi.navigator.tables import cases
+from delphi.platform.metrics import CASE_SLA_BREACHED, CASES_OPEN
 
 _SECONDS_PER_MINUTE = 60.0
 
@@ -55,3 +56,25 @@ def case_kpis(session: Session, *, now: datetime, since: datetime, until: dateti
             None if median is None else float(median) / _SECONDS_PER_MINUTE
         ),
     )
+
+
+def sample_case_gauges(session: Session, now: datetime) -> None:
+    """Set ``delphi_cases_open`` and ``delphi_case_sla_breached`` (docs/20 §2), 0 where there
+    is none. One read of the open cases, on ``cases_status_sla_due_at_idx``."""
+    c = cases.c
+    still_open = [s.value for s in CaseStatus if s is not CaseStatus.DISPOSED]
+    counts = {
+        (kind, protocol): (int(n), int(late))
+        for kind, protocol, n, late in session.execute(
+            select(c.type, c.protocol, func.count(), func.count().filter(c.sla_due_at <= now))
+            .where(c.status.in_(still_open))
+            .group_by(c.type, c.protocol)
+        )
+    }
+    for kind in CaseType:
+        late = 0
+        for protocol in CaseProtocol:
+            n, breached = counts.get((kind.value, protocol.value), (0, 0))
+            CASES_OPEN.labels(kind.value, protocol.value).set(n)
+            late += breached
+        CASE_SLA_BREACHED.labels(kind.value).set(late)

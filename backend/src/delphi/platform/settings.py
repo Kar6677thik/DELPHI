@@ -208,6 +208,9 @@ class Settings(BaseSettings):
     background_prune_batch: int = Field(default=500, ge=1, le=5_000)
     background_prune_max_per_run: int = Field(default=10_000, ge=1, le=200_000)
     background_prune_statement_timeout_ms: int = Field(default=30_000, ge=100, le=600_000)
+    # The worker's sampled gauges (docs/20 §2, #526): how often, and each statement's timeout.
+    metrics_sample_interval_s: float = Field(default=15.0, ge=1, le=600)
+    metrics_sample_statement_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
     # Probe-yield drift, PROBE_YIELD_DEGRADED (docs/12 §5).
     yield_recent_days: int = Field(default=7, ge=1, le=90)
     yield_baseline_days: int = Field(default=28, ge=1, le=365)

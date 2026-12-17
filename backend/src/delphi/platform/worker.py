@@ -22,10 +22,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import FrameType
 from typing import Any
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
 from delphi.platform.audit import AuditVerifyJob
+from delphi.platform.clock import Clock
 from delphi.platform.jobs import (
     Job,
     JobContext,
@@ -177,6 +182,33 @@ def sample_queue_depth(queue: JobQueue) -> None:
         JOBS_QUEUED.labels(job_type.value).set(counts.get(job_type.value, 0))
 
 
+@dataclass(slots=True)
+class GaugeSampler:
+    """Sets gauges from the database (docs/20 §2, #526), at most once per ``interval_s``, in a
+    transaction whose statements are cut off after ``statement_timeout_ms``. The composition root
+    gives it the feature modules' ``sample``. A failure is logged and leaves the gauges as they
+    were: it must not cost the scheduler its tick."""
+
+    sessions: sessionmaker[Session]
+    clock: Clock
+    sample: Callable[[Session, datetime], None]
+    interval_s: float
+    statement_timeout_ms: int
+    _next: float = 0.0  # time.monotonic()
+
+    def __call__(self) -> None:
+        if time.monotonic() < self._next:
+            return
+        self._next = time.monotonic() + self.interval_s
+        try:
+            with self.sessions.begin() as session:
+                timeout = str(self.statement_timeout_ms)
+                session.execute(select(func.set_config("statement_timeout", timeout, True)))
+                self.sample(session, self.clock.now())
+        except Exception as exc:
+            log.warning("worker.gauges_not_sampled", exc_info=exc)
+
+
 def build_registry(platform: Platform) -> JobRegistry:
     """The job handlers this release ships. Feature modules add theirs as they land."""
     s = platform.settings
@@ -200,6 +232,7 @@ def run_worker(
     *,
     registry: JobRegistry | None = None,
     serve_health: bool = True,
+    sample_gauges: Callable[[], None] | None = None,
 ) -> None:
     s = platform.settings
     registry = registry or build_registry(platform)
@@ -229,6 +262,8 @@ def run_worker(
         scheduler.tick()
         queue.reap_expired()
         sample_queue_depth(queue)
+        if sample_gauges is not None:
+            sample_gauges()
         return False
 
     loops: list[tuple[str, Callable[[], bool]]] = [("scheduler", scheduler_step)]
