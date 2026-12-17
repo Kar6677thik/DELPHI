@@ -80,7 +80,7 @@ function serve(
       const body: unknown = await request.json();
       const action = String(params.action);
       sent.push({ action: `${String(params.id)}/${action}`, body });
-      return decide(action, body, request.url) as HttpResponse<never>;
+      return decide(action, body, request.url);
     }),
   );
   return sent;
