@@ -96,7 +96,6 @@ export function OverviewPage() {
         <p className="mt-6 text-[12px] text-muted">
           Not tracked yet:{' '}
           {summary.data.alerts_not_tracked.map((c) => NOT_TRACKED[c] ?? humanise(c)).join(', ')}.
-          The golden-hour ratio arrives with the Chase loop.
         </p>
       )}
     </section>
@@ -189,11 +188,17 @@ function Kpi({ label, value, note }: { label: string; value: string; note?: stri
   );
 }
 
+/** Whose golden hour the figure is (docs/22 §7): the last chase's, so far while it runs. */
+function goldenHourNote(summary: MetricsSummary): string {
+  if (summary.golden_hour_ratio === null) return 'no chase yet';
+  return summary.golden_hour_running ? 'last chase, so far' : 'last chase';
+}
+
 function KpiStrip({ summary }: { summary: MetricsSummary | undefined }) {
   const g = summary?.guardian;
   const c = summary?.cases;
   return (
-    <dl className="mt-6 grid grid-cols-2 rounded-md bg-surface px-8 sm:grid-cols-3 xl:grid-cols-6">
+    <dl className="mt-6 grid grid-cols-2 rounded-md bg-surface px-8 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7">
       <Kpi label="Payments decided" value={g ? String(g.decided) : '—'} />
       <Kpi label="Median Guardian time" value={duration(g?.median_session_seconds)} />
       <Kpi
@@ -219,6 +224,11 @@ function KpiStrip({ summary }: { summary: MetricsSummary | undefined }) {
             : c.median_hold_resolution_minutes * SECONDS_PER_MINUTE,
         )}
         note={c ? `${String(c.disposed)} disposed` : undefined}
+      />
+      <Kpi
+        label="Recovered in golden hour"
+        value={share(summary?.golden_hour_ratio)}
+        note={summary && goldenHourNote(summary)}
       />
     </dl>
   );
