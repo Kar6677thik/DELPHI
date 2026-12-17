@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
-import { useOpenReview } from '../api/cases';
+import { type NewReview, useOpenReview } from '../api/cases';
 import { ProblemAlert } from './ProblemAlert';
 
 /** The longest reason the API takes (`OpenReview.reason`, docs/16). */
@@ -22,8 +22,8 @@ export function OpenReviewForm() {
   const [shown, setShown] = useState(false);
   const [accountId, setAccountId] = useState('');
   const [reason, setReason] = useState('');
-  // One key per content: the same request again reuses it, a changed one is a new request.
-  const [key, setKey] = useState(() => crypto.randomUUID());
+  // The last request sent: the same one again reuses its key, whatever spaces were typed since.
+  const [last, setLast] = useState<NewReview | null>(null);
   const account = accountId.trim();
   const malformed = account !== '' && !UUID.test(account);
   const ready = UUID.test(account) && reason.trim() !== '';
@@ -48,14 +48,15 @@ export function OpenReviewForm() {
       onSubmit={(event) => {
         event.preventDefault();
         if (!ready) return;
-        open.mutate(
-          { accountId: account, reason: reason.trim(), key },
-          {
-            onSuccess: ({ detail }) => {
-              void navigate(`/cases/${detail.id}`);
-            },
+        const body = { accountId: account, reason: reason.trim() };
+        const same = last?.accountId === body.accountId && last.reason === body.reason;
+        const request = same ? last : { ...body, key: crypto.randomUUID() };
+        setLast(request);
+        open.mutate(request, {
+          onSuccess: ({ detail }) => {
+            void navigate(`/cases/${detail.id}`);
           },
-        );
+        });
       }}
     >
       <h2 id="open-review-title" className="text-[16px] font-semibold">
@@ -72,7 +73,7 @@ export function OpenReviewForm() {
           autoComplete="off"
           onChange={(event) => {
             setAccountId(event.target.value);
-            setKey(crypto.randomUUID());
+            open.reset(); // a refusal was about what it said before
           }}
           className={`${INPUT} font-mono`}
         />
@@ -91,7 +92,7 @@ export function OpenReviewForm() {
           disabled={open.isPending}
           onChange={(event) => {
             setReason(event.target.value);
-            setKey(crypto.randomUUID());
+            open.reset();
           }}
           className={INPUT}
         />

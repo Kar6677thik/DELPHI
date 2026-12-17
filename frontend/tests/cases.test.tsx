@@ -144,8 +144,11 @@ describe('opening an account review by hand (docs/09 §1, #518)', () => {
     await user.type(account, ` ${ACCOUNT}`);
     await user.click(submit);
     expect(await form.findByText('Could not open the review')).toBeVisible();
-    await user.click(submit); // a retry: the same request, the same key
-    expect(await screen.findByRole('heading', { name: 'Navigator console' })).toBeVisible();
+    await user.type(form.getByLabelText('Why does it need a review?'), ' ');
+    await user.click(submit); // a retry: the same request once trimmed, so the same key
+    expect(
+      await screen.findByRole('heading', { name: 'Navigator console' }, { timeout: 5_000 }),
+    ).toBeVisible();
     expect(router.state.location.pathname).toBe(`/cases/${opened.id}`);
     expect(sent).toHaveLength(2);
     expect(sent[0]?.body).toEqual({ account_id: ACCOUNT, reason: 'Many new payers.' });
@@ -172,6 +175,8 @@ describe('opening an account review by hand (docs/09 §1, #518)', () => {
     await user.click(screen.getByRole('button', { name: 'Open the review' }));
     expect(await screen.findByRole('alert')).toHaveTextContent('already has an open review');
     expect(screen.getByLabelText(/Account id/)).toHaveValue(ACCOUNT);
+    await user.type(screen.getByLabelText(/Account id/), '{Backspace}2');
+    expect(screen.queryByRole('alert')).toBeNull(); // it was about the account before
   });
 
   it('is not offered without case:write', async () => {
