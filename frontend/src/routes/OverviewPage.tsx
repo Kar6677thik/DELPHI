@@ -176,9 +176,14 @@ function Figure({ text }: { text: string }) {
   );
 }
 
+// The first tile of each row starts at the strip's edge, with no rule before it: 2 a row, then 3
+// (sm), 4 (xl) and 7 (2xl), as `KpiStrip`'s grid.
+const ROW_START =
+  'max-sm:nth-[2n+1]:pl-0 sm:max-xl:nth-[3n+1]:border-l-0 sm:max-xl:nth-[3n+1]:pl-0 xl:max-2xl:nth-[4n+1]:border-l-0 xl:max-2xl:nth-[4n+1]:pl-0 2xl:first:border-l-0 2xl:first:pl-0';
+
 function Kpi({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
-    <div className="min-w-0 px-6 py-5 first:pl-0 sm:border-l sm:border-line sm:first:border-l-0">
+    <div className={`min-w-0 px-6 py-5 sm:border-l sm:border-line ${ROW_START}`}>
       <dt className="text-[12px] text-muted">{label}</dt>
       <dd className="mt-2 text-[24px] leading-none">
         <Figure text={value} />
