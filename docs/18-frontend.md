@@ -56,8 +56,12 @@ Jobs), and refreshes the lists then. Not every `job.updated` does (#308 review).
 disabled while that job runs, one drafting job at a time. "Approve batch" counts what the server says the batch would take
 (`status=APPROVED&included=false`, "more than N" when there's a next page), lists those
 variants (probe, language, text; 100 at a time with "Load more", #450), and makes the
-CANDIDATE, named in its result (the KB page lists it; promoting it is #119's, with the shadow
-evaluations). Until that list has loaded it says it is counting; if it can't
+CANDIDATE, named in its result (the KB page lists it).
+"Promote a batch" (#522) lists the batches nobody has decided yet, read from the server: the
+CANDIDATE versions that `status=APPROVED&included=true` variants name. Promoting asks for
+confirmation, naming the version it retires, then sends `POST /kb/versions/{id}/promote`. A batch
+whose parent is no longer ACTIVE says so and offers only "Reject version N"
+(`POST …/reject`), which sends its variants back to wait for a new batch (docs/07 §9). Until that list has loaded it says it is counting; if it can't
 be read, even on a re-read with an older count at hand, it shows the problem with "Try again",
 and the button stays disabled (never a "0", nor a stale count). "Draft" and "Approve batch" keep their
 `Idempotency-Key` until the request works: pressing again after a failure (a lost response)

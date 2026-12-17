@@ -457,9 +457,19 @@ KB v1 ships three approved English variants per probe.
   a version that is gone. The reset keeps the batch's variants drafted before the seed, which
   wait for the next batch again (it takes a new key), and deletes those drafted since, which
   are drafted and reviewed again (#443 review).
-- **Promotion.** `POST /kb/versions/{id}/promote` refuses a batch's CANDIDATE
-  (`409 INVALID_STATE_TRANSITION`). §1 allows it straight to ACTIVE; that promotion comes as a
-  separate change, on `kb.lifecycle.activate_candidate`, with a question-bank guard.
+- **Promotion (#522).** `POST /kb/versions/{id}/promote` takes a batch's CANDIDATE straight to
+  ACTIVE (§1), through `delphi.kb.question_promotion`. Its guard compares the two stored
+  versions: the batch's may differ from its parent only in variants appended to existing
+  questions, and those must be exactly the APPROVED ones that record the version, word for word.
+  Anything else is `422 KB_VALIDATION_FAILED`. A parent that is no longer ACTIVE is
+  `409 KB_STALE_PARENT`: reject the version, so its variants wait again, and approve the batch
+  again on the current ACTIVE. The audit entry (`kb.version.promoted`) carries the variants'
+  count and the first 100 ids. The promoter may be the FDE who approved the variants: four-eyes
+  (doc 19 §3) is for typologies.
+- **When it is served.** A session reads the ACTIVE version from the database when it starts and
+  pins it, so the first session after the promotion can serve the new variants, in the api and
+  the worker alike, with no restart. A session already running keeps its version. What the two
+  processes load at start-up (the classifiers' thresholds) is not something a batch changes.
 - **A rejected batch.** Rejecting a CANDIDATE or SHADOW version (#119) clears
   `included_in_kb_version` on the variants it included, in the same transaction, so they wait
   for the next batch again (§1's "never lost silently"). They stay APPROVED. A rebase, when it
