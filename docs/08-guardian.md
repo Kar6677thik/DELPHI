@@ -69,13 +69,16 @@ enforced by the task that drives the session. When that task is gone and no proc
 the worker's sweep ends the session every 30 s, for both runner kinds:
 - **Which:** nothing records whether a session has a live owner, so the sweep goes by time. A live
   runner acts within moments of a timeout, so a session is taken as abandoned once it is more than
-  `DELPHI_SESSION_SWEEP_GRACE_S` (60) past `session_max_duration_s`, and none of its runs is less
-  than that past its `deadline_at`. A COOLING_OFF window is never cut short; one that nobody
-  closed stops being left out of the session's age at its deadline.
+  `DELPHI_SESSION_SWEEP_GRACE_S` (60) past `session_max_duration_s`, and no run that still waits for
+  an answer is less than that past its `deadline_at`. A COOLING_OFF window is never cut short; it
+  stops being left out of the session's age at its deadline, whenever it was closed. Both are part
+  of the sweep's query, so sessions that must still wait don't take the places of overdue ones.
 - **How it ends:** as its own runner would end it (`GuardianService.expire`): an awaited run is
   timed out (step 7), then d*(posterior) is decided with `SESSION_TIMEOUT`, in one transaction. A
   session that crashed before its prior has no belief to decide on, so it is held for review
   (`ENGINE_ERROR`), as a failed start is.
+- **If that fails:** the session takes the fail-safe below, under the sweep's own limits: each
+  statement's timeout, and no work while a demo reset runs.
 - **Not in the way:** the sweep skips a session whose row a step has locked, and does nothing
   while a demo reset runs; the next sweep tries again. A runner that still holds a swept session
   finds it decided.

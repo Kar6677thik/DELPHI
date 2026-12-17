@@ -27,10 +27,10 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import DateTime, and_, cast, exists, func, or_, select
+from sqlalchemy import DateTime, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
-from delphi.guardian.service import DONE, GuardianService
+from delphi.guardian.service import COOLING_OFF_KEY, DONE, GuardianService
 from delphi.guardian.store import ProbeRunStatus, SessionStatus
 from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.platform.clock import Clock
@@ -41,6 +41,7 @@ from delphi.sim import api as bank
 
 log = get_logger(__name__)
 
+_AT = DateTime(timezone=True)
 OPEN = tuple(s.value for s in SessionStatus if s not in DONE)
 
 
@@ -61,8 +62,10 @@ class SweepConfig:
 def overdue_sessions(
     session: Session, service: GuardianService, now: datetime, *, grace: timedelta, limit: int
 ) -> list[UUID]:
-    """Open sessions that may have been abandoned, oldest first. ``expire`` decides under the row
-    lock: a COOLING_OFF window, which doesn't count towards the age, is only known there."""
+    """Open sessions that look abandoned, oldest first; ``expire`` checks again under the row
+    lock. The age leaves out the COOLING_OFF window here too (as ``service._session_age``), so
+    sessions that are old only with their window don't fill the batch on every run. One that a step
+    has locked still takes a place, for the moment the step lasts."""
     gs, pr = guardian_sessions.c, probe_runs.c
     versions = (
         session.execute(select(gs.kb_version_id).where(gs.status.in_(OPEN)).distinct())
@@ -71,6 +74,23 @@ def overdue_sessions(
     )
     if not versions:
         return []
+    deadline = func.coalesce(cast(pr.raw_response["deadline_at"].astext, _AT), literal(now, _AT))
+    issued = func.coalesce(cast(pr.raw_response["issued_at"].astext, _AT), pr.started_at)
+    cooling_off = (
+        select(
+            func.coalesce(
+                func.sum(func.least(func.coalesce(pr.completed_at, now), deadline) - issued),
+                timedelta(),
+            )
+        )
+        .where(
+            pr.session_id == gs.id,
+            pr.probe_key == COOLING_OFF_KEY,
+            pr.status != ProbeRunStatus.PENDING.value,
+        )
+        .correlate(guardian_sessions)
+        .scalar_subquery()
+    )
     too_old = or_(
         *(
             and_(gs.kb_version_id == v, gs.started_at < now - service.max_duration(v) - grace)
@@ -80,12 +100,25 @@ def overdue_sessions(
     still_answerable = exists().where(
         pr.session_id == gs.id,
         pr.status == ProbeRunStatus.AWAITING_CUSTOMER.value,
-        cast(pr.raw_response["deadline_at"].astext, DateTime(timezone=True)) > now - grace,
+        cast(pr.raw_response["deadline_at"].astext, _AT) > now - grace,
     )
     return list(
         session.execute(
             select(gs.id)
-            .where(gs.status.in_(OPEN), too_old, ~still_answerable)
+            .where(
+                gs.status.in_(OPEN),
+                too_old,  # on the raw age, so the index finds the few to check
+                ~still_answerable,
+                or_(
+                    *(
+                        and_(
+                            gs.kb_version_id == v,
+                            gs.started_at + cooling_off < now - service.max_duration(v) - grace,
+                        )
+                        for v in versions
+                    )
+                ),
+            )
             .order_by(gs.started_at, gs.id)
             .limit(limit)
         ).scalars()
