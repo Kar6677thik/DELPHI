@@ -109,10 +109,25 @@ function summary(s: SourceYield): string {
   return `${keyText(s.source)}: ${bits(first.bits ?? 0)} on ${dayText(first.day)}, ${bits(last.bits ?? 0)} on ${dayText(last.day)}. ${alertText(s)}`;
 }
 
-/** A degraded day's mark; any other day has a small point, so a lone day between gaps shows. */
-function DayMark({ cx, cy, payload }: { cx?: number; cy?: number; payload?: YieldPoint }) {
-  if (cx === undefined || cy === undefined || !payload || payload.bits === null) return null;
-  if (!payload.degraded) return <circle cx={cx} cy={cy} r={1.5} fill={ACCENT} />;
+interface MarkProps {
+  cx?: number | null;
+  cy?: number | null;
+}
+
+/** A small point for each day with runs, so a lone day between gaps shows. */
+function DayMark({ cx, cy }: MarkProps) {
+  if (cx == null || cy == null) return null;
+  return <circle cx={cx} cy={cy} r={1.5} fill={ACCENT} />;
+}
+
+/** Where a degraded day's mark goes: on its yield, or on the axis for a day without runs. */
+function alertAt(point: YieldPoint): number | null {
+  return point.degraded ? (point.bits ?? 0) : null;
+}
+
+/** A degraded day's mark. The alert rests on the days before, so the day may have no runs. */
+function AlertMark({ cx, cy }: MarkProps) {
+  if (cx == null || cy == null) return null;
   const corners = [
     [cx, cy - DIAMOND],
     [cx + DIAMOND, cy],
@@ -210,6 +225,15 @@ function SourceChart({ series }: { series: SourceYield }) {
               connectNulls={false}
               isAnimationActive={false}
             />
+            <Line
+              dataKey={alertAt}
+              name="Degraded"
+              stroke="none"
+              dot={<AlertMark />}
+              activeDot={false}
+              tooltipType="none"
+              isAnimationActive={false}
+            />
           </LineChart>
         </ResponsiveContainer>
       </div>
@@ -234,20 +258,18 @@ function SourceChart({ series }: { series: SourceYield }) {
             </tr>
           </thead>
           <tbody>
-            {series.points
-              .filter((p) => p.bits !== null || p.degraded)
-              .map((p) => (
-                <tr key={p.day}>
-                  <th scope="row" className="py-1 pr-4 font-normal">
-                    {dayText(p.day)}
-                  </th>
-                  <td className="figure py-1 pr-4 text-right">{p.runs}</td>
-                  <td className="figure py-1 pr-4 text-right">
-                    {p.bits === null ? '—' : bits(p.bits)}
-                  </td>
-                  <td className="py-1">{p.degraded ? 'Degraded' : ''}</td>
-                </tr>
-              ))}
+            {series.points.map((p) => (
+              <tr key={p.day}>
+                <th scope="row" className="py-1 pr-4 font-normal">
+                  {dayText(p.day)}
+                </th>
+                <td className="figure py-1 pr-4 text-right">{p.runs}</td>
+                <td className="figure py-1 pr-4 text-right">
+                  {p.bits === null ? '—' : bits(p.bits)}
+                </td>
+                <td className="py-1">{p.degraded ? 'Degraded' : ''}</td>
+              </tr>
+            ))}
           </tbody>
         </table>
       </details>

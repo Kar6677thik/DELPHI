@@ -11,6 +11,7 @@ import {
 } from '../api/learning';
 import { LearningRuns } from '../components/LearningRuns';
 import { ProblemAlert } from '../components/ProblemAlert';
+import { SectionBoundary } from '../components/SectionBoundary';
 import { humanise, keyText } from '../lib/format';
 
 // Its own chunk: the rest of the page need not wait for the chart library.
@@ -346,11 +347,13 @@ export function LearningPage() {
         What the outcomes and the investigators’ work teach DELPHI.
       </p>
       <LearningRuns />
-      <Suspense
-        fallback={<p className="mt-10 text-[14px] text-muted">Loading the probe yields…</p>}
-      >
-        <ProbeYieldCharts />
-      </Suspense>
+      <SectionBoundary title="Could not load the probe yield charts">
+        <Suspense
+          fallback={<p className="mt-10 text-[14px] text-muted">Loading the probe yields…</p>}
+        >
+          <ProbeYieldCharts />
+        </Suspense>
+      </SectionBoundary>
       <section aria-labelledby="traces-title" className="mt-10 space-y-4">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           <h2 id="traces-title" className="text-[20px] font-semibold">

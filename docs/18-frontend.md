@@ -125,9 +125,11 @@ candidate with its status now.
 one small line chart per source, its daily mean yield in bits over the window's UTC days. Sources
 degraded today come first, then those with an earlier alert. Each chart has its own scale from
 zero, since a source drifts against its own baseline. A day without completed runs is a gap. Each
-degraded day has a warning-coloured diamond, and a line of text says how many days were degraded
+degraded day has a warning-coloured diamond (on the axis when the day had no runs), and a line of
+text says how many days were degraded
 and the last one's two means, so no alert is shown by colour alone. "Show the figures" lists every
 day's runs and yield. The charts take no keyboard focus; each is one `role="img"` with a summary.
+They load as their own chunk; if it can't load, only this section says so, with "Reload the page".
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page

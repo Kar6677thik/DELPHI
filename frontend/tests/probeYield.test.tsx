@@ -1,12 +1,23 @@
 import { cleanup, screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
-import { describe, expect, it } from 'vitest';
+import { cloneElement, type ReactElement } from 'react';
+import { describe, expect, it, vi } from 'vitest';
 
 import type { ProbeYield } from '../src/api/learning';
 import { alertText, sourceYields } from '../src/components/ProbeYieldCharts';
 import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
+
+// jsdom has no layout: give each chart a size, so that it draws.
+vi.mock('recharts', async (original) => ({
+  ...(await original<typeof import('recharts')>()),
+  ResponsiveContainer: ({
+    children,
+  }: {
+    children: ReactElement<{ width: number; height: number }>;
+  }) => cloneElement(children, { width: 400, height: 160 }),
+}));
 
 const PATH = '/api/v1/learning/probe-yield';
 
@@ -78,10 +89,18 @@ describe('the probe yield charts (docs/18 §2, #520)', () => {
       }),
     ).toBeInTheDocument();
     expect(screen.getAllByRole('figure')).toHaveLength(3);
+    // One diamond per degraded day, the one without runs (21 Nov) included.
+    const chart = figure.getByRole('img');
+    expect(chart.querySelectorAll('polygon')).toHaveLength(2);
+    expect(chart.querySelectorAll('circle')).toHaveLength(2);
     await user.click(figure.getByText('Show the figures'));
     const table = within(figure.getByRole('table', { name: 'Call status: daily yield' }));
     expect(table.getByRole('row', { name: /21 Nov 0 — Degraded/ })).toBeInTheDocument();
     expect(table.getByRole('row', { name: /22 Nov 12 0\.050 bits Degraded/ })).toBeInTheDocument();
+    const calm = within(screen.getByRole('figure', { name: 'CRM call' }));
+    await user.click(calm.getByText('Show the figures'));
+    expect(calm.getAllByRole('row')).toHaveLength(4); // the header, and every day of the window
+    expect(calm.getByRole('row', { name: /21 Nov 0 —/ })).toBeInTheDocument();
   });
 
   it('says when there is no yield yet, and when it cannot be read', async () => {
