@@ -3,6 +3,7 @@ opens an ACCOUNT_REVIEW by hand, with a reason."""
 
 from __future__ import annotations
 
+from datetime import timedelta
 from typing import Any
 from uuid import UUID, uuid4
 
@@ -14,13 +15,15 @@ from delphi.api.security import Principal, current_principal
 from delphi.engine.prior import build_prior
 from delphi.kb.loader import load_and_validate
 from delphi.navigator.api import CaseType, case_profile
+from delphi.navigator.reviews import complaint_candidates
 from delphi.navigator.tables import cases, review_sweep_failures, trace_events
+from delphi.platform.jobs import JobType, enqueue
 from delphi.platform.tables import audit_log, outbox_events
 from delphi.probes.registry import CLASSIFIER_NAMES
 
 from .test_cases import BROWSER, KB_DIR, VIEWER, Env, env, writer  # noqa: F401 - fixtures
 from .test_chase_liens import _account
-from .test_complaint_reviews import _score
+from .test_complaint_reviews import _complaint, _expected_posterior, _score
 
 REASON = "Three customers named this account at the branch today."
 
@@ -100,6 +103,54 @@ def test_an_unscored_account_gets_the_fallback_prior(
     body = _open(client, _account(env, "DLPH", 0)).json()
     components = body["prior_components"]
     assert (components["p_mule_source"], components["p_model"]["MULE"]) == ("fallback", 0.1)
+
+
+def test_a_waiting_complaint_is_taken_over_with_its_evidence(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """A complaint the sweep has yet to open: it opens nothing for it once this review exists, so
+    the review starts with the complaint's evidence, as the sweep's would (docs/09 §1)."""
+    client, _ = writer
+    named, older, later = (_account(env, "DLPH", i) for i in range(3))
+    _complaint(env, named, minutes_ago=1)  # type: ignore[arg-type]  # as ``_score``
+    _complaint(env, older, minutes_ago=31 * 24 * 60)  # type: ignore[arg-type]
+    _complaint(env, later, minutes_ago=-5)  # type: ignore[arg-type]
+    now = env.clock.now()
+
+    def waiting() -> list[UUID]:
+        with env.sessions() as s:
+            found = complaint_candidates(s, now, since=now - timedelta(days=30), limit=10)
+        return [account for account, _reported_at in found]
+
+    assert waiting() == [named]
+    opened = _open(client, named)
+    assert opened.status_code == 201, opened.text
+    body = opened.json()
+    [record] = body["evidence_records"]
+    assert (record["source_key"], record["outcome"]) == ("LINKED_COMPLAINTS", "ONE_OR_MORE")
+    assert body["posterior"] == pytest.approx(_expected_posterior(0.1), abs=1e-6)
+    assert body["status"] == "OPEN"  # the trigger's evidence is no investigator action
+    assert opened.headers["ETag"] == f'"{body["version"]}"'
+    assert waiting() == []
+    for account in (older, later):  # past the lookback, and not reported yet
+        assert _open(client, account).json()["evidence_records"] == []
+
+
+def test_a_review_waits_for_a_demo_reset_to_end(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """The reset may delete the KB version the review is opened under; the failed insert would
+    then claim that a review is already open."""
+    client, _ = writer
+    account = _account(env, "DLPH", 0)
+    with env.sessions.begin() as session:
+        enqueue(session, env.clock, JobType.DEMO_RESET, idempotency_key=f"reset-{uuid4()}")
+    refused = _open(client, account)
+    assert (refused.status_code, refused.json()["code"]) == (409, "INVALID_STATE_TRANSITION")
+    assert "demo reset is in progress" in refused.json()["detail"]
+    assert _count(env) == 0
 
 
 def test_a_review_that_cannot_open_says_why(

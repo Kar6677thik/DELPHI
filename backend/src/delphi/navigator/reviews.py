@@ -32,7 +32,8 @@ next attempt, ``review_retry_base_s`` after the first failure, doubling with eac
 ``review_retry_max_s``. A successful open deletes the record.
 
 An investigator opens one by hand with a reason (``open_manual_review``, #518): the mule-scorer
-prior alone, as the mule trigger.
+prior, as the mule trigger. If a complaint is waiting for the sweep, its ``LINKED_COMPLAINTS`` is
+recorded too: the sweep would skip that complaint from then on.
 """
 
 from __future__ import annotations
@@ -43,7 +44,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, column, exists, func, or_, select, text, true
+from sqlalchemy import BigInteger, column, exists, func, literal, or_, select, text, true
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import array, distinct_on, insert
 from sqlalchemy.exc import IntegrityError
@@ -378,11 +379,15 @@ def open_manual_review(
     reason: str,
     opened_by: UUID,
     p_mule_fallback: float,
+    complaint_lookback: timedelta,
     demo_time: bool = False,
 ) -> CaseRecord:
     """docs/09 §1, the manual trigger (#518): an investigator's ACCOUNT_REVIEW under the ACTIVE
     KB, with the mule-scorer prior, in the caller's transaction. Refused: no reason or an account
-    of another bank (422), an unknown account (404), an account with an open review (409)."""
+    of another bank (422), an unknown account (404), an account with an open review (409).
+
+    A complaint reported within ``complaint_lookback`` that the sweep has yet to open is taken
+    over, ``LINKED_COMPLAINTS`` included: no later sweep opens a review for it."""
     reason = reason.strip()
     if not reason:
         raise DelphiError("A manual review needs a reason.", code=ProblemCode.VALIDATION_FAILED)
@@ -400,6 +405,14 @@ def open_manual_review(
     if active is None:
         raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
     p_mule, source = p_mule_or_fallback(session, account_id, p_mule_fallback)
+    now = clock.now()
+    takes_complaint = session.execute(
+        select(
+            complaint_waiting(
+                literal(account_id, PG_UUID(as_uuid=True)), now - complaint_lookback, until=now
+            )
+        )
+    ).scalar_one()
     case = open_account_review(
         session,
         clock,
@@ -419,6 +432,13 @@ def open_manual_review(
         at=case.opened_at,
         payload={"protocol": case.protocol.value},
     )
+    if takes_complaint:
+        request_evidence(
+            session, clock, case.id, LINKED_COMPLAINTS, requested_by=None, on_open=True
+        )
+        refreshed = get_case(session, case.id)
+        assert refreshed is not None
+        case = refreshed
     # As after a sweep's successful open (#290): a failure kept from an earlier one is settled.
     session.execute(
         review_sweep_failures.delete().where(review_sweep_failures.c.account_id == account_id)
@@ -532,11 +552,12 @@ def open_complaint_reviews(
     return swept
 
 
-def complaint_waiting(account_id: Any, since: datetime) -> Any:
+def complaint_waiting(account_id: Any, since: datetime, *, until: datetime | None = None) -> Any:
     """True while a complaint reported after ``since`` names the account and no review has opened
     since it: the complaint pass's to open. It reads what is committed when the query runs, not
     the batch's eligibility time, so a complaint reported mid-batch keeps the mule pass off the
-    account, and the next batch opens it with the complaint (#307 review).
+    account, and the next batch opens it with the complaint (#307 review). ``until`` leaves out
+    the complaints reported after it.
 
     Both subqueries correlate explicitly: auto-correlation reaches only the SELECT around a
     subquery, so the review check, two levels down, would join the caller's table (``payments``)
@@ -556,6 +577,7 @@ def complaint_waiting(account_id: Any, since: datetime) -> Any:
         .where(
             c.counterparty_account_ids.contains(array([account_id])),
             c.reported_at > since,
+            *(() if until is None else (c.reported_at <= until,)),
             ~reviewed,
         )
         .correlate_except(bank.complaints)

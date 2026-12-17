@@ -606,7 +606,8 @@ export interface paths {
         /**
          * Open Review
          * @description docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown
-         *     account, 422 for another bank's account or a blank reason, 409 if a review is open.
+         *     account, 422 for another bank's account or a blank reason, 409 if a review is open or a demo
+         *     reset is in progress.
          */
         post: operations["open_review_api_v1_cases_post"];
         delete?: never;

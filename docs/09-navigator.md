@@ -95,11 +95,13 @@ the mule-scorer prior alone.
 
 **The manual trigger (#518).** `POST /cases {account_id, reason}` (`case:write`) opens an
 ACCOUNT_REVIEW under the ACTIVE KB (`delphi.navigator.reviews.open_manual_review`), with the
-mule-scorer prior alone, as the mule-scorer trigger, and the same fallback for an account with no
-stored score. The score threshold and the credit window don't apply: the investigator decides. The
+mule-scorer prior, as the mule-scorer trigger, and the same fallback for an account with no
+stored score. A complaint that is waiting for the sweep is taken over: reported within the lookback,
+with no review opened since, backing off or not. Its `LINKED_COMPLAINTS` is recorded as the first
+evidence, as the complaints trigger does, because the sweep opens nothing for it afterwards. The score threshold and the credit window don't apply: the investigator decides. The
 `case.opened` audit entry names them and their reason, which the published event leaves out, and
 `CASE_OPENED` is traced for them (§5). An unknown account is 404, one of another bank 422, and one
-with an open review 409.
+with an open review 409. So is any open while a demo reset is queued or running (doc 14 §10).
 
 **The stored recommendation (#208).** The case row keeps `recommended_decision` and
 `risk_by_decision` current from the start, not only at disposition. Opening stores them for the
