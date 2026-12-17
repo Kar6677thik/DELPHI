@@ -327,7 +327,8 @@ describe('the question bank review', () => {
     );
     renderApp('/kb/questions');
     expect(await screen.findByRole('option', { name: 'Collect intent check' })).toBeInTheDocument();
-    expect(lists).toEqual([null, 'older']);
+    // Both the ACTIVE KB and the waiting batches (#522) walk these pages, and no other.
+    expect(new Set(lists)).toEqual(new Set([null, 'older']));
   });
 
   it('sends the same Idempotency-Key when a Draft is retried, and a new one after it works', async () => {
