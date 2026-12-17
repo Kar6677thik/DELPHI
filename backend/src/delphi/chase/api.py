@@ -5,12 +5,15 @@ from __future__ import annotations
 from delphi.chase.graph import ChaseGraph, GraphEdge, GraphNode, account_banks, operation_graph
 from delphi.chase.operations import (
     CandidateSource,
+    ChaseStatus,
+    ChaseSummary,
     FiledComplaint,
     TracedCandidate,
     TracedOnly,
     approve_liens,
     create_operation,
     list_complaints,
+    list_operations,
     placed_lien_totals,
     retrace_due,
 )
@@ -20,6 +23,8 @@ from delphi.chase.tickets import close_operation, release_lien
 __all__ = [
     "CandidateSource",
     "ChaseGraph",
+    "ChaseStatus",
+    "ChaseSummary",
     "FiledComplaint",
     "GraphEdge",
     "GraphNode",
@@ -34,6 +39,7 @@ __all__ = [
     "create_operation",
     "liens",
     "list_complaints",
+    "list_operations",
     "operation_graph",
     "placed_lien_totals",
     "release_lien",

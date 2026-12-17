@@ -367,6 +367,33 @@ def test_the_api_pages_the_queue_by_expected_loss(env: Env, client: TestClient) 
     assert response.status_code == 422
 
 
+def test_the_api_filters_the_queue_by_breached_sla(env: Env, client: TestClient) -> None:
+    """docs/16 (#529): the filter keeps exactly the cases whose own `sla_breached` agrees."""
+    coercion = _open(env, _held(env), "PROTECTIVE_HOLD")
+    standard = _open(env, _held(env), "HOLD_FOR_REVIEW")
+    disposed = _open(env, _held(env), "PROTECTIVE_HOLD")
+    with env.owner.begin() as conn:
+        conn.execute(
+            text(
+                "UPDATE delphi.cases SET status = 'DISPOSED', disposition = 'RELEASE',"
+                " disposition_confidence = 4, disposed_at = opened_at WHERE id = :c"
+            ),
+            {"c": disposed.id},
+        )
+
+    def listed(**params: Any) -> dict[str, bool]:
+        items = client.get("/api/v1/cases", params=params).json()["items"]
+        return {i["id"]: i["sla_breached"] for i in items}
+
+    assert listed(sla_breached="true") == {}
+    env.clock.advance(timedelta(minutes=30))  # COERCION's SLA, to the second
+    assert listed(sla_breached="true") == {str(coercion.id): True}
+    others = {str(standard.id): False, str(disposed.id): False}
+    assert listed(sla_breached="false") == others
+    assert listed() == {str(coercion.id): True, **others}
+    assert listed(sla_breached="true", protocol="STANDARD") == {}
+
+
 def test_the_api_reads_one_case_with_its_etag(env: Env, client: TestClient) -> None:
     case = _open(env, _held(env), "PROTECTIVE_HOLD")
     response = client.get(f"/api/v1/cases/{case.id}")

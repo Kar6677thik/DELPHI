@@ -1598,7 +1598,7 @@
           "cases"
         ],
         "summary": "Read Cases",
-        "description": "The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first\n(``expected_loss``, #208), or newest first (``opened_at``).",
+        "description": "The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first\n(``expected_loss``, #208), or newest first (``opened_at``). ``sla_breached`` keeps only the\ncases past their SLA now, or only the others (#529).",
         "operationId": "read_cases_api_v1_cases_get",
         "parameters": [
           {
@@ -1664,6 +1664,22 @@
                 }
               ],
               "title": "Campaign Id"
+            }
+          },
+          {
+            "name": "sla_breached",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sla Breached"
             }
           },
           {
@@ -2232,6 +2248,82 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChaseView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "chase"
+        ],
+        "summary": "Read Chases",
+        "description": "The chases started, newest first (docs/16, #529).",
+        "operationId": "read_chases_api_v1_chase_operations_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ChaseStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChasePage"
                 }
               }
             }
@@ -5432,6 +5524,121 @@
           "version"
         ],
         "title": "CaseView"
+      },
+      "ChasePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChaseSummaryView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ChasePage"
+      },
+      "ChaseStatus": {
+        "type": "string",
+        "enum": [
+          "OPEN",
+          "CLOSED"
+        ],
+        "title": "ChaseStatus"
+      },
+      "ChaseSummaryView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "complaint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complaint Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChaseStatus"
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reported At"
+          },
+          "reported_loss_paise": {
+            "type": "integer",
+            "title": "Reported Loss Paise"
+          },
+          "golden_hour_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Golden Hour Ends At"
+          },
+          "last_traced_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Traced At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "complaint_id",
+          "status",
+          "reported_at",
+          "reported_loss_paise",
+          "golden_hour_ends_at",
+          "last_traced_at",
+          "created_by",
+          "created_at",
+          "version"
+        ],
+        "title": "ChaseSummaryView",
+        "description": "docs/16: one chase in the list. `GET /chase/operations/{id}` adds its graph, candidates,\nliens and tickets."
       },
       "ChaseView": {
         "properties": {
