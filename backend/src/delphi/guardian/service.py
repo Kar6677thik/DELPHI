@@ -8,6 +8,7 @@ session row and its probe runs are committed"), so a session can be resumed betw
 - ``passive``    step 4:   every eligible passive probe in parallel, updates in KB order
 - ``plan``       steps 5–6, 8: plan the next active probe (a PENDING probe run) or decide
 - ``fail_safe``  any step's unrecoverable error → HOLD_FOR_REVIEW / ENGINE_ERROR (FR-GDN-13)
+- ``expire``     step 8 for a session nobody drives any more (``SESSION_TIMEOUT_SWEEP``, #513)
 
 Issuing an active probe and recording its response, timeouts and cancel come with #94 part 3;
 running the steps as one asyncio task per session, and resuming them, with #95.
@@ -28,6 +29,7 @@ from uuid import UUID
 
 import numpy as np
 from sqlalchemy import Connection, distinct, func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.engine.belief import kl_bits
@@ -88,6 +90,7 @@ from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.events import EventType, publish
+from delphi.platform.locks import CHASE_WRITE_LOCK_KEY
 from delphi.platform.logging import get_logger
 from delphi.probes.api import (
     GUARDIAN_CLASSIFIERS,
@@ -754,26 +757,104 @@ class GuardianService:
             run = _awaited_run(s, ctx, probe_run_id)
             if self._clock.now() < datetime.fromisoformat(run.raw_response["deadline_at"]):
                 raise _wrong_state(f"Probe run {probe_run_id} is still within its deadline.")
-            raw = dict(run.raw_response) | {"timed_out": True}
-            if run.probe_key in STEP_UPS:
-                obs = timed_out_observation(run.probe_key, int(raw.get("otp_attempts", 0)))
-                outcome = GUARDIAN_CLASSIFIERS[run.probe_key].classify(
-                    obs, ctx.version.kb.config.classifiers
-                )
-                return self._finish_run(s, ctx, probe_run_id, raw, outcome)
-            s.execute(
-                update(probe_runs)
-                .where(probe_runs.c.id == probe_run_id)
-                .values(
-                    status=ProbeRunStatus.TIMED_OUT.value,
-                    raw_response=raw,
-                    posterior_after=ctx.as_dict(ctx.belief),
-                    completed_at=self._clock.now(),
-                )
-            )
-            return self._back_to_planning(s, ctx, ctx.belief)
+            return self._time_out(s, ctx, run)
 
         return self._guarded(_session_of(self._sessions, probe_run_id), step)
+
+    def _time_out(self, s: Session, ctx: _Context, run: Any) -> GuardianSessionRecord:
+        """Close an awaited run whose deadline has passed, and go back to PLANNING."""
+        raw = dict(run.raw_response) | {"timed_out": True}
+        if run.probe_key in STEP_UPS:
+            obs = timed_out_observation(run.probe_key, int(raw.get("otp_attempts", 0)))
+            outcome = GUARDIAN_CLASSIFIERS[run.probe_key].classify(
+                obs, ctx.version.kb.config.classifiers
+            )
+            return self._finish_run(s, ctx, run.id, raw, outcome)
+        s.execute(
+            update(probe_runs)
+            .where(probe_runs.c.id == run.id)
+            .values(
+                status=ProbeRunStatus.TIMED_OUT.value,
+                raw_response=raw,
+                posterior_after=ctx.as_dict(ctx.belief),
+                completed_at=self._clock.now(),
+            )
+        )
+        return self._back_to_planning(s, ctx, ctx.belief)
+
+    def max_duration(self, kb_version_id: int) -> timedelta:
+        """``session_max_duration_s`` of the KB version a session is pinned to."""
+        guardrails = self._pinned_kb(kb_version_id).config.guardrails
+        return timedelta(seconds=guardrails.session_max_duration_s)
+
+    def expire(
+        self, session_id: UUID, *, grace: timedelta, statement_timeout_ms: int
+    ) -> GuardianSessionRecord | None:
+        """Step 8 for a session whose process is gone (``SESSION_TIMEOUT_SWEEP``, docs/04 §5.4,
+        #513): end it as its own runner would have. A run still awaited is timed out, then the
+        session is decided on its belief with SESSION_TIMEOUT, in one transaction, so a crash
+        in between can't leave it half ended.
+
+        A live runner enforces both timeouts itself, within moments of their passing. So a
+        session more than ``grace`` past its maximum duration, with no run less than ``grace``
+        past its deadline, is taken as abandoned. If a runner holds it after all, the two take
+        turns on the row lock and the runner finds it decided.
+
+        None, with nothing written, when the session is finished, within its timeouts, or locked
+        by a step in progress, while a demo reset runs, or on a database timeout or deadlock:
+        the next sweep tries again. Without a prior there is no belief to decide on, so the
+        session is held for review, as a failed start is (#417). Any other error takes the
+        fail-safe, so a session that can't be decided does not come back every 30 seconds."""
+        try:
+            with self._sessions.begin() as s:
+                s.execute(
+                    select(func.set_config("statement_timeout", str(statement_timeout_ms), True))
+                )
+                # As ``bank.hold_off_reset``, but never waiting: the demo reset deletes these
+                # sessions and takes this lock before its table locks, so the two can't deadlock.
+                if not s.execute(
+                    select(func.pg_try_advisory_xact_lock_shared(CHASE_WRITE_LOCK_KEY))
+                ).scalar_one():
+                    return None
+                free = s.execute(
+                    select(guardian_sessions.c.id)
+                    .where(
+                        guardian_sessions.c.id == session_id,
+                        guardian_sessions.c.status.not_in([d.value for d in DONE]),
+                    )
+                    .with_for_update(skip_locked=True)
+                ).one_or_none()
+                if free is None:
+                    return None
+                ctx = self._load(s, session_id)
+                now = self._clock.now()
+                limit = timedelta(seconds=ctx.version.kb.config.guardrails.session_max_duration_s)
+                if _session_age(s, ctx.record, now) <= limit + grace:
+                    return None
+                awaited = s.execute(
+                    select(probe_runs)
+                    .where(
+                        probe_runs.c.session_id == session_id,
+                        probe_runs.c.status == ProbeRunStatus.AWAITING_CUSTOMER.value,
+                    )
+                    .with_for_update()
+                ).one_or_none()
+                if awaited is not None:
+                    if now < datetime.fromisoformat(awaited.raw_response["deadline_at"]) + grace:
+                        return None
+                    self._time_out(s, ctx, awaited)
+                    ctx = self._load(s, session_id)  # its belief and version have moved
+                log.warning("guardian.session_expired", session_id=str(session_id))
+                if ctx.prior_components["prior"] is None:
+                    return self._decide(
+                        s, ctx, ctx.belief, TerminalReason.ENGINE_ERROR, decision="HOLD_FOR_REVIEW"
+                    )
+                return self._decide(s, ctx, ctx.belief, TerminalReason.SESSION_TIMEOUT)
+        except OperationalError as exc:
+            log.warning("guardian.expire_postponed", session_id=str(session_id), exc_info=exc)
+            return None
+        except Exception as exc:
+            return self.fail_safe(session_id, exc)
 
     def cancel(self, session_id: UUID) -> GuardianSessionRecord:
         """The customer cancelled (FR-GDN-07): the session ends CANCELLED_BY_CUSTOMER and the
@@ -1270,7 +1351,8 @@ COOLING_OFF_KEY = "COOLING_OFF"
 
 def _session_age(s: Session, current: GuardianSessionRecord, now: datetime) -> timedelta:
     """The session's age for ``session_max_duration_s``, without the COOLING_OFF window
-    (docs/08 §2 step 7: that window does not count)."""
+    (docs/08 §2 step 7: that window does not count). A window nobody closed ends at its
+    deadline: the time after it counts, or a session abandoned in it would never grow old."""
     pr = probe_runs.c
     windows = s.execute(
         select(pr.raw_response, pr.started_at, pr.completed_at).where(
@@ -1282,7 +1364,10 @@ def _session_age(s: Session, current: GuardianSessionRecord, now: datetime) -> t
     excluded = timedelta()
     for raw, started, completed in windows:
         issued = datetime.fromisoformat(raw["issued_at"]) if raw and "issued_at" in raw else started
-        excluded += (completed or now) - issued
+        deadline = (
+            datetime.fromisoformat(raw["deadline_at"]) if raw and "deadline_at" in raw else now
+        )
+        excluded += (completed or min(now, deadline)) - issued
     return now - current.started_at - excluded
 
 
