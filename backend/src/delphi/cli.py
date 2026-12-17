@@ -547,9 +547,15 @@ def worker_registry(
 def gauge_sampler(platform: Platform) -> GaugeSampler:
     """The worker's database gauges (docs/20 §2, #526): the open cases and the ACTIVE KB."""
 
-    def sample(session: Session, now: datetime) -> None:
-        sample_case_gauges(session, now)
-        KB_ACTIVE_VERSION.set(active_version_id(session) or 0)
+    def sample(session: Session, now: datetime) -> Callable[[], None]:
+        publish_cases = sample_case_gauges(session, now)
+        version = active_version_id(session) or 0
+
+        def publish() -> None:
+            publish_cases()
+            KB_ACTIVE_VERSION.set(version)
+
+        return publish
 
     return GaugeSampler(
         platform.sessions,
@@ -598,7 +604,7 @@ def _worker(settings: Settings) -> int:
             threading.Thread(
                 target=_on_stop, args=(stop, parts.guardian.stop), name="guardian-stop", daemon=True
             ).start()
-        run_worker(platform, stop, registry=parts.registry, sample_gauges=gauge_sampler(platform))
+        run_worker(platform, stop, registry=parts.registry, gauges=gauge_sampler(platform))
     finally:
         parts.close()
     return 0

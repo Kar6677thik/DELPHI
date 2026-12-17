@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import threading
 import urllib.error
 import urllib.request
@@ -54,6 +56,17 @@ def test_metrics_are_served_in_the_prometheus_text_format(api_metrics: str) -> N
     assert "# TYPE delphi_http_requests_total counter" in body
     assert "# TYPE delphi_jobs_queued gauge" in body
     assert "delphi_sse_clients 2.0" in body
+
+
+def test_the_kb_version_is_unknown_until_it_is_sampled() -> None:
+    """In a process of its own, since another test may have sampled it in this one. The api never
+    samples it, and 0 would say that no version is ACTIVE."""
+    code = (
+        "from delphi.platform.metrics import KB_ACTIVE_VERSION as g\n"
+        "print(g.collect()[0].samples[0].value)"
+    )
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert out.stdout.strip() == "nan"
 
 
 def test_the_api_listener_has_no_health_and_nothing_else(api_metrics: str) -> None:

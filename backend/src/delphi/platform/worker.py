@@ -184,27 +184,31 @@ def sample_queue_depth(queue: JobQueue) -> None:
 
 @dataclass(slots=True)
 class GaugeSampler:
-    """Sets gauges from the database (docs/20 §2, #526), at most once per ``interval_s``, in a
-    transaction whose statements are cut off after ``statement_timeout_ms``. The composition root
-    gives it the feature modules' ``sample``. A failure is logged and leaves the gauges as they
-    were: it must not cost the scheduler its tick."""
+    """Sets gauges from the database (docs/20 §2, #526) every ``interval_s``, in a transaction
+    whose statements are cut off after ``statement_timeout_ms``. The composition root gives it the
+    feature modules' ``sample``, which reads and returns what sets the gauges: that runs only after
+    every read succeeded, so a failure is logged and leaves them all as they were."""
 
     sessions: sessionmaker[Session]
     clock: Clock
-    sample: Callable[[Session, datetime], None]
+    sample: Callable[[Session, datetime], Callable[[], None]]
     interval_s: float
     statement_timeout_ms: int
-    _next: float = 0.0  # time.monotonic()
+
+    def run(self, stop: threading.Event) -> None:
+        """Sample until stopped. On a thread of its own, without a heartbeat: slow telemetry must
+        not hold up the scheduler, nor make the worker look unhealthy."""
+        while not stop.is_set():
+            self()
+            stop.wait(self.interval_s)
 
     def __call__(self) -> None:
-        if time.monotonic() < self._next:
-            return
-        self._next = time.monotonic() + self.interval_s
         try:
             with self.sessions.begin() as session:
                 timeout = str(self.statement_timeout_ms)
                 session.execute(select(func.set_config("statement_timeout", timeout, True)))
-                self.sample(session, self.clock.now())
+                publish = self.sample(session, self.clock.now())
+            publish()
         except Exception as exc:
             log.warning("worker.gauges_not_sampled", exc_info=exc)
 
@@ -232,7 +236,7 @@ def run_worker(
     *,
     registry: JobRegistry | None = None,
     serve_health: bool = True,
-    sample_gauges: Callable[[], None] | None = None,
+    gauges: GaugeSampler | None = None,
 ) -> None:
     s = platform.settings
     registry = registry or build_registry(platform)
@@ -262,8 +266,6 @@ def run_worker(
         scheduler.tick()
         queue.reap_expired()
         sample_queue_depth(queue)
-        if sample_gauges is not None:
-            sample_gauges()
         return False
 
     loops: list[tuple[str, Callable[[], bool]]] = [("scheduler", scheduler_step)]
@@ -284,6 +286,10 @@ def run_worker(
         )
         for name, step in loops
     ]
+    if gauges is not None:
+        threads.append(
+            threading.Thread(target=gauges.run, args=(stop,), name="gauges", daemon=True)
+        )
     server = (
         metrics_server(s.metrics_port, worker_health(heartbeats, s.version))
         if serve_health

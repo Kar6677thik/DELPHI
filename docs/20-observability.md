@@ -35,8 +35,11 @@ scraper the owner runs. If none runs, the in-app metrics pages cover the busines
   final status.
 - **Sampled by the worker (#526):** `delphi_cases_open`, `delphi_case_sla_breached` and
   `delphi_kb_active_version`, every `DELPHI_METRICS_SAMPLE_INTERVAL_S` (15), each statement cut
-  off after `DELPHI_METRICS_SAMPLE_STATEMENT_TIMEOUT_MS` (2000). A failed sample keeps the last
-  values. Every case type and protocol has a series, and 0 means no ACTIVE KB.
+  off after `DELPHI_METRICS_SAMPLE_STATEMENT_TIMEOUT_MS` (2000). They are sampled on a thread of
+  their own, outside the worker's heartbeats, so a slow sample delays no job and never makes the
+  worker unhealthy. All are set together once every read succeeded; a failed sample keeps the last
+  values. Every case type and protocol has a series. For the KB, 0 means that none is ACTIVE, and
+  `NaN` that this process has not sampled it: always so in the api.
 - **LLM metrics (#526)** count what `llm_calls` records, in the process that made the call. The
   template's calls are counted, with no tokens.
 - **`delphi_jobs_total{status}`:** one per finished attempt: `SUCCEEDED`, `RETRY` (failed,

@@ -11,6 +11,7 @@ serves it: a metric set in a Guardian pool worker (ADR-0016) would never be scra
 from __future__ import annotations
 
 import json
+import math
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
@@ -94,8 +95,10 @@ LLM_TOKENS = Counter(
 )
 KB_ACTIVE_VERSION = Gauge(
     "delphi_kb_active_version",
-    "Id of the ACTIVE KB version (0: none), sampled by the worker.",
+    "Id of the ACTIVE KB version, sampled by the worker. 0: none is ACTIVE. NaN: not sampled"
+    " (always so in the api).",
 )
+KB_ACTIVE_VERSION.set(math.nan)  # not the default 0, which would say that none is ACTIVE
 
 
 def status_class(code: int) -> str:

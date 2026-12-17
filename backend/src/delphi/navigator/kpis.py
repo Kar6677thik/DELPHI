@@ -3,7 +3,7 @@ the open case queue by protocol, SLA breaches, and how long holds took to resolv
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import datetime
 
@@ -58,9 +58,10 @@ def case_kpis(session: Session, *, now: datetime, since: datetime, until: dateti
     )
 
 
-def sample_case_gauges(session: Session, now: datetime) -> None:
-    """Set ``delphi_cases_open`` and ``delphi_case_sla_breached`` (docs/20 §2), 0 where there
-    is none. One read of the open cases, on ``cases_status_sla_due_at_idx``."""
+def sample_case_gauges(session: Session, now: datetime) -> Callable[[], None]:
+    """Read ``delphi_cases_open`` and ``delphi_case_sla_breached`` (docs/20 §2) in one read of the
+    open cases, on ``cases_status_sla_due_at_idx``. The result sets them, 0 where there is none:
+    the caller runs it once its whole sample has been read."""
     c = cases.c
     still_open = [s.value for s in CaseStatus if s is not CaseStatus.DISPOSED]
     counts = {
@@ -71,10 +72,14 @@ def sample_case_gauges(session: Session, now: datetime) -> None:
             .group_by(c.type, c.protocol)
         )
     }
-    for kind in CaseType:
-        late = 0
-        for protocol in CaseProtocol:
-            n, breached = counts.get((kind.value, protocol.value), (0, 0))
-            CASES_OPEN.labels(kind.value, protocol.value).set(n)
-            late += breached
-        CASE_SLA_BREACHED.labels(kind.value).set(late)
+
+    def publish() -> None:
+        for kind in CaseType:
+            late = 0
+            for protocol in CaseProtocol:
+                n, breached = counts.get((kind.value, protocol.value), (0, 0))
+                CASES_OPEN.labels(kind.value, protocol.value).set(n)
+                late += breached
+            CASE_SLA_BREACHED.labels(kind.value).set(late)
+
+    return publish

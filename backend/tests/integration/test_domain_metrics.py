@@ -5,16 +5,21 @@ registry of the process that serves ``/metrics``."""
 from __future__ import annotations
 
 import asyncio
+import threading
+import time
 from datetime import timedelta
 from typing import Any
 
+import pytest
 from prometheus_client import REGISTRY
 from sqlalchemy import text
 
+from delphi import cli
 from delphi.guardian.runner import AnswerBoard, SessionRunner
 from delphi.guardian.store import Runner, SessionMode, TerminalReason
 from delphi.kb.store import active_version_id
 from delphi.navigator.api import sample_case_gauges
+from delphi.platform.settings import Settings
 from delphi.platform.worker import GaugeSampler
 
 from .test_cases import Env as CaseEnv
@@ -22,7 +27,7 @@ from .test_cases import _held_case
 from .test_cases import env as case_env  # noqa: F401 - pytest fixture
 from .test_guardian_active import KAMALA_ANSWERS, KAMALA_PASSIVE, KAMALA_PRIOR, story_prior
 from .test_guardian_runner import ScriptedCustomer, SilentCustomer, _runner, env  # noqa: F401
-from .test_guardian_service import CLEAN, GENUINE_SURE, Env, FixedPrior
+from .test_guardian_service import CLEAN, GENUINE, GENUINE_SURE, Env, FixedPrior
 
 
 def _value(name: str, **labels: str) -> float:
@@ -101,10 +106,28 @@ def test_a_fast_path_and_a_cancelled_session_are_counted(env: Env) -> None:  # n
     assert (_value(name, **fast), _value(name, **cancelled)) == (before[0] + 1, before[1] + 1)
 
 
-def _sampler(e: CaseEnv, interval_s: float = 0.0) -> GaugeSampler:
+def _sampler(e: CaseEnv) -> GaugeSampler:
     return GaugeSampler(
-        e.sessions, e.clock, sample_case_gauges, interval_s=interval_s, statement_timeout_ms=2_000
+        e.sessions, e.clock, sample_case_gauges, interval_s=60, statement_timeout_ms=2_000
     )
+
+
+def test_the_planner_is_timed_without_the_reads_before_it(
+    env: Env,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = env.service(FixedPrior(GENUINE), CLEAN, explore=False)
+    record = service.start(env.payment(480_000), mode=SessionMode.LIVE, runner=Runner.API)
+    asyncio.run(service.passive(record.id))
+    read = service._facts
+
+    def slow(*args: Any, **kwargs: Any) -> Any:
+        time.sleep(1.0)  # a slow database
+        return read(*args, **kwargs)
+
+    monkeypatch.setattr(service, "_facts", slow)
+    step = service.plan(record.id)
+    assert step.planner_s is not None and step.planner_s < 1.0
 
 
 def test_the_case_gauges_follow_the_queue(case_env: CaseEnv) -> None:  # noqa: F811
@@ -146,22 +169,50 @@ def test_a_sample_is_bounded_and_its_failure_is_harmless(
         calls.append(session.execute(text("SHOW statement_timeout")).scalar_one())
         raise RuntimeError("the database is down")
 
-    once = GaugeSampler(
+    stop = threading.Event()
+    sampler = GaugeSampler(
         case_env.sessions, case_env.clock, sample, interval_s=60, statement_timeout_ms=2_000
     )
-    once()  # logged, never raised: the scheduler's tick goes on
-    once()  # within the interval: not sampled again
-    assert calls == ["2s"]
+    loop = threading.Thread(target=sampler.run, args=(stop,))
+    loop.start()
+    deadline = time.monotonic() + 30
+    while not calls and time.monotonic() < deadline:
+        time.sleep(0.02)
+    stop.set()  # the failure was logged and the loop went on to wait for its next interval
+    loop.join(timeout=30)
+    assert not loop.is_alive() and calls == ["2s"]
+
+
+def _worker_sampler(e: CaseEnv) -> GaugeSampler:
+    class _Platform:
+        sessions, clock = e.sessions, e.clock
+        settings = Settings(database_url="postgresql://unused/db")
+
+    return cli.gauge_sampler(_Platform())  # type: ignore[arg-type]
 
 
 def test_the_worker_samples_the_active_kb(case_env: CaseEnv) -> None:  # noqa: F811
-    from delphi.cli import gauge_sampler
-    from delphi.platform.settings import Settings
-
-    class _Platform:
-        sessions, clock = case_env.sessions, case_env.clock
-        settings = Settings(database_url="postgresql://unused/db")
-
-    gauge_sampler(_Platform())()  # type: ignore[arg-type]
+    _worker_sampler(case_env)()
     with case_env.sessions() as s:
         assert _value("delphi_kb_active_version") == active_version_id(s)
+
+
+def test_a_sample_that_fails_halfway_changes_no_gauge(
+    case_env: CaseEnv,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sample = _worker_sampler(case_env)
+    labels = {"type": "PAYMENT_HOLD", "protocol": "COERCION"}
+    sample()
+    before = _value("delphi_cases_open", **labels)
+    _held_case(case_env)
+
+    def fail(_session: Any) -> int:
+        raise RuntimeError("the read of the KB version timed out")
+
+    with monkeypatch.context() as m:
+        m.setattr(cli, "active_version_id", fail)
+        sample()  # its read of the cases had succeeded
+    assert _value("delphi_cases_open", **labels) == before
+    sample()
+    assert _value("delphi_cases_open", **labels) == before + 1

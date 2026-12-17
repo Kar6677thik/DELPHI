@@ -511,13 +511,14 @@ class GuardianService:
             runs = list_probe_runs(s, session_id)
             ran = tuple(r.probe_key for r in runs)
             active = sum(1 for r in runs if r.mode is ProbeMode.ACTIVE)
-            planning = time.perf_counter()
+            facts = self._facts(s, ctx)
+            planning = time.perf_counter()  # after the last read: the engine's time alone
             plan = plan_step(
                 ctx.profile,
                 ctx.belief,
                 amount_paise=ctx.payment.amount_paise,
                 vulnerable=ctx.vulnerable,
-                facts=self._facts(s, ctx),
+                facts=facts,
                 ran=ran,
                 active=active,
                 rng_seed=ctx.record.rng_seed,
