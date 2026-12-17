@@ -377,8 +377,10 @@ The case's sections:
    liens (account, bank, amount, status, recorded reasons, approval and release) and their
    CFCFRMS tickets. A chase exists for the subject when the case's payment is one of its source
    payments, or, for an account review, when the reviewed account has a lien in it (only that
-   account's liens are then shown). Without one the section is not applicable. An open chase with
-   no lien yet leaves the section empty; a closed one is shown with no liens.
+   account's liens are then shown). Without one the section is not applicable. While a chase
+   is open and none of the subject's chases has a lien, the section stays empty. Once one has a
+   lien they are all shown, so a new chase doesn't hide what an earlier one recorded. Chases that
+   all closed without a lien are shown with none.
 8. Audit: the case's chain check, plus the session's.
 9. Method note.
 
@@ -394,7 +396,10 @@ is derived, so it does not bump the case's version. Reading it records `DD_PACK_
 It is also recomputed when the subject's chase changes (started, a lien approved or released, a
 ticket settled, closed), once that change has committed and in a transaction of its own: inside the
 chase's it could deadlock with a disposition, which locks the case before the audit chain. Only a
-disposed case is recomputed, since an open one is never complete.
+disposed case is recomputed, since an open one is never complete. When that changes the flag, it
+publishes `case.updated`: the chase's own event went out before it. If the process stops between
+the two transactions, the flag stays as it was until the next change; the pack itself is computed
+on read, so it is right.
 
 ## 8. Campaigns
 

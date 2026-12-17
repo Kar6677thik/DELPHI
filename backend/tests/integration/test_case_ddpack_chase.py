@@ -98,6 +98,13 @@ def _flag(env: Env, case_id: UUID) -> bool:
     return case.dd_pack_complete
 
 
+def _case_events(env: Env, case_id: UUID) -> int:
+    return env.count(
+        "SELECT count(*) FROM delphi.outbox_events WHERE type = 'case.updated' AND entity_id = :c",
+        c=str(case_id),
+    )
+
+
 def _pack(client: TestClient, case_id: UUID) -> tuple[bool, dict[str, Any]]:
     """(complete, section 7) as the API serves them."""
     body = client.get(f"/api/v1/cases/{case_id}/dd-pack").json()
@@ -204,15 +211,27 @@ def test_a_chased_case_shows_its_liens_and_tickets(env: Env, client: TestClient)
     tickets = [lien["ticket"]["status"] for lien in chase["liens"] if lien["ticket"]]
     assert (chase["status"], tickets) == ("CLOSED", ["EXPIRED"])
 
+    again = _post(client, "/chase/operations", {"payment_ids": [str(payment)]})
+    assert again.status_code == 201, again.text
+    complete, section = _pack(client, case_id)
+    assert complete and _flag(env, case_id)  # a new chase does not hide what the first recorded
+    assert [(c["status"], len(c["liens"])) for c in section["content"]] == [
+        ("CLOSED", len(approved.json()["liens"])),
+        ("OPEN", 0),
+    ]
+
 
 def test_a_chase_that_closes_without_a_lien_completes_the_pack(
     env: Env, client: TestClient
 ) -> None:
     case_id, payment = _released_case(env)
+    told = _case_events(env, case_id)
     op = _post(client, "/chase/operations", {"payment_ids": [str(payment)]}).json()
     assert not _flag(env, case_id)
+    assert _case_events(env, case_id) == told + 1  # an open Case Console reads the flag again
     env.clock.advance(timedelta(hours=4))
     assert _job(env)["closed"] == 1
+    assert _case_events(env, case_id) == told + 2
     complete, section = _pack(client, case_id)
     assert complete and _flag(env, case_id)  # the worker's close recomputed it
     [chase] = section["content"]

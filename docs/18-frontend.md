@@ -176,7 +176,8 @@ countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_
 the leading hypothesis's display name (linking to `/cases/:id`, still a placeholder), type,
 protocol (a Coercion badge), the amount at stake (`MoneyText`) and status, with loading, empty
 and error states. `case.opened` and `case.updated` invalidate the `['cases']` queries
-(`lib/liveQueries.ts`, the first SSE → query-key map). Sorting controls, expected loss and
+(`lib/liveQueries.ts`, the first SSE → query-key map), and so do the chase's events, for the DD
+pack's liens and tickets (doc 09 §7). Sorting controls, expected loss and
 campaign arrive with the console and campaigns (#103, M5).
 
 **Campaigns (#107):** `/campaigns` lists the live campaigns from `GET /campaigns`, highest

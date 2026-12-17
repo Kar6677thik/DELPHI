@@ -39,6 +39,7 @@ from delphi.platform.ddpack import (
     method_note,
 )
 from delphi.platform.errors import NotFoundError
+from delphi.platform.events import EventType, publish
 from delphi.platform.logging import get_logger
 from delphi.sim import api as bank
 
@@ -193,15 +194,16 @@ def _decisions(case: CaseRecord) -> dict[str, Any] | None:
 
 
 def _liens(session: Session, case: CaseRecord) -> Section:
-    """Section 7: required when a chase exists for the subject. A chase with no lien is shown
-    once it is closed, which says that none was approved; while one is still open with none, the
-    section waits, as section 6 does for a narrative."""
+    """Section 7: required when a chase exists for the subject. While one is open and none of them
+    has a lien, the section waits, as section 6 does for a narrative. Once one has a lien, they are
+    all shown: a new chase must not hide what an earlier one recorded. Chases that all closed
+    without a lien are shown too, which says that none was approved."""
     chases = chase.subject_chases(
         session, payment_id=case.subject_payment_id, account_id=case.subject_account_id
     )
     if not chases:
         return Section(7, SECTION_TITLES[6], False, None, NO_CHASE)
-    waiting = any(c["status"] == OPEN_CHASE and not c["liens"] for c in chases)
+    waiting = any(c["status"] == OPEN_CHASE for c in chases) and not any(c["liens"] for c in chases)
     return Section(
         7, SECTION_TITLES[6], True, None if waiting else chases, NO_LIEN_YET if waiting else None
     )
@@ -298,7 +300,13 @@ def refresh_chased_cases(
         for case_id in affected:
             with sessions.begin() as session:
                 bank.hold_off_reset(session)
+                flag = select(c.dd_pack_complete).where(c.id == case_id)
+                before = session.scalar(flag)
                 refresh_complete(session, case_id, trail)
+                if session.scalar(flag) != before:  # the chase's own event came before this
+                    publish(
+                        session, EventType.CASE_UPDATED, str(case_id), {"case_id": str(case_id)}
+                    )
     except Exception:
         log.exception("navigator.dd_pack_chase_refresh_failed", operations=len(operation_ids))
 
