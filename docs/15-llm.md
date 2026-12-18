@@ -158,7 +158,10 @@ RFC 3339 time, and `facts` holds, per source, exactly these fields (from the doc
 | `CUSTOMER_OUTREACH_CALL` | `result` str (the outreach outcome code), `note` str or null |
 
 `CASE_SUMMARY` takes `{records: [<narrative payload>, …]}` and cites them all; its template joins
-their sentences, keeping the whole sentences that fit 1,200 chars. `TYPOLOGY_DESCRIPTION` takes
+their sentences, keeping the whole sentences that fit 1,200 chars. The records are the case's
+current evidence records, oldest first (`navigator.jobs.CaseSummaryJob`, queued by the DD pack
+request, doc 09 §7, #530). The text is stored in `case_summaries` with its source and citations,
+and the DD pack shows it at the top with its label. `TYPOLOGY_DESCRIPTION` takes
 `{record_id, suggested_name, stats: {cases, traits: [str]}}`. `QUESTION_VARIANTS` has no
 template: without a model, no variants are drafted.
 

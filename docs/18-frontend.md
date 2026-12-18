@@ -250,6 +250,9 @@ console unmounts. A failed send is dropped: analytics never block the console. T
 
 The console links to `/cases/:id/dd-pack`. That page reads `GET /cases/{id}/dd-pack` with field
 checks, which records `DD_PACK_VIEWED` on the server. It shows "Complete" or "Incomplete", then
+the case summary when the case has evidence (#530): its text labelled "AI-written summary" or
+"Template summary", each citation shown as its record's source, or the note that it is being
+written or could not be written. `case.updated` refetches it once written. Then come
 the nine sections in order: each with "Required" or "Optional" ("· missing" for an empty required
 one), its note, and its content as tables, lists and text, or "Not applicable". "Print or save as
 PDF" prints the page, with the app's navigation and the page's buttons left out of print. "Open

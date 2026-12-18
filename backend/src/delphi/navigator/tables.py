@@ -1,7 +1,7 @@
 """SQLAlchemy Core descriptions of ``delphi.cases`` (migration 0012),
 ``delphi.evidence_records`` (0013), ``delphi.police_alert_drafts`` (0014),
-``delphi.trace_events`` (0015), the campaign tables (0022) and ``delphi.review_sweep_failures``
-(0023, docs/17). The
+``delphi.trace_events`` (0015), the campaign tables (0022), ``delphi.review_sweep_failures``
+(0023) and ``delphi.case_summaries`` (0037, docs/17). The
 migrations are the source of truth for constraints; a test compares these columns with the
 migrated schema."""
 
@@ -147,6 +147,18 @@ review_sweep_failures = Table(
     Column("attempts", Integer, nullable=False),
     Column("last_error", Text, nullable=False),
     _ts("next_attempt_at"),
+    _ts("created_at"),
+    _ts("updated_at"),
+)
+
+case_summaries = Table(
+    "case_summaries",
+    metadata,
+    Column("case_id", UUID(as_uuid=True), primary_key=True),
+    Column("record_ids", JSONB, nullable=False),
+    Column("summary", Text, nullable=False),
+    Column("source", Text, nullable=False),
+    Column("citations", JSONB, nullable=False),
     _ts("created_at"),
     _ts("updated_at"),
 )

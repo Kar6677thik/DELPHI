@@ -64,6 +64,7 @@ from delphi.navigator.store import (
     sort_value,
     unexplained_reviews_query,
 )
+from delphi.navigator.summary import request_summary as request_case_summary
 from delphi.navigator.trace_analytics import TraceAnalytics, trace_analytics
 from delphi.navigator.traces import (
     CLIENT_TYPES,
@@ -128,6 +129,7 @@ __all__ = [
     "record_client_traces",
     "record_trace",
     "refresh_dd_pack_complete",
+    "request_case_summary",
     "request_evidence",
     "request_simulated_outreach",
     "sample_case_gauges",

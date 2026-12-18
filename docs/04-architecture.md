@@ -205,7 +205,7 @@ them.
 | `RUN_BACKTEST` | `POST /typology-drafts/{id}/backtest` |
 | `KB_REBASE` | "Recreate on current ACTIVE" (doc 07 §1) |
 | `LLM_NARRATIVE` | evidence fetch |
-| `LLM_CASE_SUMMARY` | DD pack request |
+| `LLM_CASE_SUMMARY` | DD pack request (`GET /cases/{id}/dd-pack`, when the current records have no summary, doc 09 §7) |
 | `LLM_QUESTION_VARIANTS` | `POST /question-bank/generate` |
 | `LLM_TYPOLOGY_DESCRIPTION` | Scout run |
 | `SIM_OUTREACH_CALL` | outreach in autoplay/simulation (doc 09 §3) |

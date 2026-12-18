@@ -176,6 +176,11 @@ campaigns(id, leading_hypothesis, case_count, f3_stage_max, expected_loss_paise,
        -- migration 0022 (#107); idx (rank_score desc, id desc)
        -- WHERE merged_into IS NULL AND case_count > 0 (the list's filter and order);
        -- cases.campaign_id gets its foreign key here (NOT VALID, then VALIDATE), with an index
+case_summaries(case_id pk → cases ON DELETE CASCADE, record_ids jsonb, summary, source
+               (LLM|TEMPLATE), citations jsonb, created_at, updated_at)
+       -- migration 0037 (#530); the DD pack's summary (doc 09 §7), written by LLM_CASE_SUMMARY
+       -- for record_ids, the case's current evidence records oldest first; shown only while
+       -- they are still current, and replaced by the summary of a newer set
 case_entities(case_id → cases ON DELETE CASCADE, entity, pk(case_id, entity))
        idx (entity, case_id)
        -- 0017 (#107): "device:…", "account:…" or "ip24:…", written once per case
