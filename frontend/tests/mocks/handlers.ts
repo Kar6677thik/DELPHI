@@ -236,7 +236,7 @@ export const MOCK_SUMMARY: MetricsSummary = {
   golden_hour_ratio: null,
   golden_hour_running: false,
   alerts: [],
-  alerts_not_tracked: ['BACKUP_AGE', 'SSE_OUTBOX_LAG', 'PROBE_YIELD_DEGRADED'],
+  alerts_not_tracked: [],
 };
 
 /** `GET /learning/trace-analytics` over a quiet window; tests replace it with `server.use`. */

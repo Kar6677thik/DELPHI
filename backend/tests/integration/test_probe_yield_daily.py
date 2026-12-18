@@ -345,7 +345,8 @@ def test_the_endpoint_with_no_runs_is_empty(env: Env, client: TestClient) -> Non
     assert body["today"] == T0.date().isoformat()
     assert body["days"] == [] and body["alerts"] == []
     summary = client.get("/api/v1/metrics/summary").json()
-    assert summary["alerts"] == [] and ALERT not in summary["alerts_not_tracked"]
+    assert ALERT not in {a["code"] for a in summary["alerts"]}
+    assert ALERT not in summary["alerts_not_tracked"]
 
 
 def test_a_first_run_rebuilds_the_baselines_the_endpoint_reads(env: Env) -> None:  # noqa: F811
