@@ -128,6 +128,7 @@ CASCADED_TABLES: frozenset[str] = frozenset(
         "delphi.liens",  # with its chase operation (and its candidate)
         "delphi.cfcfrms_tickets",  # with its lien
         "delphi.case_entities",  # with its case (#107)
+        "delphi.case_summaries",  # with its case (#530)
         "delphi.learning_contributions",  # with its learning run (#120)
         "delphi.learning_skips",  # with its learning run (#120)
     }

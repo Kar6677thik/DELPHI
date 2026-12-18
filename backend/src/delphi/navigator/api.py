@@ -64,6 +64,7 @@ from delphi.navigator.store import (
     sort_value,
     unexplained_reviews_query,
 )
+from delphi.navigator.summary import with_summary as with_case_summary
 from delphi.navigator.trace_analytics import TraceAnalytics, trace_analytics
 from delphi.navigator.traces import (
     CLIENT_TYPES,
@@ -136,4 +137,5 @@ __all__ = [
     "trace_analytics",
     "unexplained_reviews_query",
     "vulnerable_payer",
+    "with_case_summary",
 ]
