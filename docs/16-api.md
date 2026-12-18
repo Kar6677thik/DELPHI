@@ -144,7 +144,7 @@ is not built yet.
 | GET `/scout/queue` | `view` | unexplained items, oldest first; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
 | POST `/scout/queue/{item_id}/dismiss` | `fde` | `{reason}`: removes the item from the queue (audited). 404 if it is not in the queue; 409 if a concurrent dismissal of it won |
 | POST `/scout/runs` | `fde` | → job |
-| GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
+| GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`. Each item's `typology_description` is `{name, description, source (LLM\|TEMPLATE)}` once `LLM_TYPOLOGY_DESCRIPTION` has written it, else null (doc 11 §2, #530) |
 | GET `/typology-drafts`, GET `/typology-drafts/{id}` | `view` | one `status` (default `CANDIDATE`, #255), most recently edited first, keyset paging → `{items, next_cursor}`; one draft has `ETag` and `issues` (what still breaks a KB rule). `rolled_back`: PROMOTED, but ACTIVE no longer has its typology, so the draft's assignment of its cluster was removed (a rollback, doc 11 §6). Its items may still be out of the queue, dismissed or covered by another key |
 | PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update (`open_mass_share: null` puts the default back); validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
 | POST `/typology-drafts/{id}/backtest` | `fde` | `Idempotency-Key` → 202 `{job_id, created, status}` (`RUN_BACKTEST` for the draft's current revision; asking again returns that job, `created: false` with its `status`, unless it FAILED, was cancelled or was skipped, when a new attempt is queued). 404 unknown, 409 `INVALID_STATE_TRANSITION` unless DRAFT or BACKTESTED, 422 with `errors` while the draft breaks a KB rule. The report lands on the draft (`backtest_report`, status BACKTESTED) |
@@ -220,7 +220,8 @@ data: {"type": "...", "entity_id": "...", "at": "...", "payload": {...}}
 
 Event types: `guardian.session.updated`, `guardian.session.decided`, `case.opened`,
 `case.updated`, `evidence.narrative_ready`, `campaign.updated`, `chase.updated`,
-`chase.lien.updated`, `job.updated`, `scout.cluster.created`, `kb.version.changed`, `artifact.activated` (a sensing model became
+`chase.lien.updated`, `job.updated`, `scout.cluster.created`, `scout.cluster.updated` (its
+suggested name and description, #530), `kb.version.changed`, `artifact.activated` (a sensing model became
 ACTIVE: the api and the worker reload it, docs/13 §7),
 `sim.transfer` (demo feed). An `: open` comment is sent as soon as the stream opens (some
 proxies hold the response head until the first body bytes), and a heartbeat comment (`: ping`)

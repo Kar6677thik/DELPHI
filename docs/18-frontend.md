@@ -112,8 +112,10 @@ diff reports (#120), the OPE table and the probe yield chart are added as their 
   and the clusters (`GET /scout/clusters`, newest first, 50 at a time with "Load more", so an
   older draft stays reachable): suggested name, size, the top three distinguishing features
   (cluster mean vs the rest), when it was found (the date in IST), and a link to its draft with
-  the draft's status. The run's own job is followed (`GET /jobs/{id}`) and the page says when it
-  ends. If the job can't be read (after the usual retries), following stops, and the page shows
+  the draft's status. Once `LLM_TYPOLOGY_DESCRIPTION` has written a cluster's suggestion
+  (#530), the name is its name, with its description labelled "AI-written" or "Template";
+  until then it is the run's template name. `scout.cluster.updated` refreshes the list. The
+  run's own job is followed (`GET /jobs/{id}`) and the page says when it ends. If the job can't be read (after the usual retries), following stops, and the page shows
   why and offers "Check again", which picks the following back up.
 - `/scout/drafts/:id` is the draft editor (doc 11 §3–4):
   - the display name, key, description, colour and open mass share. A colour nobody chose is

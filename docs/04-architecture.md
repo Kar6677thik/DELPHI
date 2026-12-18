@@ -207,7 +207,7 @@ them.
 | `LLM_NARRATIVE` | evidence fetch |
 | `LLM_CASE_SUMMARY` | DD pack request (`GET /cases/{id}/dd-pack`, when the current records have no summary, doc 09 §7) |
 | `LLM_QUESTION_VARIANTS` | `POST /question-bank/generate` |
-| `LLM_TYPOLOGY_DESCRIPTION` | Scout run |
+| `LLM_TYPOLOGY_DESCRIPTION` | Scout run, one per cluster (doc 11 §2) |
 | `SIM_OUTREACH_CALL` | outreach in autoplay/simulation (doc 09 §3) |
 | `DEMO_STORY` | `POST /admin/demo/scenarios/{story}/run` (needs the simulator's pool, doc 14 §10) |
 | `DEMO_RESET` | `POST /admin/demo/reset` |

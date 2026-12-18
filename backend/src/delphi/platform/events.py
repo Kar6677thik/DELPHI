@@ -56,6 +56,7 @@ class EventType(StrEnum):
     CHASE_LIEN_UPDATED = "chase.lien.updated"
     JOB_UPDATED = "job.updated"
     SCOUT_CLUSTER_CREATED = "scout.cluster.created"
+    SCOUT_CLUSTER_UPDATED = "scout.cluster.updated"  # its suggested name and description (#530)
     KB_VERSION_CHANGED = "kb.version.changed"
     ARTIFACT_ACTIVATED = "artifact.activated"
     SIM_TRANSFER = "sim.transfer"
