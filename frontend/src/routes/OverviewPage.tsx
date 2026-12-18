@@ -92,7 +92,7 @@ export function OverviewPage() {
         <Recent />
       </div>
 
-      {summary.data && (
+      {summary.data && summary.data.alerts_not_tracked.length > 0 && (
         <p className="mt-6 text-[12px] text-muted">
           Not tracked yet:{' '}
           {summary.data.alerts_not_tracked.map((c) => NOT_TRACKED[c] ?? humanise(c)).join(', ')}.
@@ -138,21 +138,28 @@ function StatusBanner({ status }: { status: StatusView }) {
 
 function Alerts({ summary }: { summary: MetricsSummary }) {
   return (
-    <ul role="alert" aria-label="Alerts" className="mt-6 space-y-2">
-      {summary.alerts.map((a) => (
-        <li key={a.code} className="rounded-md bg-negative-bg px-5 py-3 text-[14px] text-negative">
-          {a.message}
-          {a.code.startsWith('JOB') && (
-            <>
-              {' '}
-              <Link to="/admin" className="underline underline-offset-2">
-                See jobs
-              </Link>
-            </>
-          )}
-        </li>
-      ))}
-    </ul>
+    // The alert role on a wrapper: on the list it would replace the list role, and leave its
+    // items outside any list (axe `listitem`).
+    <div role="alert" className="mt-6">
+      <ul aria-label="Alerts" className="space-y-2">
+        {summary.alerts.map((a) => (
+          <li
+            key={a.code}
+            className="rounded-md bg-negative-bg px-5 py-3 text-[14px] text-negative"
+          >
+            {a.message}
+            {a.code.startsWith('JOB') && (
+              <>
+                {' '}
+                <Link to="/admin" className="underline underline-offset-2">
+                  See jobs
+                </Link>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+    </div>
   );
 }
 

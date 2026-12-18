@@ -19,7 +19,14 @@ from delphi.chase.api import last_golden_hour
 from delphi.guardian.api import guardian_kpis
 from delphi.learning.api import DriftConfig, degraded_alert, utc_day
 from delphi.navigator.api import case_kpis
-from delphi.platform.alerts import NOT_TRACKED, active_alerts
+from delphi.platform.alerts import (
+    SSE_OUTBOX_LAG,
+    Alert,
+    active_alerts,
+    backup_alert,
+    outbox_lag_alert,
+)
+from delphi.platform.events import EventHub
 from delphi.platform.wiring import Platform
 
 router = APIRouter(prefix=API_PREFIX, tags=["metrics"])
@@ -62,7 +69,8 @@ class MetricsSummary(BaseModel):
     golden_hour_ratio: float | None
     golden_hour_running: bool
     alerts: list[AlertView]
-    # docs/20 §4 alerts with no data source yet, so a quiet banner is not read as "all clear".
+    # docs/20 §4 alerts this process cannot measure, so a quiet banner is not read as "all
+    # clear". Empty in a served api; the outbox lag needs its event hub (#528).
     alerts_not_tracked: list[str]
 
 
@@ -73,16 +81,29 @@ def read_summary(
     hours: Annotated[int, Query(ge=1, le=MAX_HOURS)] = DEFAULT_HOURS,
 ) -> MetricsSummary:
     platform: Platform = request.app.state.platform
+    settings = platform.settings
+    hub: EventHub | None = request.app.state.event_hub
     now = platform.clock.now()
     since = now - timedelta(hours=hours)
+    not_tracked: list[str] = []
     with platform.sessions() as session:
         g = guardian_kpis(session, since=since, until=now)
         c = case_kpis(session, now=now, since=since, until=now)
         golden_hour = last_golden_hour(session, now)
         alerts = active_alerts(session, now=now)
-        drift = degraded_alert(session, utc_day(now), DriftConfig.of(platform.settings))
-    if drift is not None:
-        alerts.append(drift)
+        extra: list[Alert | None] = [
+            degraded_alert(session, utc_day(now), DriftConfig.of(settings)),
+            backup_alert(session, now=now, max_age=settings.alert_backup_max_age),
+        ]
+        if hub is None:
+            not_tracked.append(SSE_OUTBOX_LAG)
+        elif hub.position is not None:  # None: the listener has not read the outbox yet
+            extra.append(
+                outbox_lag_alert(
+                    session, now=now, delivered_id=hub.position, max_lag=settings.alert_outbox_lag
+                )
+            )
+    alerts.extend(a for a in extra if a is not None)
     return MetricsSummary(
         window_hours=hours,
         as_of=now.isoformat(),
@@ -106,5 +127,5 @@ def read_summary(
         golden_hour_ratio=golden_hour.recovery_ratio if golden_hour else None,
         golden_hour_running=golden_hour.running if golden_hour else False,
         alerts=[AlertView(code=a.code, message=a.message, count=a.count) for a in alerts],
-        alerts_not_tracked=list(NOT_TRACKED),
+        alerts_not_tracked=not_tracked,
     )

@@ -156,6 +156,9 @@ class EventHub:
     reconnect_s: float = 2.0
     # Set while a LISTEN connection is up (health checks and tests wait on it).
     listening: threading.Event = field(default_factory=threading.Event)
+    # The last outbox id read and handed to the loop; None until the listener starts. The
+    # Overview's SSE_OUTBOX_LAG alert measures the events after it (docs/20 §4, #528).
+    position: int | None = None
     _subscribers: set[Subscription] = field(default_factory=set)
 
     def subscribe(self, topics: Iterable[str]) -> Subscription:
@@ -193,12 +196,12 @@ class EventHub:
     def _listen(self, loop: asyncio.AbstractEventLoop, stop: threading.Event) -> None:
         """The listener thread: a plain (blocking) connection that LISTENs, so this works on
         every platform's event loop. Each batch read from the outbox is handed to the loop."""
-        last_id = latest_id(self.sessions)
+        self.position = last_id = latest_id(self.sessions)
 
         def catch_up() -> None:
             nonlocal last_id
             while events := fetch_since(self.sessions, last_id):
-                last_id = events[-1].id
+                self.position = last_id = events[-1].id
                 loop.call_soon_threadsafe(self.deliver, events)
                 if len(events) < FETCH_BATCH:
                     return

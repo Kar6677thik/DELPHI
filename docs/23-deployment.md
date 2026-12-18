@@ -302,6 +302,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_SESSION_SWEEP_GRACE_S` / `DELPHI_SESSION_SWEEP_MAX_PER_RUN` / `DELPHI_SESSION_SWEEP_STATEMENT_TIMEOUT_MS` | `60` / `200` / `5000` | worker | doc 08 §2 (#513): how long past its timeouts a Guardian session must be before `SESSION_TIMEOUT_SWEEP` takes it as abandoned, the sessions one run ends at most, and each statement's timeout |
 | `DELPHI_SIM_ORPHAN_SUBMIT_BATCH` / `DELPHI_SIM_ORPHAN_SUBMIT_MAX` | `50` / `200` | worker | doc 14 §8 (#385): at the worker's start, the `SIM_TICK` background payments left waiting with no Guardian session that it submits, per read and in all (`0` submits none) |
 | `DELPHI_OUTBOX_RETENTION_H` / `DELPHI_IDEMPOTENCY_RETENTION_H` | `24` / `24` | worker | doc 17 §6 |
+| `DELPHI_ALERT_OUTBOX_LAG_S` / `DELPHI_ALERT_BACKUP_MAX_AGE_H` | `30` / `36` | api | doc 20 §4 (#528): the Overview raises `SSE_OUTBOX_LAG` when the oldest event the api's event hub has not read is older than the first, and `BACKUP_AGE` when the last successful backup is older than the second, or there is none |
 | `DELPHI_BACKGROUND_RETENTION_DAYS` / `DELPHI_BACKGROUND_PRUNE_BATCH` / `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` / `DELPHI_BACKGROUND_PRUNE_STATEMENT_TIMEOUT_MS` | `90` / `500` / `10000` / `30000` | worker | doc 14 §8, doc 17 §6 (#379): how long a background live session's detail is kept (at least 2 × (`DELPHI_YIELD_RECENT_DAYS` + `DELPHI_YIELD_BASELINE_DAYS`), checked at start-up), sessions pruned per transaction and per hourly `BACKGROUND_PRUNE` run, and each statement's timeout |
 | `DELPHI_SCOUT_MAX_ITEMS` / `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` | `500` / `60` | worker | doc 11 §2: the most queue items (and reference sessions) one `RUN_SCOUT` loads, and how long the auto-trigger waits after a failed run |
 | `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` | `5000` | worker | doc 11 §4: the most sessions (and as many cases) one `RUN_BACKTEST` replays, the newest of the lookback |
@@ -413,9 +414,10 @@ and the run summary shows its digest.
 
 - `CronJob delphi-pg-backup` runs `0 16 * * *` with `timeZone: Etc/UTC` (= 21:30 IST). Without
   an explicit zone, k3s reads the schedule in the node's zone (#183). It writes `pg_dump -Fc` to
-  PVC `delphi-backups` (5Gi, `local-path`) and keeps the 7 most recent. Recording each run in
-  `delphi.ops_backup_runs`, for the Overview's backup-age alert (doc 20 §4), comes with that
-  table (M9).
+  PVC `delphi-backups` (5Gi, `local-path`) and keeps the 7 most recent. Each run records itself
+  in `delphi.ops_backup_runs` (doc 17 §3, migration 0037, #528) with `psql`, as the database
+  owner: after the dump, a `SUCCEEDED` row with the file name and size; when any step fails, a
+  `FAILED` row (if the database answers). The Overview's backup-age alert reads it (doc 20 §4).
 - Before `pg_dump`, the backup waits up to 60 s for `delphi-postgres` (`pg_isready`), then
   fails with "postgres unreachable after 60s". k3s enforces NetworkPolicy with kube-router,
   which sets up a new pod's rules a few seconds after it starts, so a short-lived Job that
