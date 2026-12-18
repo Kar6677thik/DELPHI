@@ -96,7 +96,6 @@ export function OverviewPage() {
         <p className="mt-6 text-[12px] text-muted">
           Not tracked yet:{' '}
           {summary.data.alerts_not_tracked.map((c) => NOT_TRACKED[c] ?? humanise(c)).join(', ')}.
-          The golden-hour ratio arrives with the Chase loop.
         </p>
       )}
     </section>
@@ -177,9 +176,14 @@ function Figure({ text }: { text: string }) {
   );
 }
 
+// The first tile of each row starts at the strip's edge, with no rule before it: 2 a row, then 3
+// (sm), 4 (xl) and 7 (2xl), as `KpiStrip`'s grid.
+const ROW_START =
+  'max-sm:nth-[2n+1]:pl-0 sm:max-xl:nth-[3n+1]:border-l-0 sm:max-xl:nth-[3n+1]:pl-0 xl:max-2xl:nth-[4n+1]:border-l-0 xl:max-2xl:nth-[4n+1]:pl-0 2xl:first:border-l-0 2xl:first:pl-0';
+
 function Kpi({ label, value, note }: { label: string; value: string; note?: string }) {
   return (
-    <div className="min-w-0 px-6 py-5 first:pl-0 sm:border-l sm:border-line sm:first:border-l-0">
+    <div className={`min-w-0 px-6 py-5 sm:border-l sm:border-line ${ROW_START}`}>
       <dt className="text-[12px] text-muted">{label}</dt>
       <dd className="mt-2 text-[24px] leading-none">
         <Figure text={value} />
@@ -189,11 +193,17 @@ function Kpi({ label, value, note }: { label: string; value: string; note?: stri
   );
 }
 
+/** Whose golden hour the figure is (docs/22 §7): the last chase's, so far while it runs. */
+function goldenHourNote(summary: MetricsSummary): string {
+  if (summary.golden_hour_ratio === null) return 'no chase yet';
+  return summary.golden_hour_running ? 'last chase, so far' : 'last chase';
+}
+
 function KpiStrip({ summary }: { summary: MetricsSummary | undefined }) {
   const g = summary?.guardian;
   const c = summary?.cases;
   return (
-    <dl className="mt-6 grid grid-cols-2 rounded-md bg-surface px-8 sm:grid-cols-3 xl:grid-cols-6">
+    <dl className="mt-6 grid grid-cols-2 rounded-md bg-surface px-8 sm:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-7">
       <Kpi label="Payments decided" value={g ? String(g.decided) : '—'} />
       <Kpi label="Median Guardian time" value={duration(g?.median_session_seconds)} />
       <Kpi
@@ -219,6 +229,11 @@ function KpiStrip({ summary }: { summary: MetricsSummary | undefined }) {
             : c.median_hold_resolution_minutes * SECONDS_PER_MINUTE,
         )}
         note={c ? `${String(c.disposed)} disposed` : undefined}
+      />
+      <Kpi
+        label="Recovered in golden hour"
+        value={share(summary?.golden_hour_ratio)}
+        note={summary && goldenHourNote(summary)}
       />
     </dl>
   );
