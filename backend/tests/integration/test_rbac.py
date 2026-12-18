@@ -53,6 +53,7 @@ ACCESS: dict[tuple[str, str], str | Permission] = {
     ("POST", "/api/v1/admin/sensing/train"): Permission.ADMIN,
     ("GET", "/api/v1/kb/versions"): Permission.VIEW,
     ("POST", "/api/v1/learning/runs"): Permission.FDE,
+    ("GET", "/api/v1/learning/runs"): Permission.VIEW,
     ("GET", "/api/v1/learning/runs/{run_id}"): Permission.VIEW,
     ("GET", "/api/v1/kb/versions/{version_id}"): Permission.VIEW,
     ("GET", "/api/v1/kb/versions/{version_id}/diff"): Permission.VIEW,

@@ -1391,7 +1391,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read Learning Runs
+         * @description The learning runs, newest first, without their reports' rows (docs/16, #520).
+         */
+        get: operations["read_learning_runs_api_v1_learning_runs_get"];
         put?: never;
         /**
          * Start Learning Run
@@ -2777,6 +2781,16 @@ export interface components {
             requests: number;
         };
         /**
+         * HeldOutLogLossView
+         * @description docs/12 §2, in nats, lower is better; null when no held-out subject could be scored.
+         */
+        HeldOutLogLossView: {
+            /** Parent */
+            parent: number | null;
+            /** Candidate */
+            candidate: number | null;
+        };
+        /**
          * Ineligible
          * @description Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables.
          * @enum {string}
@@ -2910,6 +2924,48 @@ export interface components {
             content: {
                 [key: string]: unknown;
             };
+        };
+        /** LearningRunPage */
+        LearningRunPage: {
+            /** Items */
+            items: components["schemas"]["LearningRunSummaryView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * LearningRunSummaryView
+         * @description One run in the list. `GET /learning/runs/{id}` adds its report, with every changed row.
+         */
+        LearningRunSummaryView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job Id */
+            job_id: string | null;
+            /** Parent Kb Version Id */
+            parent_kb_version_id: number;
+            /** Base Kb Version Id */
+            base_kb_version_id: number;
+            /** Candidate Kb Version Id */
+            candidate_kb_version_id: number | null;
+            /** @description the candidate's status now; null when the run had nothing new to learn */
+            candidate_status: components["schemas"]["KbStatus"] | null;
+            /** Subjects */
+            subjects: number;
+            /** Observations */
+            observations: number;
+            /** Held Out */
+            held_out: number;
+            /** Rows Changed */
+            rows_changed: number;
+            held_out_log_loss: components["schemas"]["HeldOutLogLossView"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
         };
         /** LearningRunView */
         LearningRunView: {
@@ -6265,6 +6321,38 @@ export interface operations {
                 };
                 content: {
                     "text/markdown; charset=utf-8": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_learning_runs_api_v1_learning_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearningRunPage"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

@@ -4151,6 +4151,66 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Learning Runs",
+        "description": "The learning runs, newest first, without their reports' rows (docs/16, #520).",
+        "operationId": "read_learning_runs_api_v1_learning_runs_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningRunPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/learning/runs/{run_id}": {
@@ -7825,6 +7885,39 @@
         ],
         "title": "HeatmapCellView"
       },
+      "HeldOutLogLossView": {
+        "properties": {
+          "parent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parent",
+          "candidate"
+        ],
+        "title": "HeldOutLogLossView",
+        "description": "docs/12 §2, in nats, lower is better; null when no held-out subject could be scored."
+      },
       "Ineligible": {
         "type": "string",
         "enum": [
@@ -8266,6 +8359,126 @@
           "content"
         ],
         "title": "KbVersionView"
+      },
+      "LearningRunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LearningRunSummaryView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "LearningRunPage"
+      },
+      "LearningRunSummaryView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "parent_kb_version_id": {
+            "type": "integer",
+            "title": "Parent Kb Version Id"
+          },
+          "base_kb_version_id": {
+            "type": "integer",
+            "title": "Base Kb Version Id"
+          },
+          "candidate_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Kb Version Id"
+          },
+          "candidate_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KbStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the candidate's status now; null when the run had nothing new to learn"
+          },
+          "subjects": {
+            "type": "integer",
+            "title": "Subjects"
+          },
+          "observations": {
+            "type": "integer",
+            "title": "Observations"
+          },
+          "held_out": {
+            "type": "integer",
+            "title": "Held Out"
+          },
+          "rows_changed": {
+            "type": "integer",
+            "title": "Rows Changed"
+          },
+          "held_out_log_loss": {
+            "$ref": "#/components/schemas/HeldOutLogLossView"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "parent_kb_version_id",
+          "base_kb_version_id",
+          "candidate_kb_version_id",
+          "candidate_status",
+          "subjects",
+          "observations",
+          "held_out",
+          "rows_changed",
+          "held_out_log_loss",
+          "created_at"
+        ],
+        "title": "LearningRunSummaryView",
+        "description": "One run in the list. `GET /learning/runs/{id}` adds its report, with every changed row."
       },
       "LearningRunView": {
         "properties": {
