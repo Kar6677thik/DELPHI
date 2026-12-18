@@ -23,6 +23,7 @@ from typing import Any
 from uuid import UUID
 
 from sqlalchemy import select
+from sqlalchemy import text as sql
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.orm import Session
 
@@ -152,9 +153,14 @@ def write_summary(
     transaction. False (nothing written) when they are no longer the case's current records, or
     their summary is already stored (a retried job).
 
-    The case row is locked first, as the evidence fetch does, so a fetch that changes the
-    records is serialised with this write: a summary of an older set never lands after a newer
-    one (#229's order: case, then evidence)."""
+    The case row is locked before the records are read, as the evidence fetch does, so a fetch
+    that changes the records is serialised with this write: a summary of an older set never
+    lands after a newer one (#229's order: case, then evidence).
+
+    ``case_summaries`` is locked before the case row: the demo reset takes its table locks in
+    name order, ``case_summaries`` before ``cases``, so a write that took the case row first
+    could deadlock with a reset (#547 review). In this order the write waits for the reset."""
+    session.execute(sql("LOCK TABLE delphi.case_summaries IN ROW EXCLUSIVE MODE"))
     session.execute(select(cases.c.id).where(cases.c.id == case_id).with_for_update())
     ids = list(record_ids)
     if [str(r.id) for r in current_records(session, case_id)] != ids:
