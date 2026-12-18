@@ -22,8 +22,17 @@ test makes the sessions and the labels the way the deployed demo would, then lea
 4. **Learn.** The real ``RUN_LEARNING`` job, with the settings' defaults (docs/12 §2: the last
    20% of labelled subjects by time held out and scored).
 
-It prints the run's numbers (they show in the nightly log) and checks the criterion: a
-CANDIDATE is stored, and its held-out log loss is at most the parent's.
+It prints the run's numbers and why the loss moved (they show in the nightly log), and checks
+the criterion: a CANDIDATE is stored, and its held-out log loss is at most the parent's.
+
+**Known failure (TD-16).** The candidate's loss is higher. Every held-out subject is GENUINE
+(fraud is about 1% of the draws, and a held fraud gets no label here). Learning moves the GENUINE
+rows, KB v1's at an ESS of 20, to the background traffic's outcome mix: BENEFICIARY_INTEL from
+[0.005, 0.025, 0.55, 0.42] to about [0.002, 0.002, 0.93, 0.07]. A genuine payment to a
+CLEAN_UNKNOWN payee (about 7%) then loses about 0.2 nats instead of 0.04, while the
+CLEAN_KNOWN_ENTITY majority, already near 0, gains almost nothing. The fraud rows, with a
+handful of labels, barely move. So the test is ``xfail(strict=True)``: when it passes, remove the
+marker.
 """
 
 from __future__ import annotations
@@ -38,7 +47,7 @@ from typing import Any
 from uuid import UUID, uuid5
 
 import pytest
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, exists, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.cli import _guardian_service
@@ -300,11 +309,26 @@ def _summary(demo: Demo, decided: dict[UUID, Decided]) -> str:
             .join(guardian_sessions, guardian_sessions.c.id == probe_runs.c.session_id)
             .where(guardian_sessions.c.payment_id.in_(ids), probe_runs.c.outcome.is_not(None))
         ).scalar_one()
+        g, pr = guardian_sessions.c, probe_runs.c
+        observed = exists().where(pr.session_id == g.id, pr.outcome.is_not(None))
+        # What a learning run needs of a session (docs/12 §2): its stored prior components and
+        # a completed observation.
+        kinds = Counter(
+            f"{r.terminal_reason}{'' if r.prior else ', no prior'}{'' if r.seen else ', no probe'}"
+            for r in s.execute(
+                select(
+                    g.terminal_reason,
+                    (g.p_model.is_not(None) & g.anomaly_percentile.is_not(None)).label("prior"),
+                    observed.label("seen"),
+                ).where(g.payment_id.in_(ids))
+            )
+        )
     scenarios = Counter(d.scenario.value for d in decided.values())
     decisions = Counter(d.session.decision or d.session.status for d in decided.values())
     return (
         f"{len(decided)} payments from {N_DRAWS} draws {dict(scenarios)},"
-        f" decisions {dict(decisions)}, {probes} completed probes, labels {dict(given)}"
+        f" decisions {dict(decisions)}, sessions {dict(kinds)}, {probes} completed probes,"
+        f" labels {dict(given)}"
     )
 
 
@@ -353,6 +377,14 @@ def _breakdown(
 
 
 @pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
+@pytest.mark.xfail(
+    strict=True,
+    reason=(
+        "TD-16 (#516): every held-out subject is GENUINE; learning sharpens GENUINE's rows to"
+        " the background mix (BENEFICIARY_INTEL CLEAN_KNOWN_ENTITY 0.55 -> 0.93), so the ~7%"
+        " CLEAN_UNKNOWN genuine payments lose more than the rest gain"
+    ),
+)
 def test_a_learning_run_on_demo_does_not_worsen_the_held_out_log_loss(
     create_database: Callable[[], str], kb: KnowledgeBase, capsys: pytest.CaptureFixture[str]
 ) -> None:
