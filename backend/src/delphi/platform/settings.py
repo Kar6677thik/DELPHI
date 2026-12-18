@@ -113,6 +113,12 @@ class Settings(BaseSettings):
     # How long the api's shutdown waits for pool workers to finish their step (or a stalled
     # initializer) before it terminates them (#285).
     guardian_pool_shutdown_timeout_s: float = Field(default=10.0, gt=0, le=120)
+    # SESSION_TIMEOUT_SWEEP (docs/08 §2, #513): how long past its timeouts a Guardian session
+    # must be before the sweep takes it as abandoned (a live runner acts within moments), the
+    # sessions one run ends at most, and each statement's timeout.
+    session_sweep_grace_s: int = Field(default=60, ge=10, le=3_600)
+    session_sweep_max_per_run: int = Field(default=200, ge=1, le=5_000)
+    session_sweep_statement_timeout_ms: int = Field(default=5_000, ge=100, le=120_000)
     # Sessions and sign-in (docs/19 §2, docs/16 §1).
     session_idle_h: int = Field(default=12, ge=1, le=24 * 7)
     session_absolute_days: int = Field(default=7, ge=1, le=90)
@@ -211,6 +217,11 @@ class Settings(BaseSettings):
     # The worker's sampled gauges (docs/20 §2, #526): how often, and each statement's timeout.
     metrics_sample_interval_s: float = Field(default=15.0, ge=1, le=600)
     metrics_sample_statement_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
+    # The Overview's operations alerts (docs/20 §4, #528): SSE_OUTBOX_LAG when the oldest event
+    # the api's event hub has not read is older than this, and BACKUP_AGE when the last
+    # successful backup (`ops_backup_runs`) is older than this, or there is none.
+    alert_outbox_lag_s: int = Field(default=30, ge=1, le=3_600)
+    alert_backup_max_age_h: int = Field(default=36, ge=1, le=24 * 30)
     # Probe-yield drift, PROBE_YIELD_DEGRADED (docs/12 §5).
     yield_recent_days: int = Field(default=7, ge=1, le=90)
     yield_baseline_days: int = Field(default=28, ge=1, le=365)
@@ -293,8 +304,20 @@ class Settings(BaseSettings):
         return timedelta(minutes=self.login_window_min)
 
     @property
+    def session_sweep_grace(self) -> timedelta:
+        return timedelta(seconds=self.session_sweep_grace_s)
+
+    @property
     def outbox_retention(self) -> timedelta:
         return timedelta(hours=self.outbox_retention_h)
+
+    @property
+    def alert_outbox_lag(self) -> timedelta:
+        return timedelta(seconds=self.alert_outbox_lag_s)
+
+    @property
+    def alert_backup_max_age(self) -> timedelta:
+        return timedelta(hours=self.alert_backup_max_age_h)
 
     @property
     def idempotency_retention(self) -> timedelta:

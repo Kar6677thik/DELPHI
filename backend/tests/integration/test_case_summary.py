@@ -137,7 +137,8 @@ def test_a_new_record_makes_the_summary_pending_and_the_old_job_writes_nothing(
     job = CaseSummaryJob(env.sessions, _templates(env), env.clock)
     assert job(stale) == {"written": False}
     assert _pack(client, case)["summary"]["status"] == "PENDING"
-    _, newer = _summary_jobs(env)
+    # Both jobs share the fixed clock's time, so the newer is told apart by id, not by order.
+    [newer] = [j for j in _summary_jobs(env) if j.id != stale.job.id]
     assert len(newer.params["record_ids"]) == 2
     assert job(_claim(env)) == {"written": True, "source": "TEMPLATE"}
     assert _pack(client, case)["summary"]["status"] == "READY"

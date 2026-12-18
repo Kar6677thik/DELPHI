@@ -13,14 +13,19 @@ export const CASE_PAGE_SIZE = 50;
 
 /**
  * The case queue (docs/16 `GET /cases`) in the chosen order, optionally only one campaign's
- * cases, a page at a time: "Load more" follows `next_cursor`, so no case is out of reach.
+ * cases or only those past their SLA (the server decides which, #529), a page at a time: "Load more" follows `next_cursor`, so no case is out of reach.
  */
-export function useCases(sort: CaseSort = 'sla_due_at', campaignId: string | null = null) {
+export function useCases(
+  sort: CaseSort = 'sla_due_at',
+  campaignId: string | null = null,
+  breachedOnly = false,
+) {
   return useInfiniteQuery({
-    queryKey: [...CASES_QUERY_KEY, sort, campaignId],
+    queryKey: [...CASES_QUERY_KEY, sort, campaignId, breachedOnly],
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ sort, limit: String(CASE_PAGE_SIZE) });
       if (campaignId !== null) params.set('campaign_id', campaignId);
+      if (breachedOnly) params.set('sla_breached', 'true');
       if (pageParam) params.set('cursor', pageParam);
       return getJson<CasePage>(`/cases?${params.toString()}`);
     },

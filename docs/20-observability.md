@@ -85,9 +85,11 @@ minutes; LLM fallback rate > 50% over the last 20 calls; `PROBE_YIELD_DEGRADED`;
 - `JOB_FAILURES`: FAILED jobs that finished in the last hour;
 - `JOBS_QUEUED`: QUEUED jobs whose `run_after` is more than 10 minutes ago;
 - `LLM_FALLBACK`: more than half of the last 20 `llm_calls` rows are template rows while a model provider is in use (template mode alone raises nothing);
-- `PROBE_YIELD_DEGRADED` (#356): the sources whose probe yield is degraded on the clock's UTC day, from `probe_yield_daily` (doc 12 §5). It is computed by `delphi.learning`, which the platform doesn't import, so the metrics route adds it.
+- `PROBE_YIELD_DEGRADED` (#356): the sources whose probe yield is degraded on the clock's UTC day, from `probe_yield_daily` (doc 12 §5). It is computed by `delphi.learning`, which the platform doesn't import, so the metrics route adds it;
+- `BACKUP_AGE` (#528): the latest `SUCCEEDED` row of `ops_backup_runs` finished more than `DELPHI_ALERT_BACKUP_MAX_AGE_H` (36) hours ago, or there is none. A `FAILED` run does not reset the age. The backup CronJob writes the rows (doc 23 §8);
+- `SSE_OUTBOX_LAG` (#528): the oldest `outbox_events` row after the event hub's position (the last id the api process's listener has read, doc 04 §5.5) is older than `DELPHI_ALERT_OUTBOX_LAG_S` (30) seconds. Its count is the events waiting. Before the listener's first read there is no position, and nothing is raised.
 
-The backup age (it needs `ops_backup_runs`) and the outbox lag (it needs the publisher's position) are listed as `alerts_not_tracked`, so a quiet banner is not read as all-clear.
+`alerts_not_tracked` lists the alerts the process cannot measure, so a quiet banner is not read as all-clear. A served api measures every one, so it is empty; an app built without an event hub (tests, contract generation) lists `SSE_OUTBOX_LAG`.
 
 ## 5. Deployment verification
 

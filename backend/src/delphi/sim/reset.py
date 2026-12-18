@@ -157,6 +157,7 @@ KEPT_TABLES: frozenset[str] = frozenset(
         "delphi.jobs",
         "delphi.llm_calls",
         "delphi.model_artifacts",
+        "delphi.ops_backup_runs",  # the backup job's runs (#528)
         "delphi.outbox_events",
         "delphi.users",
         "sim_truth.persona_manifests",

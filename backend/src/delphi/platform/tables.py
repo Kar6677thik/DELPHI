@@ -55,6 +55,17 @@ outbox_events = Table(
     Column("at", DateTime(timezone=True), nullable=False),
 )
 
+# Migration 0037 (#528): one row per run of the backup CronJob, which writes it (docs/23 §8).
+ops_backup_runs = Table(
+    "ops_backup_runs",
+    metadata,
+    Column("id", BigInteger, primary_key=True),
+    Column("finished_at", DateTime(timezone=True), nullable=False),
+    Column("file_name", Text),
+    Column("size_bytes", BigInteger),
+    Column("status", Text, nullable=False),
+)
+
 idempotency_keys = Table(
     "idempotency_keys",
     metadata,

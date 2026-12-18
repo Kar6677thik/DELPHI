@@ -8,6 +8,7 @@ session row and its probe runs are committed"), so a session can be resumed betw
 - ``passive``    step 4:   every eligible passive probe in parallel, updates in KB order
 - ``plan``       steps 5–6, 8: plan the next active probe (a PENDING probe run) or decide
 - ``fail_safe``  any step's unrecoverable error → HOLD_FOR_REVIEW / ENGINE_ERROR (FR-GDN-13)
+- ``expire``     step 8 for a session nobody drives any more (``SESSION_TIMEOUT_SWEEP``, #513)
 
 Issuing an active probe and recording its response, timeouts and cancel come with #94 part 3;
 running the steps as one asyncio task per session, and resuming them, with #95.
@@ -29,6 +30,7 @@ from uuid import UUID
 
 import numpy as np
 from sqlalchemy import Connection, distinct, func, select, update
+from sqlalchemy.exc import OperationalError
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.engine.belief import kl_bits
@@ -89,6 +91,7 @@ from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.events import EventType, publish
+from delphi.platform.locks import CHASE_WRITE_LOCK_KEY
 from delphi.platform.logging import get_logger
 from delphi.probes.api import (
     GUARDIAN_CLASSIFIERS,
@@ -566,16 +569,27 @@ class GuardianService:
         return outcome[0] if outcome else Decided(decided)
 
     def fail_safe(
-        self, session_id: UUID, error: BaseException, *, unless_moved_on: bool = False
+        self,
+        session_id: UUID,
+        error: BaseException,
+        *,
+        unless_moved_on: bool = False,
+        enter: Callable[[Session], None] | None = None,
     ) -> GuardianSessionRecord:
         """FR-GDN-13: an unrecoverable error decides HOLD_FOR_REVIEW with terminal_reason
         ENGINE_ERROR, in a fresh transaction, without running the engine. A finished session is
         left as it is. With ``unless_moved_on`` (a failure while building the prior), so is one
         that is no longer CREATED with a null prior: another caller finished its start (#418).
-        The check reads the row under the lock the decision is taken under."""
+        The check reads the row under the lock the decision is taken under.
+
+        ``enter`` is the sweep's: it opens each transaction here as it did the failed one. When it
+        can't, or on a database timeout, its error is raised and the session waits for the next
+        sweep."""
         log.error("guardian.engine_error", session_id=str(session_id), exc_info=error)
         try:
             with self._sessions.begin() as s:
+                if enter is not None:
+                    enter(s)
                 current = _reload(s, session_id)
                 if current.status in DONE:
                     return current
@@ -587,11 +601,15 @@ class GuardianService:
                     s, ctx, ctx.belief, TerminalReason.ENGINE_ERROR, decision="HOLD_FOR_REVIEW"
                 )
         except Exception as again:
+            if enter is not None and isinstance(again, _Postponed | OperationalError):
+                raise
             # The full fail-safe failed too (e.g. the bank or the case step). End the session
             # anyway, so nothing resumes it into a loop; the payment and the case are left to
             # an operator (the error is logged and audited).
             log.critical("guardian.fail_safe_failed", session_id=str(session_id), exc_info=again)
             with self._sessions.begin() as s:
+                if enter is not None:
+                    enter(s)
                 row = s.execute(
                     select(guardian_sessions)
                     .where(guardian_sessions.c.id == session_id)
@@ -622,6 +640,9 @@ class GuardianService:
                     entity_id=str(session_id),
                     payload={"error": type(again).__name__},
                 )
+                # The session changed, so the monitor reads it again. Not ``…DECIDED``: no payment
+                # was held and no case was opened.
+                publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(session_id), _event(decided))
                 return decided
 
     # ------------------------------------------------------------------ active probes (step 7)
@@ -760,26 +781,106 @@ class GuardianService:
             run = _awaited_run(s, ctx, probe_run_id)
             if self._clock.now() < datetime.fromisoformat(run.raw_response["deadline_at"]):
                 raise _wrong_state(f"Probe run {probe_run_id} is still within its deadline.")
-            raw = dict(run.raw_response) | {"timed_out": True}
-            if run.probe_key in STEP_UPS:
-                obs = timed_out_observation(run.probe_key, int(raw.get("otp_attempts", 0)))
-                outcome = GUARDIAN_CLASSIFIERS[run.probe_key].classify(
-                    obs, ctx.version.kb.config.classifiers
-                )
-                return self._finish_run(s, ctx, probe_run_id, raw, outcome)
-            s.execute(
-                update(probe_runs)
-                .where(probe_runs.c.id == probe_run_id)
-                .values(
-                    status=ProbeRunStatus.TIMED_OUT.value,
-                    raw_response=raw,
-                    posterior_after=ctx.as_dict(ctx.belief),
-                    completed_at=self._clock.now(),
-                )
-            )
-            return self._back_to_planning(s, ctx, ctx.belief)
+            return self._time_out(s, ctx, run)
 
         return self._guarded(_session_of(self._sessions, probe_run_id), step)
+
+    def _time_out(
+        self, s: Session, ctx: _Context, run: Any, *, announce: bool = True
+    ) -> GuardianSessionRecord:
+        """Close an awaited run whose deadline has passed, and go back to PLANNING. Without
+        ``announce`` no event is published: the caller decides the session in this transaction."""
+        raw = dict(run.raw_response) | {"timed_out": True}
+        if run.probe_key in STEP_UPS:
+            obs = timed_out_observation(run.probe_key, int(raw.get("otp_attempts", 0)))
+            outcome = GUARDIAN_CLASSIFIERS[run.probe_key].classify(
+                obs, ctx.version.kb.config.classifiers
+            )
+            return self._finish_run(s, ctx, run.id, raw, outcome, announce=announce)
+        s.execute(
+            update(probe_runs)
+            .where(probe_runs.c.id == run.id)
+            .values(
+                status=ProbeRunStatus.TIMED_OUT.value,
+                raw_response=raw,
+                posterior_after=ctx.as_dict(ctx.belief),
+                completed_at=self._clock.now(),
+            )
+        )
+        return self._back_to_planning(s, ctx, ctx.belief, announce=announce)
+
+    def max_duration(self, kb_version_id: int) -> timedelta:
+        """``session_max_duration_s`` of the KB version a session is pinned to."""
+        guardrails = self._pinned_kb(kb_version_id).config.guardrails
+        return timedelta(seconds=guardrails.session_max_duration_s)
+
+    def expire(
+        self, session_id: UUID, *, grace: timedelta, statement_timeout_ms: int
+    ) -> GuardianSessionRecord | None:
+        """Step 8 for a session whose process is gone (``SESSION_TIMEOUT_SWEEP``, docs/04 §5.4,
+        #513): end it as its own runner would have. A run still awaited is timed out, then the
+        session is decided on its belief with SESSION_TIMEOUT, in one transaction, so a crash
+        in between can't leave it half ended.
+
+        A live runner enforces both timeouts itself, within moments of their passing. So a
+        session more than ``grace`` past its maximum duration, with no awaited run less than
+        ``grace`` past its deadline, is taken as abandoned. If a runner holds it after all, the two
+        take turns on the row lock and the runner finds it decided.
+
+        None, with nothing written, when the session is finished, within its timeouts, or locked
+        by a step in progress, while a demo reset runs, or on a database timeout or deadlock:
+        the next sweep tries again. Without a prior there is no belief to decide on, so the
+        session is held for review, as a failed start is (#417). Any other error takes the
+        fail-safe, under the same limits (``_take_abandoned``), so a session that can't be decided
+        does not come back every 30 seconds."""
+
+        def enter(s: Session) -> None:
+            _take_abandoned(s, session_id, statement_timeout_ms)
+
+        try:
+            try:
+                return self._expire(session_id, grace, enter)
+            except (_Postponed, OperationalError):
+                raise
+            except Exception as exc:
+                return self.fail_safe(session_id, exc, enter=enter)
+        except _Postponed:
+            return None
+        except OperationalError as exc:
+            log.warning("guardian.expire_postponed", session_id=str(session_id), exc_info=exc)
+            return None
+
+    def _expire(
+        self, session_id: UUID, grace: timedelta, enter: Callable[[Session], None]
+    ) -> GuardianSessionRecord | None:
+        with self._sessions.begin() as s:
+            enter(s)
+            ctx = self._load(s, session_id)
+            now = self._clock.now()
+            limit = timedelta(seconds=ctx.version.kb.config.guardrails.session_max_duration_s)
+            if _session_age(s, ctx.record, now) <= limit + grace:
+                return None
+            awaited = s.execute(
+                select(probe_runs)
+                .where(
+                    probe_runs.c.session_id == session_id,
+                    probe_runs.c.status == ProbeRunStatus.AWAITING_CUSTOMER.value,
+                )
+                .with_for_update()
+            ).one_or_none()
+            if awaited is not None:
+                if now < datetime.fromisoformat(awaited.raw_response["deadline_at"]) + grace:
+                    return None
+                # Its event would take the outbox lock before the decision takes the audit
+                # lock: a ``start`` takes them the other way round, and could deadlock.
+                self._time_out(s, ctx, awaited, announce=False)
+                ctx = self._load(s, session_id)  # its belief and version have moved
+            log.warning("guardian.session_expired", session_id=str(session_id))
+            if ctx.prior_components["prior"] is None:
+                return self._decide(
+                    s, ctx, ctx.belief, TerminalReason.ENGINE_ERROR, decision="HOLD_FOR_REVIEW"
+                )
+            return self._decide(s, ctx, ctx.belief, TerminalReason.SESSION_TIMEOUT)
 
     def cancel(self, session_id: UUID) -> GuardianSessionRecord:
         """The customer cancelled (FR-GDN-07): the session ends CANCELLED_BY_CUSTOMER and the
@@ -799,6 +900,8 @@ class GuardianService:
         probe_run_id: UUID,
         raw: Mapping[str, Any],
         outcome: str,
+        *,
+        announce: bool = True,
     ) -> GuardianSessionRecord:
         before = ctx.belief
         after = observe(ctx.profile, before, _run_key(s, probe_run_id), outcome)
@@ -814,10 +917,10 @@ class GuardianService:
                 completed_at=self._clock.now(),
             )
         )
-        return self._back_to_planning(s, ctx, after)
+        return self._back_to_planning(s, ctx, after, announce=announce)
 
     def _back_to_planning(
-        self, s: Session, ctx: _Context, belief: np.ndarray
+        self, s: Session, ctx: _Context, belief: np.ndarray, *, announce: bool = True
     ) -> GuardianSessionRecord:
         current = self._write(
             s,
@@ -826,7 +929,8 @@ class GuardianService:
             posterior=ctx.as_dict(belief),
             risk_by_decision=_risks(ctx.profile, risk_by_decision(belief, ctx.losses())),
         )
-        publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(current.id), _event(current))
+        if announce:
+            publish(s, EventType.GUARDIAN_SESSION_UPDATED, str(current.id), _event(current))
         return current
 
     def _cancelled(self, s: Session, ctx: _Context) -> GuardianSessionRecord:
@@ -1120,6 +1224,33 @@ class GuardianService:
 # ---------------------------------------------------------------------- helpers
 
 
+class _Postponed(Exception):
+    """The sweep can't take this session now: the next one tries again."""
+
+
+def _take_abandoned(s: Session, session_id: UUID, statement_timeout_ms: int) -> None:
+    """Open one of ``expire``'s transactions: bound its statements, hold off a demo reset, and
+    lock the unfinished session. ``_Postponed`` when a reset runs, or when the session is
+    finished, deleted or locked by a step."""
+    s.execute(select(func.set_config("statement_timeout", str(statement_timeout_ms), True)))
+    # As ``bank.hold_off_reset``, but never waiting: the demo reset deletes these sessions and
+    # takes this lock before its table locks, so the two can't deadlock.
+    if not s.execute(
+        select(func.pg_try_advisory_xact_lock_shared(CHASE_WRITE_LOCK_KEY))
+    ).scalar_one():
+        raise _Postponed
+    free = s.execute(
+        select(guardian_sessions.c.id)
+        .where(
+            guardian_sessions.c.id == session_id,
+            guardian_sessions.c.status.not_in([d.value for d in DONE]),
+        )
+        .with_for_update(skip_locked=True)
+    ).one_or_none()
+    if free is None:
+        raise _Postponed
+
+
 def _moved_on(current: GuardianSessionRecord, prior: Any) -> bool:
     """Past the start: no longer CREATED, or its prior already built (ADR-0016 point 4)."""
     return current.status is not SessionStatus.CREATED or prior is not None
@@ -1276,7 +1407,9 @@ COOLING_OFF_KEY = "COOLING_OFF"
 
 def _session_age(s: Session, current: GuardianSessionRecord, now: datetime) -> timedelta:
     """The session's age for ``session_max_duration_s``, without the COOLING_OFF window
-    (docs/08 §2 step 7: that window does not count)."""
+    (docs/08 §2 step 7: that window does not count). A window ends at its deadline, even if nobody
+    closed it by then: the time after it counts, or a session abandoned in it would never grow
+    old. ``sweep.overdue_sessions`` computes the same in SQL."""
     pr = probe_runs.c
     windows = s.execute(
         select(pr.raw_response, pr.started_at, pr.completed_at).where(
@@ -1288,7 +1421,10 @@ def _session_age(s: Session, current: GuardianSessionRecord, now: datetime) -> t
     excluded = timedelta()
     for raw, started, completed in windows:
         issued = datetime.fromisoformat(raw["issued_at"]) if raw and "issued_at" in raw else started
-        excluded += (completed or now) - issued
+        deadline = (
+            datetime.fromisoformat(raw["deadline_at"]) if raw and "deadline_at" in raw else now
+        )
+        excluded += min(completed or now, deadline) - issued
     return now - current.started_at - excluded
 
 
