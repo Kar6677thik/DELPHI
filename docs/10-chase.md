@@ -140,7 +140,8 @@ calls with the moves, taint and mule scores it loads. The time-to-80%-out is FIF
 account's money, with the balance it held before the 30-day window leaving first. A credit still
 not 80% out counts with the time it has stayed so far (censored at now, a lower bound). The 80%
 boundary is compared in whole paise (remaining · 5 ≤ amount), so exactly 80% out counts as out. Observed
-times are time-scaled like the fallbacks, as "(all × time_scale)" says. Expected values are
+times are time-scaled like the fallbacks, as "(all × time_scale)" says (the factor is 1 until
+the DEMO time mode is built, TD-15). Expected values are
 rounded to the paisa. Ties in `net` are broken by ERV, then by account id, so the ranking is
 stable. The 30 days, the 80% and the 3-credit minimum are the definition above, not tunables.
 
