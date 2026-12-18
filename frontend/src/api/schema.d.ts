@@ -2092,6 +2092,7 @@ export interface components {
             draft_status: string | null;
             /** Suggested Name */
             suggested_name: string | null;
+            typology_description?: components["schemas"]["TypologyDescriptionView"] | null;
         };
         /**
          * ComplaintView
@@ -3783,6 +3784,22 @@ export interface components {
          * @enum {string}
          */
         TraceType: "CASE_OPENED" | "CASE_VIEWED" | "EVIDENCE_REQUESTED" | "EVIDENCE_VIEWED" | "NARRATIVE_EXPANDED" | "WCMM_VIEWED" | "DISPOSITION" | "DD_PACK_VIEWED";
+        /**
+         * TypologyDescriptionView
+         * @description ``LLM_TYPOLOGY_DESCRIPTION``'s suggestion for a cluster (docs/11 §2, docs/15 §1, #530):
+         *     the model's text (``LLM``, shown as AI-written) or the template's (``TEMPLATE``).
+         */
+        TypologyDescriptionView: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "LLM" | "TEMPLATE";
+        };
         /** UncertaintyView */
         UncertaintyView: {
             /** Records */

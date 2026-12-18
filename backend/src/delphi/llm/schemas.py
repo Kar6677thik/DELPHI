@@ -12,6 +12,7 @@ from delphi.llm.port import Purpose
 NARRATIVE_MAX_CHARS = 400
 SUMMARY_MAX_CHARS = 1_200
 VARIANT_MAX_CHARS = 300
+TYPOLOGY_NAME_MAX_CHARS = 80
 
 
 class _Out(BaseModel):
@@ -44,7 +45,7 @@ class QuestionVariants(_Out):
 
 
 class TypologyDescription(_Out):
-    name: str = Field(max_length=80)
+    name: str = Field(max_length=TYPOLOGY_NAME_MAX_CHARS)
     description: str = Field(max_length=SUMMARY_MAX_CHARS)
 
 

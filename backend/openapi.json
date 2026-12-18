@@ -5913,6 +5913,16 @@
               }
             ],
             "title": "Suggested Name"
+          },
+          "typology_description": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TypologyDescriptionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -10657,6 +10667,34 @@
           "DD_PACK_VIEWED"
         ],
         "title": "TraceType"
+      },
+      "TypologyDescriptionView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "LLM",
+              "TEMPLATE"
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "source"
+        ],
+        "title": "TypologyDescriptionView",
+        "description": "``LLM_TYPOLOGY_DESCRIPTION``'s suggestion for a cluster (docs/11 §2, docs/15 §1, #530):\nthe model's text (``LLM``, shown as AI-written) or the template's (``TEMPLATE``)."
       },
       "UncertaintyView": {
         "properties": {
