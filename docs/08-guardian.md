@@ -135,7 +135,7 @@ hide one), and the start fails as before only when there is none. Errors
 that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
 they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
-shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
+shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting (TD-15).
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the
 AUTOPLAY sessions that simulated customers answer. It exists only in a worker with the simulator's
 `delphi_sim` pool (`DELPHI_SIM_DATABASE_URL`), because the simulated customer reads ground truth.
