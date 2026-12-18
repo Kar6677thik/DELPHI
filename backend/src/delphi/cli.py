@@ -25,6 +25,7 @@ import uvicorn
 from alembic import command
 from pydantic import ValidationError
 from sqlalchemy import Engine, text
+from sqlalchemy.orm import Session
 
 from delphi.api.app import create_app
 from delphi.api.contract import OPENAPI_FILE, openapi_document
@@ -52,14 +53,14 @@ from delphi.kb.issues import KbValidationError
 from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
-from delphi.kb.store import active_version, ensure_kb_v1
+from delphi.kb.store import active_version, active_version_id, ensure_kb_v1
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import DriftConfig
 from delphi.learning.jobs import register_learning_jobs, restore_probe_yield_gauge
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
-from delphi.navigator.api import request_evidence
+from delphi.navigator.api import request_evidence, sample_case_gauges
 from delphi.navigator.campaign_store import Limits as CampaignLimits
 from delphi.navigator.jobs import register_navigator_jobs
 from delphi.navigator.reviews import SweepLimits
@@ -78,10 +79,15 @@ from delphi.platform.events import EventHub
 from delphi.platform.health import ExtraCheck
 from delphi.platform.jobs import JobRegistry
 from delphi.platform.logging import configure_logging, get_logger
-from delphi.platform.metrics import SSE_CLIENTS, metrics_server
+from delphi.platform.metrics import KB_ACTIVE_VERSION, SSE_CLIENTS, metrics_server
 from delphi.platform.settings import Settings, SettingsError, libpq_url, load_settings
 from delphi.platform.wiring import Platform, build_platform
-from delphi.platform.worker import build_registry, install_stop_handlers, run_worker
+from delphi.platform.worker import (
+    GaugeSampler,
+    build_registry,
+    install_stop_handlers,
+    run_worker,
+)
 from delphi.probes.api import (
     SimBeneficiaryIntel,
     SimPhoneRisk,
@@ -550,6 +556,28 @@ def worker_registry(
     return WorkerParts(registry, sim_engine, guardian, free_pool, orphans)
 
 
+def gauge_sampler(platform: Platform) -> GaugeSampler:
+    """The worker's database gauges (docs/20 §2, #526): the open cases and the ACTIVE KB."""
+
+    def sample(session: Session, now: datetime) -> Callable[[], None]:
+        publish_cases = sample_case_gauges(session, now)
+        version = active_version_id(session) or 0
+
+        def publish() -> None:
+            publish_cases()
+            KB_ACTIVE_VERSION.set(version)
+
+        return publish
+
+    return GaugeSampler(
+        platform.sessions,
+        platform.clock,
+        sample,
+        interval_s=platform.settings.metrics_sample_interval_s,
+        statement_timeout_ms=platform.settings.metrics_sample_statement_timeout_ms,
+    )
+
+
 def _outreach_recorder(platform: Platform) -> Callable[[UUID, str], None]:
     """A simulated outreach answer recorded as the case's evidence, as the app role (docs/09
     §3): the same evidence fetch an investigator's recorded result goes through."""
@@ -588,7 +616,7 @@ def _worker(settings: Settings) -> int:
             threading.Thread(
                 target=_on_stop, args=(stop, parts.guardian.stop), name="guardian-stop", daemon=True
             ).start()
-        run_worker(platform, stop, registry=parts.registry)
+        run_worker(platform, stop, registry=parts.registry, gauges=gauge_sampler(platform))
     finally:
         parts.close()
     return 0

@@ -36,6 +36,7 @@ from delphi.llm.validators import Validation, validate
 from delphi.platform.clock import Clock
 from delphi.platform.ids import uuid7
 from delphi.platform.logging import get_logger
+from delphi.platform.metrics import LLM_CALLS, LLM_TOKENS
 from delphi.platform.settings import Settings
 from delphi.platform.tables import llm_calls
 
@@ -158,6 +159,10 @@ class LlmService:
                     created_at=now,
                 )
             )
+        LLM_CALLS.labels(request.purpose.value, result.status.value, result.provider).inc()
+        if result.provider != TEMPLATE_PROVIDER:  # the template uses none
+            LLM_TOKENS.labels("input").inc(result.input_tokens or 0)
+            LLM_TOKENS.labels("output").inc(result.output_tokens or 0)
         return call_id
 
 

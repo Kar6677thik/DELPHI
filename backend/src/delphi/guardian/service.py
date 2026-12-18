@@ -20,6 +20,7 @@ payer's mule score (``with_payer_mule``, docs/06 §11). The LLM is never consult
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import Executor
 from dataclasses import asdict, dataclass, field
@@ -149,6 +150,7 @@ class PriorPort(Protocol):
 @dataclass(frozen=True, slots=True)
 class Decided:
     session: GuardianSessionRecord
+    planner_s: float | None = None  # the planner's time, if it ran (docs/20 §2); crosses a pool
 
 
 @dataclass(frozen=True, slots=True)
@@ -159,6 +161,7 @@ class NextProbe:
     probe_run_id: UUID
     probe_key: str
     plan: PlanResult | None  # None when an earlier call already chose it (a resume)
+    planner_s: float | None = None  # as ``Decided.planner_s``
 
 
 PlanOutcome = Decided | NextProbe
@@ -511,12 +514,14 @@ class GuardianService:
             runs = list_probe_runs(s, session_id)
             ran = tuple(r.probe_key for r in runs)
             active = sum(1 for r in runs if r.mode is ProbeMode.ACTIVE)
+            facts = self._facts(s, ctx)
+            planning = time.perf_counter()  # after the last read: the engine's time alone
             plan = plan_step(
                 ctx.profile,
                 ctx.belief,
                 amount_paise=ctx.payment.amount_paise,
                 vulnerable=ctx.vulnerable,
-                facts=self._facts(s, ctx),
+                facts=facts,
                 ran=ran,
                 active=active,
                 rng_seed=ctx.record.rng_seed,
@@ -524,9 +529,10 @@ class GuardianService:
                 # ENG-S1/S2, so the live story takes the path they pin.
                 explore=self._explore and ctx.payment.story is None,
             )
+            planner_s = time.perf_counter() - planning
             if plan.is_stop:
                 decided = self._decide(s, ctx, ctx.belief, stop_reason(plan), plan=plan)
-                outcome.append(Decided(decided))
+                outcome.append(Decided(decided, planner_s))
                 return decided
             src = ctx.profile.sources[plan.action]
             chosen = next(c for c in plan.candidates if c.source_key == plan.action)
@@ -556,7 +562,7 @@ class GuardianService:
                 },
             )
             # Adding a run leaves the session row as it was.
-            outcome.append(NextProbe(ctx.record, run.id, plan.action, plan))
+            outcome.append(NextProbe(ctx.record, run.id, plan.action, plan, planner_s))
             return ctx.record
 
         decided = self._guarded(session_id, step)

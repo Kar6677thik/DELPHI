@@ -18,11 +18,15 @@ The service's steps are synchronous (SQLAlchemy Core); the task runs them in thr
 event loop never blocks on the database. The passive phase is already async. Start and plan, the
 CPU-bound steps, go through ``GuardianSteps`` (ADR-0016): threads by default, or a pool of
 processes when ``DELPHI_GUARDIAN_POOL_WORKERS`` > 0.
+
+The Guardian's metrics (docs/20 §2, #526) are recorded here, never in a step: a step may run in a
+pool process that nobody scrapes, while the runner is in the process that serves ``/metrics``.
 """
 
 from __future__ import annotations
 
 import asyncio
+import time
 from collections.abc import Awaitable, Callable
 from concurrent.futures.process import BrokenProcessPool
 from dataclasses import dataclass, field
@@ -30,7 +34,7 @@ from datetime import datetime
 from typing import Protocol
 from uuid import UUID
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.guardian.service import (
@@ -47,6 +51,7 @@ from delphi.guardian.store import (
     Runner,
     SessionMode,
     SessionStatus,
+    TerminalReason,
     get_session,
     session_for_payment,
 )
@@ -54,8 +59,16 @@ from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.logging import get_logger
+from delphi.platform.metrics import (
+    GUARDIAN_PASSIVE_PHASE,
+    GUARDIAN_PLANNER,
+    GUARDIAN_SESSIONS,
+    PROBE_RUNS,
+)
 
 log = get_logger(__name__)
+
+NO_DECISION = "NONE"  # the metric's label for a session the customer cancelled
 
 
 class CustomerChannel(Protocol):
@@ -315,12 +328,27 @@ class SessionRunner:
         return record
 
     async def _finished(self, record: GuardianSessionRecord) -> None:
-        if self._on_finished is None:
-            return
+        if self._on_finished is not None:
+            try:
+                await self._on_finished(record)
+            except Exception as exc:  # telling the customer must never change the session
+                log.warning("guardian.on_finished_failed", session=str(record.id), exc_info=exc)
+        await self._count(record)
+
+    async def _count(self, record: GuardianSessionRecord) -> None:
+        """The ended session and its probe runs, by their final status. A failed read loses
+        only the count."""
+        reason = record.terminal_reason
+        GUARDIAN_SESSIONS.labels(
+            record.decision or NO_DECISION, reason.value if reason else NO_DECISION
+        ).inc()
+        if reason is TerminalReason.FAST_PATH:
+            return  # it ran no probe: the payment's POST does not wait for a read
         try:
-            await self._on_finished(record)
-        except Exception as exc:  # telling the customer must never change the session
-            log.warning("guardian.on_finished_failed", session=str(record.id), exc_info=exc)
+            for probe_key, status, runs in await _off_loop(lambda: self._run_counts(record.id)):
+                PROBE_RUNS.labels(probe_key, status).inc(runs)
+        except Exception as exc:
+            log.warning("guardian.probe_runs_not_counted", session=str(record.id), exc_info=exc)
 
     async def _drive(
         self, session_id: UUID, *, recover: bool, progress: _Progress
@@ -335,7 +363,9 @@ class SessionRunner:
                 continue
             try:
                 if current.status in (SessionStatus.CREATED, SessionStatus.PASSIVE_PROBING):
+                    started = time.perf_counter()
                     await self._service.passive(session_id, self._steps)
+                    GUARDIAN_PASSIVE_PHASE.observe(time.perf_counter() - started)
                 elif current.status is SessionStatus.PLANNING:
                     await self._plan_and_ask(session_id)
                 else:  # AWAITING_CUSTOMER: an answer, or the deadline
@@ -356,6 +386,8 @@ class SessionRunner:
 
     async def _plan_and_ask(self, session_id: UUID) -> None:
         step = await self._steps.plan(session_id)
+        if step.planner_s is not None:
+            GUARDIAN_PLANNER.observe(step.planner_s)
         if isinstance(step, Decided):
             return
         assert isinstance(step, NextProbe)
@@ -407,6 +439,16 @@ class SessionRunner:
         if current is None:
             raise NotFoundError(f"No Guardian session {session_id}.")
         return current
+
+    def _run_counts(self, session_id: UUID) -> list[tuple[str, str, int]]:
+        r = probe_runs.c
+        with self._sessions() as s:
+            rows = s.execute(
+                select(r.probe_key, r.status, func.count())
+                .where(r.session_id == session_id)
+                .group_by(r.probe_key, r.status)
+            ).all()
+        return [(key, status, int(n)) for key, status, n in rows]
 
     def _awaited(self, session_id: UUID) -> tuple[UUID, datetime] | None:
         with self._sessions() as s:
