@@ -106,7 +106,7 @@ def summary_payload(
     rows = {
         str(r.id): r
         for r in session.execute(
-            select(evidence_records).where(evidence_records.c.id.in_(map(UUID, record_ids)))
+            select(evidence_records).where(evidence_records.c.id.in_([UUID(i) for i in record_ids]))
         )
     }
     return {"records": [_record_payload(session, rows[i]) for i in record_ids]}
