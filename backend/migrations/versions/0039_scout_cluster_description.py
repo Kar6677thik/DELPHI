@@ -1,7 +1,7 @@
 """The suggested name and description of a Scout cluster (docs/11 §2, docs/15 §1, #530).
 
-Revision ID: 0038
-Revises: 0037
+Revision ID: 0039
+Revises: 0038
 Create Date: 2026-12-18
 
 A Scout run queues `LLM_TYPOLOGY_DESCRIPTION` for each candidate cluster. The job writes the
@@ -19,8 +19,8 @@ from __future__ import annotations
 
 from alembic import op
 
-revision = "0038"
-down_revision = "0037"
+revision = "0039"
+down_revision = "0038"
 branch_labels = None
 depends_on = None
 

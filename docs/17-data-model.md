@@ -221,7 +221,7 @@ scout_runs(id, job_id, started_at, finished_at, n_items, n_clusters, params json
 scout_clusters(id, run_id, size, member_refs jsonb, distinguishing_features jsonb,
                outcome_profile jsonb, created_at, described_name null, description null,
                description_source null)
-       -- 0038 (#530): LLM_TYPOLOGY_DESCRIPTION's suggestion; all three NULL or all set, with
+       -- 0039 (#530): LLM_TYPOLOGY_DESCRIPTION's suggestion; all three NULL or all set, with
        -- description_source LLM or TEMPLATE (a CHECK)
 typology_drafts(id, cluster_id null, status, revision int, spec jsonb, last_edited_by,
                 editors uuid[] (every user who ever saved a revision),
