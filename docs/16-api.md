@@ -92,7 +92,7 @@ monitor's "OTP would pass" line). Risks are whole paise; probabilities have 6 de
 
 | Method & path | Perm | Notes |
 |---|---|---|
-| GET `/cases` | `view` | filters `status, type, protocol, campaign_id, sla_breached`; sort `sla_due_at\|expected_loss\|opened_at` |
+| GET `/cases` | `view` | filters `status, type, protocol, campaign_id, sla_breached` (`true`: open and past its SLA now, as the items' `sla_breached` says; `false`: the others, disposed ones included; #529); sort `sla_due_at\|expected_loss\|opened_at` |
 | POST `/cases` | `case:write` | manual `ACCOUNT_REVIEW` creation `{account_id, reason}` |
 | GET `/cases/{id}` | `view` | `CaseView` (posterior, recommendation, risk_by_decision, next_best_evidence[], wcmm, evidence_records[], timeline[], dd_pack_complete, version) |
 | POST `/cases/{id}/evidence-requests` | `case:write` | `{source_key, refresh?: bool, outcome?, note?, simulate?: bool}`; `simulate` (only for `CUSTOMER_OUTREACH_CALL`) queues the simulated call and returns 202 with the case as it is; the record arrives over SSE `case.updated`. 503 `NOT_INITIALISED` when the deployment does not run the simulator (`DELPHI_SIMULATION_ENABLED` unset: no worker could place the call); an unknown case is still 404 and a disposed one 409. While a call is queued or running, asking again queues nothing; a call that ended without a record can be asked for again. → `CaseView` with `ETag`. `outcome` and `note` are the investigator's recorded result of `CUSTOMER_OUTREACH_CALL` (required for it, doc 09 §3). The same source again returns the current record unchanged unless `refresh` (doc 09 §3); 409 `INVALID_STATE_TRANSITION` once disposed; 422 for a source outside the case's profile or disabled in the case's KB version, and for `outcome`/`note` sent with any source other than `CUSTOMER_OUTREACH_CALL`. A refresh replaces the earlier observation in the posterior (doc 09 §3). Each `evidence_records[]` item: `{id, source_key, outcome, facts, record_refs, posterior_before, posterior_after, info_yield_bits, rank_at_request, net_value_at_request_paise, fetch_ms, requested_by, requested_at, narrative, narrative_source}` |
@@ -107,7 +107,7 @@ monitor's "OTP would pass" line). Risks are whole paise; probabilities have 6 de
 #103. The list filters `status`, `type` and `protocol` and sorts by `sla_due_at` (soonest first)
 or `opened_at` (newest first), and by `expected_loss` (largest first, #208: the recommended
 decision's risk; a case stored without one sorts last); `campaign_id` filters the queue to one
-campaign (#107); an `sla_breached` filter is not there yet. A cursor is tied to its sort order. `CaseView` holds the
+campaign (#107). A cursor is tied to its sort order. `CaseView` holds the
 opening fields (posterior, prior components, leading hypothesis, amount, SLA and `sla_breached`,
 `version` with `ETag`); `recommended_decision` and `risk_by_decision` are stored when the case opens and after each evidence record, and again at disposition (#208).
 
@@ -115,7 +115,7 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 
 | Method & path | Perm | Notes |
 |---|---|---|
-| GET `/chase/operations` | `view` | list, filters `status` |
+| GET `/chase/operations` | `view` | the chases started, newest first; filter `status` (`OPEN\|CLOSED`); keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`, each item `{id, complaint_id, status, reported_at, reported_loss_paise, golden_hour_ends_at, last_traced_at, created_by, created_at, version}` (#529) |
 | GET `/chase/complaints` | `view` | `?victim_customer_id=&limit=` (1–200, default 50) → `[{id, victim_customer_id, channel, category, reported_at, payment_ids, operation_id}]`, newest first. `operation_id` is the newest chase started from the complaint, null until one is (doc 10 §8, #403) |
 | POST `/chase/operations` | `chase:write` | `{complaint_id}` or `{payment_ids:[]}` → `ChaseView` |
 | GET `/chase/operations/{id}` | `view` | `ChaseView` `{graph: {nodes, edges}, candidates[], liens[], tickets[], metrics, golden_hour_ends_at, max_liens_per_round}` |
@@ -134,8 +134,7 @@ running, the four writes answer 409 `INVALID_STATE_TRANSITION` to a new request 
 then checks: 409 if the job is still marked running, or it runs as usual if the job has
 finished. A replay of a stored key answers its stored fields, but its `graph` is read afresh:
 the operation's graph as it is now, empty if a reset has deleted the operation. Their
-`graph` is read after the write commits (#397, doc 10 §7). The list, `GET /chase/operations`,
-is not built yet.
+`graph` is read after the write commits (#397, doc 10 §7).
 
 ### Scout, typologies, KB
 

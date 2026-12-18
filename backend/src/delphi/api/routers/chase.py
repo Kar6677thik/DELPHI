@@ -18,6 +18,7 @@ payment's start does (#393): the reset locks its tables in name order, and a cha
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import datetime
 from http import HTTPStatus
@@ -31,10 +32,19 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import REPLAY_HEADER, IdempotencyKey, RawBody, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    invalid_cursor,
+    keyset_id,
+    keyset_time,
+)
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
 from delphi.chase.api import (
     CandidateSource,
+    ChaseStatus,
+    ChaseSummary,
     TracedOnly,
     account_banks,
     approve_liens,
@@ -45,6 +55,7 @@ from delphi.chase.api import (
     create_operation,
     liens,
     list_complaints,
+    list_operations,
     operation_graph,
     release_lien,
 )
@@ -337,6 +348,62 @@ def read_complaints(
         )
         for f in found
     ]
+
+
+class ChaseSummaryView(BaseModel):
+    """docs/16: one chase in the list. `GET /chase/operations/{id}` adds its graph, candidates,
+    liens and tickets."""
+
+    id: UUID
+    complaint_id: UUID | None
+    status: ChaseStatus
+    reported_at: datetime
+    reported_loss_paise: int
+    golden_hour_ends_at: datetime
+    last_traced_at: datetime
+    created_by: UUID | None
+    created_at: datetime
+    version: int
+
+
+class ChasePage(BaseModel):
+    items: list[ChaseSummaryView]
+    next_cursor: str | None
+
+
+MAX_LIMIT = 200  # docs/16 §1
+
+
+def _encode_cursor(last: ChaseSummary) -> str:
+    raw = json.dumps({"at": last.created_at.isoformat(), "id": str(last.id)})
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = decode_keyset(cursor)
+        return keyset_time(raw["at"]), keyset_id(raw)
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
+
+
+@router.get("/chase/operations")
+def read_chases(
+    request: Request,
+    _principal: Annotated[Principal, Depends(require(Permission.VIEW))],
+    status: Annotated[ChaseStatus | None, Query()] = None,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
+    cursor: Annotated[str | None, Query()] = None,
+) -> ChasePage:
+    """The chases started, newest first (docs/16, #529)."""
+    after = _decode_cursor(cursor) if cursor else None
+    with _platform(request).sessions() as session:
+        found = list_operations(session, limit=limit + 1, status=status, after=after)
+    page, more = found[:limit], len(found) > limit
+    return ChasePage(
+        items=[ChaseSummaryView.model_validate(f, from_attributes=True) for f in page],
+        next_cursor=_encode_cursor(page[-1]) if more and page else None,
+    )
 
 
 @router.get("/chase/operations/{operation_id}")
