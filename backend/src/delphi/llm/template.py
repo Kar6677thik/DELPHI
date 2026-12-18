@@ -20,6 +20,7 @@ from jinja2 import Environment, FileSystemLoader, StrictUndefined, select_autoes
 from delphi.llm.port import LlmRequest, LlmResult, LlmStatus, Purpose
 from delphi.llm.schemas import (
     SUMMARY_MAX_CHARS,
+    TYPOLOGY_NAME_MAX_CHARS,
     CaseSummary,
     EvidenceNarrative,
     TypologyDescription,
@@ -73,6 +74,17 @@ def _environment() -> Environment:
 _ENV = _environment()
 
 
+def fit_name(name: str, limit: int = TYPOLOGY_NAME_MAX_CHARS) -> str:
+    """A suggested name that fits the schema: one longer than ``limit`` is cut after its last
+    whole word (or list item) that fits, and ends with "…" (#530: a Scout template name lists
+    three features, which can be longer)."""
+    if len(name) <= limit:
+        return name
+    head = name[: limit - 1]
+    cut = max(head.rfind(", "), head.rfind(" "))
+    return (head[:cut] if cut > 0 else head).rstrip(" ,:") + "…"
+
+
 def render_narrative(payload: Mapping[str, Any]) -> str:
     """The evidence card's sentence for one evidence record (docs/15 §7)."""
     template = _ENV.get_template(f"EVIDENCE_NARRATIVE/{payload['source_key']}.j2")
@@ -119,7 +131,7 @@ class TemplateLlm:
                 .strip()
             )
             parsed = TypologyDescription(
-                name=str(payload["suggested_name"]), description=description
+                name=fit_name(str(payload["suggested_name"])), description=description
             )
         else:
             return LlmResult(LlmStatus.DISABLED, None, PROVIDER, None, error="no template")
