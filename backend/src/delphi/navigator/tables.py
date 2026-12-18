@@ -1,7 +1,7 @@
 """SQLAlchemy Core descriptions of ``delphi.cases`` (migration 0012),
 ``delphi.evidence_records`` (0013), ``delphi.police_alert_drafts`` (0014),
 ``delphi.trace_events`` (0015), the campaign tables (0022), ``delphi.review_sweep_failures``
-(0023) and ``delphi.case_summaries`` (0037, docs/17). The
+(0023) and ``delphi.case_summaries`` (0038, docs/17). The
 migrations are the source of truth for constraints; a test compares these columns with the
 migrated schema."""
 
