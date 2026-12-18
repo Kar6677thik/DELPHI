@@ -266,7 +266,9 @@ jobs(id, type, status (QUEUED|RUNNING|SUCCEEDED|FAILED|CANCELLED), params jsonb,
      created_by null, created_at, started_at null, finished_at null)
    idx (status, run_after); idx (type, finished_at) (migration 0020, the Scout auto-trigger's back-off)
 outbox_events(id bigint identity, type, entity_id, payload jsonb, at)   idx (at)
-ops_backup_runs(id bigint identity, finished_at, file_name, size_bytes, status)  -- written by the backup CronJob
+ops_backup_runs(id bigint identity, finished_at default now(), file_name null, size_bytes null,
+                status (SUCCEEDED|FAILED))   -- migration 0037 (#528); written by the backup CronJob
+                (doc 23 §8), read by the Overview's BACKUP_AGE alert (doc 20 §4); kept by the demo reset
 llm_calls(id, purpose, provider, model null, prompt_version, request_redacted jsonb null,
           response jsonb null, status, validation jsonb, input_tokens, output_tokens, latency_ms,
           created_at)   -- migration 0008; one row per attempt, the model's and the template's
