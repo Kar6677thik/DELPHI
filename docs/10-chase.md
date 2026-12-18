@@ -295,6 +295,16 @@ today:
   approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
 
+**Closing and releasing (#519).** With `chase:write`, the screen also offers:
+- **"Close the chase"**, while the operation is OPEN (§5 step 7). It asks for confirmation, saying
+  what stops (tracing and approvals) and what does not (placed liens, tickets already sent);
+- **"Release"** on a PLACED lien, of a closed operation too. It needs a reason, and says the amount
+  that can move again before it sends.
+
+A retry of an unanswered action reuses its idempotency key. A refusal (409) shows its message and
+the operation is read again; the message stays even when the re-read shows the lien already
+released or the chase already closed.
+
 The screen re-reads the operation on `chase.updated` and `chase.lien.updated`.
 
 **The graph's data (#115, part 2).** Every trace and re-trace stores its taint flows
