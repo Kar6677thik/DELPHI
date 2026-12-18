@@ -665,6 +665,31 @@ def current_metrics(session: Session, op: Any) -> dict[str, Any]:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class GoldenHour:
+    """One chase's golden hour: its recovery ratio, and whether the hour is still running."""
+
+    recovery_ratio: float
+    running: bool
+
+
+def last_golden_hour(session: Session, now: datetime) -> GoldenHour | None:
+    """The golden hour of the chase started last, for the Overview (docs/22 §7, #527); None
+    when there is no chase. An open chase counts: its ratio is what has been recovered so far.
+    Computed from the liens, since the stored metrics are written only when the operation is
+    re-traced, settled or closed."""
+    c = chase_operations.c
+    op = session.execute(
+        select(chase_operations).order_by(c.created_at.desc(), c.id.desc()).limit(1)
+    ).one_or_none()
+    if op is None:
+        return None
+    return GoldenHour(
+        recovery_ratio=float(current_metrics(session, op)["golden_hour_recovery_ratio"]),
+        running=now < op.golden_hour_ends_at,
+    )
+
+
 def due_for_retrace(session: Session, now: datetime, *, limit: int) -> list[Any]:
     """The OPEN operations last traced ``retrace_interval_min`` (their KB version's) ago or more,
     least recently traced first, at most ``limit``, locked; one another transaction holds is

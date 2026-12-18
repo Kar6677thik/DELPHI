@@ -3035,6 +3035,8 @@ export interface components {
             cases: components["schemas"]["CaseSummary"];
             /** Golden Hour Ratio */
             golden_hour_ratio: number | null;
+            /** Golden Hour Running */
+            golden_hour_running: boolean;
             /** Alerts */
             alerts: components["schemas"]["AlertView"][];
             /** Alerts Not Tracked */

@@ -252,3 +252,26 @@ def test_worker_stops_on_request_and_releases_the_pool() -> None:
     timer.start()
     run_worker(platform, stop, serve_health=False)  # returns once stop is set
     assert stop.is_set()
+
+
+def test_the_worker_samples_its_gauges_off_the_scheduler_loop() -> None:
+    """A slow sample must not hold up the scheduler's tick or its heartbeat (docs/20 §2, §3)."""
+    import threading
+    from unittest.mock import Mock
+
+    from delphi.platform.wiring import build_platform
+    from delphi.platform.worker import GaugeSampler, run_worker
+
+    settings = Settings(
+        database_url="postgresql://nobody:x@127.0.0.1:1/none", worker_poll_interval_s=0.01
+    )
+    stop = threading.Event()
+    on: list[str] = []
+
+    def run(_stop: threading.Event) -> None:
+        on.append(threading.current_thread().name)
+        stop.set()
+
+    gauges = Mock(spec=GaugeSampler, run=run)
+    run_worker(build_platform(settings, process="worker"), stop, serve_health=False, gauges=gauges)
+    assert on == ["gauges"]

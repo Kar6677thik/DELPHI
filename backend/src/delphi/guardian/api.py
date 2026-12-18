@@ -30,6 +30,7 @@ from delphi.guardian.procedure import (
 )
 from delphi.guardian.service import FAIRNESS_WINDOW, PriorPort
 from delphi.guardian.store import SessionMode, SessionStatus, TerminalReason
+from delphi.guardian.sweep import SweepConfig, register_guardian_jobs
 from delphi.guardian.views import (
     DecidedSession,
     SessionCursor,
@@ -70,6 +71,7 @@ __all__ = [
     "SessionResult",
     "SessionRow",
     "SessionStatus",
+    "SweepConfig",
     "TerminalReason",
     "WorkerGuardian",
     "attributed_sessions_query",
@@ -88,6 +90,7 @@ __all__ = [
     "outcomes_by_session",
     "plan_step",
     "probe_run_rows",
+    "register_guardian_jobs",
     "render_dd_pack_html",
     "run_session",
     "session_prior",
