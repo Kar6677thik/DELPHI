@@ -315,6 +315,8 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_CHASE_TICKETS_PER_RUN` | `200` | worker | doc 10 §5: CFCFRMS tickets `CHASE_RETRACE` settles per run, and operations it closes |
 | `DELPHI_CHASE_RETRACE_BATCH` / `DELPHI_CHASE_RETRACE_MAX_PER_RUN` | `10` / `50` | worker | doc 10 §5 step 5: open operations `CHASE_RETRACE` re-traces per transaction and per run |
 | `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` | `2000` | api | doc 10 §1 (#408): how long a chase start waits behind another start for the same complaint before it answers 409 with `Retry-After` |
+| `DELPHI_GUARDIAN_POOL_WORKERS` | `0` | api | ADR-0016 (#285): worker processes that run the Guardian's start and plan steps; `0` runs them on threads in the api process. NFR-02 needs `2`, with the api at 3 CPUs and about 1 GiB; the home server runs `0` (TD-14) |
+| `DELPHI_GUARDIAN_POOL_WARM_TIMEOUT_S` / `DELPHI_GUARDIAN_POOL_WARM_RETRY_S` / `DELPHI_GUARDIAN_POOL_SHUTDOWN_TIMEOUT_S` | `60` / `5` / `10` | api | ADR-0016 (#285): how long one start of a pool worker may take before `/ready` reports it failed, the least time between a failed start and the next, and how long shutdown waits for pool workers before terminating them |
 | `DELPHI_SECRET_KEY` | unset | api | Secret `delphi-app` (`openssl rand -hex 32`; 32 characters or more). Keys the Guardian's OTP digest (doc 08 §4). Required in `demo` wherever the Guardian runs; `dev` and `test` fall back to a fixed development key |
 | `DELPHI_OPE_BOOTSTRAP_RESAMPLES` / `DELPHI_OPE_MIN_ESS` / `DELPHI_OPE_MIN_SUPPORT_COVERAGE` | `1000` / `30` / `0.5` | worker | doc 12 §3: read by the learning runs once they land (#120); nothing reads them yet |
 | `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` | `0.02` | api | doc 12 §2: how much worse (nats) a learning candidate's held-out log loss may be than its parent's before promoting it needs an override reason (#120) |
@@ -332,8 +334,8 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `ANTHROPIC_API_KEY` | unset | api, worker | Secret `delphi-app` (#3). Never logged |
 | `DELPHI_BOOTSTRAP_ADMIN_USERNAME` / `DELPHI_BOOTSTRAP_ADMIN_PASSWORD` | unset | api | Secret `delphi-app`. Required only while `users` is empty: the api then creates this ADMIN, or exits with code 2 if they are unset (doc 19 §2) |
 
-Later milestones add their settings to this table (`DELPHI_LLM_*`, `DELPHI_TIME_MODE`) together
-with the code that reads them.
+New settings join this table together with the code that reads them. `DELPHI_TIME_MODE`
+(doc 07) is not a setting: time runs REAL everywhere (TD-15).
 
 ## 5. Public exposure
 
