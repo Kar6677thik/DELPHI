@@ -19,6 +19,7 @@ from delphi.kb.model import KnowledgeBase
 from delphi.platform.clock import SystemClock
 from delphi.platform.db import make_session_factory
 from delphi.platform.jobs import JobType
+from delphi.platform.scheduler import SCHEDULE
 from delphi.platform.settings import Settings, SettingsError
 from delphi.platform.wiring import Platform
 from delphi.probes.registry import CLASSIFIER_NAMES
@@ -74,6 +75,26 @@ def test_the_worker_registers_generate_dataset_only_with_its_sim_pool() -> None:
     finally:
         assert parts.sim_engine is not None
         parts.close()  # never started: closing is still safe
+
+
+def test_every_scheduled_job_has_a_handler() -> None:
+    """#513: the scheduler skips a type without a handler, and nothing reports it. Only the
+    simulator's jobs may be missing, in a worker without the simulator."""
+    simulated = {JobType.SIM_TICK, JobType.LABEL_DELIVERY, JobType.BACKGROUND_PRUNE}
+    scheduled = {r.job_type for r in SCHEDULE}
+    parts = worker_registry(_platform())
+    try:
+        assert scheduled - parts.registry.handlers.keys() == simulated
+    finally:
+        parts.close()
+    parts = worker_registry(
+        _platform(sim_database_url=URL.replace("app", "sim"), simulation_enabled=True),
+        kb_source=lambda _: _repo_kb(),
+    )
+    try:
+        assert scheduled <= parts.registry.handlers.keys()
+    finally:
+        parts.close()
 
 
 def test_a_simulating_worker_submits_orphaned_background_payments() -> None:
