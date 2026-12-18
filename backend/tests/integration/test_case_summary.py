@@ -5,11 +5,13 @@ job never blocks the pack."""
 
 from __future__ import annotations
 
+import threading
+import time
 from typing import Any
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import select, text, update
 
 from delphi.api.security import Principal
 from delphi.llm.service import Generated, LlmService
@@ -20,6 +22,7 @@ from delphi.navigator.tables import case_summaries
 from delphi.platform.jobs import JobContext, JobQueue, JobStatus, JobType, jobs
 from delphi.platform.tables import llm_calls, outbox_events
 
+from ._db import OWN_DATABASE
 from .test_cases import (  # noqa: F401 - pytest fixtures
     BROWSER,
     _held_case,
@@ -186,3 +189,51 @@ def test_a_case_without_evidence_has_no_summary_and_queues_nothing(
     case = _held_case(env)
     assert "summary" not in _pack(client, case)
     assert _summary_jobs(env) == []
+
+
+def _waits_on(e: Env, relation: str, timeout_s: float = 10.0) -> bool:
+    """Whether a session of this database waits for a lock on ``relation`` in time."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        with e.owner.connect() as conn:
+            waiting = conn.execute(
+                text(
+                    f"SELECT count(*) FROM pg_locks WHERE {OWN_DATABASE} AND locktype = 'relation'"
+                    f" AND NOT granted AND relation = '{relation}'::regclass"
+                )
+            ).scalar_one()
+        if waiting:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_the_job_waits_for_a_demo_reset_instead_of_deadlocking(
+    env: Env,  # noqa: F811 - the imported fixture
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """#547 review: the demo reset locks its tables in name order, `case_summaries` before
+    `cases`. The job takes `case_summaries` before the case row too, so a reset that holds the
+    first can still take the second, and the job writes once the reset ends."""
+    client, _ = writer
+    case = _held_case(env)
+    _fetch(client, case, "ACCOUNT_PROFILE")
+    _pack(client, case)
+    ctx = _claim(env)
+    job = CaseSummaryJob(env.sessions, _templates(env), env.clock)
+    holder = env.owner.connect()
+    tx = holder.begin()
+    holder.execute(text("LOCK TABLE delphi.case_summaries IN EXCLUSIVE MODE"))  # the reset's
+    done: list[Any] = []
+    worker = threading.Thread(target=lambda: done.append(job(ctx)))
+    worker.start()
+    try:
+        assert _waits_on(env, "delphi.case_summaries")
+        # The reset's next lock: the job holds nothing on `cases`, so it is granted at once.
+        holder.execute(text("SET LOCAL lock_timeout = '5s'"))
+        holder.execute(text("LOCK TABLE delphi.cases IN EXCLUSIVE MODE"))
+        tx.commit()
+    finally:
+        holder.close()
+        worker.join(timeout=30)
+    assert done == [{"written": True, "source": "TEMPLATE"}]
