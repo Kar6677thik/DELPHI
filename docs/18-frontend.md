@@ -195,7 +195,8 @@ says so and links to the one that took its cases.
 - `campaign.updated` refreshes the campaign queries and the case queue (its campaign column).
 
 **M5 case queue and Navigator console (#105):** `/cases` gains an order control (soonest SLA,
-highest expected loss or newest, `GET /cases?sort=`) and an "Expected loss" column: the loss of
+highest expected loss or newest, `GET /cases?sort=`), a "Past SLA only" checkbox
+(`sla_breached=true`: the server decides which, #529) and an "Expected loss" column: the loss of
 the case's `recommended_decision` in its `risk_by_decision`, which the backend stores from the
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and

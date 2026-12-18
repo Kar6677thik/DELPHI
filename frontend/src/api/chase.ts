@@ -62,6 +62,43 @@ export function useApproveLiens(id: string) {
   });
 }
 
+/** Posts one action on a chase. The key is the caller's: a retry of the same action reuses it. */
+async function act(id: string, path: string, body: unknown, key: string): Promise<ChaseView> {
+  const response = await apiFetch(`/chase/operations/${encodeURIComponent(id)}/${path}`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+    body: JSON.stringify(body),
+  });
+  return (await response.json()) as ChaseView;
+}
+
+/** Close the chase by hand (docs/10 §5 step 7). Read again afterwards, like an approval. */
+export function useCloseChase(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (key: string) => act(id, 'close', {}, key),
+    onSettled: () => client.invalidateQueries({ queryKey: chaseQueryKey(id) }),
+  });
+}
+
+export interface LienRelease {
+  lienId: string;
+  reason: string;
+  key: string;
+}
+
+/** Release a placed lien, with the reason (docs/05 §6). Read again afterwards, as above. */
+export function useReleaseLien(id: string) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ lienId, reason, key }: LienRelease) => {
+      const body: Schemas['ReleaseLien'] = { reason };
+      return act(id, `liens/${encodeURIComponent(lienId)}/release`, body, key);
+    },
+    onSettled: () => client.invalidateQueries({ queryKey: chaseQueryKey(id) }),
+  });
+}
+
 /**
  * `POST /chase/operations` (docs/10 §1, FR-CHS-01): trace a complaint's money. Only a person
  * starts a chase (docs/10 §8). The key is the caller's, so a retry starts one operation.

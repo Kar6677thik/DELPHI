@@ -205,14 +205,17 @@ def read_cases(
     type: Annotated[CaseType | None, Query()] = None,
     protocol: Annotated[CaseProtocol | None, Query()] = None,
     campaign_id: Annotated[UUID | None, Query()] = None,
+    sla_breached: Annotated[bool | None, Query()] = None,
     sort: Annotated[CaseSort, Query()] = CaseSort.SLA_DUE_AT,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query()] = None,
 ) -> CasePage:
     """The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first
-    (``expected_loss``, #208), or newest first (``opened_at``)."""
+    (``expected_loss``, #208), or newest first (``opened_at``). ``sla_breached`` keeps only the
+    cases past their SLA now, or only the others (#529)."""
     after = _decode_cursor(cursor, sort) if cursor else None
     platform = _platform(request)
+    now = platform.clock.now()  # one instant for the filter and the items' `sla_breached`
     with platform.sessions() as session:
         records = list_cases(
             session,
@@ -223,10 +226,10 @@ def read_cases(
             case_type=type,
             protocol=protocol,
             campaign_id=campaign_id,
+            sla_breached=None if sla_breached is None else (sla_breached, now),
         )
         page, more = records[:limit], len(records) > limit
         names = _display_names(session, page)
-    now = platform.clock.now()
     return CasePage(
         items=[CaseView.of(r, now, names[r.kb_version_id]) for r in page],
         next_cursor=_encode_cursor(sort, page[-1]) if more and page else None,
