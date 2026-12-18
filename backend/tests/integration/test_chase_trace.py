@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -208,9 +207,7 @@ def test_any_step_size_gives_the_full_scan(
     assert traced.every_fraud is not None  # its equality is asserted inside
 
 
-@pytest.mark.skipif(
-    os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
-)
+@pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
 @pytest.mark.benchmark
 def test_nfr_04_on_the_demo_dataset(create_database: Callable[[], str], kb: KnowledgeBase) -> None:
     """NFR-04: a chase trace on the demo dataset takes 5 s or less."""
