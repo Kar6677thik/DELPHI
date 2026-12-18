@@ -147,8 +147,9 @@ running stack (`DELPHI_LOAD_URL`, `DELPHI_LOAD_USERNAME`, `DELPHI_LOAD_PASSWORD`
 - **Investigators:** 5 users opening the case queue and a case every 2–5 s, on a third session.
 - **Checked at the end**, with exit code 1 on a failure: Guardian create p95 ≤ 400 ms, no 5xx,
   the oldest QUEUED job younger than 60 s (sampled every 10 s), and the api's resident memory
-  growing < 10% (from `/metrics`). The planner's p95 isn't exported, so the planner benchmark
-  covers it. NFR-06's resource fit needs `kubectl top` on the cluster: the owner's server run.
+  growing < 10% (from `/metrics`). The planner's p95 isn't checked here: the planner
+  benchmark covers it, and `delphi_guardian_planner_seconds` exports it (#526). NFR-06's resource
+  fit needs `kubectl top` on the cluster: the owner's server run.
 - A payer waits for its response before the next payment, so a saturated stack is offered fewer
   than 20 sessions/s; the report gives the rate it sustained.
 

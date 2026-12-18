@@ -38,7 +38,7 @@ from delphi.navigator.evidence import (
     request_evidence,
     request_simulated_outreach,
 )
-from delphi.navigator.kpis import CaseKpis, case_kpis
+from delphi.navigator.kpis import CaseKpis, case_kpis, sample_case_gauges
 from delphi.navigator.police_alert import (
     AlertAction,
     AlertStatus,
@@ -130,6 +130,7 @@ __all__ = [
     "refresh_dd_pack_complete",
     "request_evidence",
     "request_simulated_outreach",
+    "sample_case_gauges",
     "shared_entities",
     "sort_value",
     "trace_analytics",
