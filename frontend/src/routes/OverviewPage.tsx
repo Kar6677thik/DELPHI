@@ -94,8 +94,13 @@ export function OverviewPage() {
 
       {summary.data && (
         <p className="mt-6 text-[12px] text-muted">
-          Not tracked yet:{' '}
-          {summary.data.alerts_not_tracked.map((c) => NOT_TRACKED[c] ?? humanise(c)).join(', ')}.
+          {summary.data.alerts_not_tracked.length > 0 && (
+            <>
+              Not tracked yet:{' '}
+              {summary.data.alerts_not_tracked.map((c) => NOT_TRACKED[c] ?? humanise(c)).join(', ')}
+              .{' '}
+            </>
+          )}
           The golden-hour ratio arrives with the Chase loop.
         </p>
       )}

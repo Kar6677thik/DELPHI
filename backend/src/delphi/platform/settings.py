@@ -211,6 +211,11 @@ class Settings(BaseSettings):
     # The worker's sampled gauges (docs/20 §2, #526): how often, and each statement's timeout.
     metrics_sample_interval_s: float = Field(default=15.0, ge=1, le=600)
     metrics_sample_statement_timeout_ms: int = Field(default=2_000, ge=100, le=60_000)
+    # The Overview's operations alerts (docs/20 §4, #528): SSE_OUTBOX_LAG when the oldest event
+    # the api's event hub has not read is older than this, and BACKUP_AGE when the last
+    # successful backup (`ops_backup_runs`) is older than this, or there is none.
+    alert_outbox_lag_s: int = Field(default=30, ge=1, le=3_600)
+    alert_backup_max_age_h: int = Field(default=36, ge=1, le=24 * 30)
     # Probe-yield drift, PROBE_YIELD_DEGRADED (docs/12 §5).
     yield_recent_days: int = Field(default=7, ge=1, le=90)
     yield_baseline_days: int = Field(default=28, ge=1, le=365)
@@ -295,6 +300,14 @@ class Settings(BaseSettings):
     @property
     def outbox_retention(self) -> timedelta:
         return timedelta(hours=self.outbox_retention_h)
+
+    @property
+    def alert_outbox_lag(self) -> timedelta:
+        return timedelta(seconds=self.alert_outbox_lag_s)
+
+    @property
+    def alert_backup_max_age(self) -> timedelta:
+        return timedelta(hours=self.alert_backup_max_age_h)
 
     @property
     def idempotency_retention(self) -> timedelta:
