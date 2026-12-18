@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from datetime import datetime
 from enum import StrEnum
 from typing import Any
@@ -28,6 +29,7 @@ from sqlalchemy.orm import Session
 from delphi.navigator.ddpack import AI, TEMPLATE
 from delphi.navigator.tables import case_summaries, cases, evidence_records
 from delphi.platform.clock import Clock
+from delphi.platform.ddpack import DdPack
 from delphi.platform.events import EventType, publish
 from delphi.platform.jobs import JobStatus, JobType, enqueue, requeue_failed
 from delphi.platform.logging import get_logger
@@ -103,6 +105,11 @@ def request_summary(session: Session, clock: Clock, case_id: UUID) -> dict[str, 
     except Exception:
         log.exception("navigator.case_summary_request_failed", case_id=str(case_id))
         return _view(SummaryStatus.UNAVAILABLE, UNAVAILABLE_NOTE)
+
+
+def with_summary(session: Session, clock: Clock, pack: DdPack) -> DdPack:
+    """The case's DD pack with its summary at the top (``request_summary``)."""
+    return replace(pack, summary=request_summary(session, clock, pack.subject_id))
 
 
 def _request(session: Session, clock: Clock, case_id: UUID) -> dict[str, Any] | None:

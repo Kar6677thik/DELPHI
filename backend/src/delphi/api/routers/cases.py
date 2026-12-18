@@ -12,7 +12,6 @@ from __future__ import annotations
 import base64
 import json
 from collections.abc import Mapping, Sequence
-from dataclasses import replace
 from datetime import datetime
 from http import HTTPStatus
 from typing import Annotated, Any
@@ -66,11 +65,11 @@ from delphi.navigator.api import (
     record_client_traces,
     record_trace,
     refresh_dd_pack_complete,
-    request_case_summary,
     request_evidence,
     request_simulated_outreach,
     sort_value,
     vulnerable_payer,
+    with_case_summary,
 )
 from delphi.navigator.api import (
     OUTREACH as OUTREACH_SOURCE,
@@ -662,7 +661,7 @@ def read_case_dd_pack(
         )
         pack = build_case_dd_pack(session, case_id, inherited)
         # The summary at the top (#530): queued here when missing, never blocking the pack.
-        pack = replace(pack, summary=request_case_summary(session, platform.clock, case_id))
+        pack = with_case_summary(session, platform.clock, pack)
         record_trace(
             session,
             case_id=case_id,
