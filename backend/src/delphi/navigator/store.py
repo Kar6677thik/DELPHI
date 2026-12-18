@@ -17,7 +17,19 @@ from enum import StrEnum
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import Connection, Float, Select, and_, cast, func, literal, null, or_, select
+from sqlalchemy import (
+    Connection,
+    Float,
+    Select,
+    and_,
+    cast,
+    func,
+    literal,
+    not_,
+    null,
+    or_,
+    select,
+)
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.exc import IntegrityError
@@ -345,9 +357,11 @@ def list_cases(
     case_type: CaseType | None = None,
     protocol: CaseProtocol | None = None,
     campaign_id: UUID | None = None,
+    sla_breached: tuple[bool, datetime] | None = None,
 ) -> list[CaseRecord]:
     """The case queue, keyset-paged: soonest SLA first, the largest expected loss first, or
-    newest first (docs/16 §1)."""
+    newest first (docs/16 §1). ``sla_breached`` keeps the cases that are (or are not) past their
+    SLA at the time given: open, and due then or before, as ``CaseView.sla_breached`` says."""
     key: Any
     if sort is CaseSort.SLA_DUE_AT:
         key, ascending = cases.c.sla_due_at, True
@@ -364,6 +378,11 @@ def list_cases(
         query = query.where(cases.c.protocol == protocol.value)
     if campaign_id is not None:
         query = query.where(cases.c.campaign_id == campaign_id)
+    if sla_breached is not None:
+        wanted, now = sla_breached
+        still_open = [s.value for s in CaseStatus if s is not CaseStatus.DISPOSED]
+        breached = and_(cases.c.status.in_(still_open), cases.c.sla_due_at <= now)
+        query = query.where(breached if wanted else not_(breached))
     if after is not None:
         if ascending:
             query = query.where(or_(key > after.at, and_(key == after.at, cases.c.id > after.id)))

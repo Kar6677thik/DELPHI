@@ -22,10 +22,15 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import datetime
 from types import FrameType
 from typing import Any
 
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session, sessionmaker
+
 from delphi.platform.audit import AuditVerifyJob
+from delphi.platform.clock import Clock
 from delphi.platform.jobs import (
     Job,
     JobContext,
@@ -177,6 +182,37 @@ def sample_queue_depth(queue: JobQueue) -> None:
         JOBS_QUEUED.labels(job_type.value).set(counts.get(job_type.value, 0))
 
 
+@dataclass(slots=True)
+class GaugeSampler:
+    """Sets gauges from the database (docs/20 §2, #526) every ``interval_s``, in a transaction
+    whose statements are cut off after ``statement_timeout_ms``. The composition root gives it the
+    feature modules' ``sample``, which reads and returns what sets the gauges: that runs only after
+    every read succeeded, so a failure is logged and leaves them all as they were."""
+
+    sessions: sessionmaker[Session]
+    clock: Clock
+    sample: Callable[[Session, datetime], Callable[[], None]]
+    interval_s: float
+    statement_timeout_ms: int
+
+    def run(self, stop: threading.Event) -> None:
+        """Sample until stopped. On a thread of its own, without a heartbeat: slow telemetry must
+        not hold up the scheduler, nor make the worker look unhealthy."""
+        while not stop.is_set():
+            self()
+            stop.wait(self.interval_s)
+
+    def __call__(self) -> None:
+        try:
+            with self.sessions.begin() as session:
+                timeout = str(self.statement_timeout_ms)
+                session.execute(select(func.set_config("statement_timeout", timeout, True)))
+                publish = self.sample(session, self.clock.now())
+            publish()
+        except Exception as exc:
+            log.warning("worker.gauges_not_sampled", exc_info=exc)
+
+
 def build_registry(platform: Platform) -> JobRegistry:
     """The job handlers this release ships. Feature modules add theirs as they land."""
     s = platform.settings
@@ -200,6 +236,7 @@ def run_worker(
     *,
     registry: JobRegistry | None = None,
     serve_health: bool = True,
+    gauges: GaugeSampler | None = None,
 ) -> None:
     s = platform.settings
     registry = registry or build_registry(platform)
@@ -249,6 +286,10 @@ def run_worker(
         )
         for name, step in loops
     ]
+    if gauges is not None:
+        threads.append(
+            threading.Thread(target=gauges.run, args=(stop,), name="gauges", daemon=True)
+        )
     server = (
         metrics_server(s.metrics_port, worker_health(heartbeats, s.version))
         if serve_health

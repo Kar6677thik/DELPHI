@@ -16,7 +16,7 @@ real LLM, fixed seeds.
 | Contract | pytest | `openapi.json` up to date; generated TS types up to date | every PR |
 | Architecture | import-linter | doc 04 §4.1 contracts | every PR |
 | Frontend unit | Vitest + Testing Library | components (HypothesisBar, CandidatesTable, MoneyText, forms) | every PR |
-| Slow | pytest `-m slow` with `DELPHI_RUN_SLOW=1` and PostgreSQL 16 | minutes-long acceptance checks, e.g. FR-SIM-02 (the `eval` profile's stats within ±10%) | nightly at 20:30 UTC and on demand (`.github/workflows/nightly.yml`), not on PRs |
+| Slow | pytest `-m slow` with `DELPHI_RUN_SLOW=1` and PostgreSQL 16 | minutes-long acceptance checks, e.g. FR-SIM-02 (the `eval` profile's stats within ±10%) | nightly at 20:30 UTC and on demand (`.github/workflows/nightly.yml`), not on PRs. The marker is what the nightly selects: a unit test fails if a test reads `DELPHI_RUN_SLOW` without it (#514) |
 | E2E | Playwright (Chromium) against the docker compose stack, `DELPHI_LLM_PROVIDER=template`, `test`+personas dataset | E2E-S1…S5, login/RBAC, demo reset, accessibility scan | PRs to `main` and `main` |
 | Load | Locust | §5 | M9 and before demos (manual) |
 | Smoke load | pytest `-m load` (`just smoke-load`) against a running stack | §5: NFR-02 for 2 minutes | M4 and on demand (manual), never in CI |
@@ -147,8 +147,9 @@ running stack (`DELPHI_LOAD_URL`, `DELPHI_LOAD_USERNAME`, `DELPHI_LOAD_PASSWORD`
 - **Investigators:** 5 users opening the case queue and a case every 2–5 s, on a third session.
 - **Checked at the end**, with exit code 1 on a failure: Guardian create p95 ≤ 400 ms, no 5xx,
   the oldest QUEUED job younger than 60 s (sampled every 10 s), and the api's resident memory
-  growing < 10% (from `/metrics`). The planner's p95 isn't exported, so the planner benchmark
-  covers it. NFR-06's resource fit needs `kubectl top` on the cluster: the owner's server run.
+  growing < 10% (from `/metrics`). The planner's p95 isn't checked here: the planner
+  benchmark covers it, and `delphi_guardian_planner_seconds` exports it (#526). NFR-06's resource
+  fit needs `kubectl top` on the cluster: the owner's server run.
 - A payer waits for its response before the next payment, so a saturated stack is offered fewer
   than 20 sessions/s; the report gives the rate it sustained.
 

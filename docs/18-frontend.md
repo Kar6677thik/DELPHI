@@ -129,8 +129,10 @@ candidate with its status now.
   and the clusters (`GET /scout/clusters`, newest first, 50 at a time with "Load more", so an
   older draft stays reachable): suggested name, size, the top three distinguishing features
   (cluster mean vs the rest), when it was found (the date in IST), and a link to its draft with
-  the draft's status. The run's own job is followed (`GET /jobs/{id}`) and the page says when it
-  ends. If the job can't be read (after the usual retries), following stops, and the page shows
+  the draft's status. Once `LLM_TYPOLOGY_DESCRIPTION` has written a cluster's suggestion
+  (#530), the name is its name, with its description labelled "AI-written" or "Template";
+  until then it is the run's template name. `scout.cluster.updated` refreshes the list. The
+  run's own job is followed (`GET /jobs/{id}`) and the page says when it ends. If the job can't be read (after the usual retries), following stops, and the page shows
   why and offers "Check again", which picks the following back up.
 - `/scout/drafts/:id` is the draft editor (doc 11 §3–4):
   - the display name, key, description, colour and open mass share. A colour nobody chose is
@@ -212,7 +214,8 @@ says so and links to the one that took its cases.
 - `campaign.updated` refreshes the campaign queries and the case queue (its campaign column).
 
 **M5 case queue and Navigator console (#105):** `/cases` gains an order control (soonest SLA,
-highest expected loss or newest, `GET /cases?sort=`) and an "Expected loss" column: the loss of
+highest expected loss or newest, `GET /cases?sort=`), a "Past SLA only" checkbox
+(`sla_breached=true`: the server decides which, #529) and an "Expected loss" column: the loss of
 the case's `recommended_decision` in its `risk_by_decision`, which the backend stores from the
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and
@@ -267,6 +270,9 @@ console unmounts. A failed send is dropped: analytics never block the console. T
 
 The console links to `/cases/:id/dd-pack`. That page reads `GET /cases/{id}/dd-pack` with field
 checks, which records `DD_PACK_VIEWED` on the server. It shows "Complete" or "Incomplete", then
+the case summary when the case has evidence (#530): its text labelled "AI-written summary" or
+"Template summary", each citation shown as its record's source, or the note that it is being
+written or could not be written. `case.updated` refetches it once written. Then come
 the nine sections in order: each with "Required" or "Optional" ("· missing" for an empty required
 one), its note, and its content as tables, lists and text, or "Not applicable". "Print or save as
 PDF" prints the page, with the app's navigation and the page's buttons left out of print. "Open
