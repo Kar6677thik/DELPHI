@@ -8363,6 +8363,10 @@
             ],
             "title": "Golden Hour Ratio"
           },
+          "golden_hour_running": {
+            "type": "boolean",
+            "title": "Golden Hour Running"
+          },
           "alerts": {
             "items": {
               "$ref": "#/components/schemas/AlertView"
@@ -8385,6 +8389,7 @@
           "guardian",
           "cases",
           "golden_hour_ratio",
+          "golden_hour_running",
           "alerts",
           "alerts_not_tracked"
         ],

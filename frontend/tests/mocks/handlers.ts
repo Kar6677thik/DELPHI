@@ -234,6 +234,7 @@ export const MOCK_SUMMARY: MetricsSummary = {
     median_hold_resolution_minutes: null,
   },
   golden_hour_ratio: null,
+  golden_hour_running: false,
   alerts: [],
   alerts_not_tracked: [],
 };
