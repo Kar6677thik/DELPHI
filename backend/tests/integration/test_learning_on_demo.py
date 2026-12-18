@@ -42,15 +42,22 @@ from sqlalchemy import Engine, func, select
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.cli import _guardian_service
+from delphi.engine import compile_profile
 from delphi.guardian.api import worker_guardian
 from delphi.guardian.store import SessionStatus
 from delphi.guardian.tables import guardian_sessions, probe_runs
 from delphi.kb.model import KnowledgeBase
-from delphi.kb.store import active_version, ensure_kb_v1
-from delphi.learning.dirichlet import LearningParams
+from delphi.kb.store import active_version, ensure_kb_v1, get_version
+from delphi.learning.dirichlet import LabelledSubject, LearningParams, log_loss, split_holdout
 from delphi.learning.drift import DriftConfig
 from delphi.learning.jobs import register_learning_jobs
-from delphi.learning.run import get_learning_run, request_learning_run
+from delphi.learning.run import (
+    GUARDIAN_PROFILE,
+    gather,
+    get_learning_run,
+    lineage,
+    request_learning_run,
+)
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
 from delphi.platform.jobs import JobQueue, JobRegistry, JobStatus, JobType, QueueConfig, enqueue
@@ -84,7 +91,7 @@ PROFILE = "demo"
 WORKER = "worker-1"
 # Background payments drawn; a draw that cannot become a payment makes none (docs/14 §8). At
 # docs/14 §4's rates about 1 in 90 is a fraud.
-N_DRAWS = 400
+N_DRAWS = 4_000
 # After the seed: room for an ATO's login and payee leads after the seed's marker.
 FIRST_PAYMENT_AFTER = timedelta(hours=1)
 BACKGROUND_EVERY = timedelta(seconds=20)  # generator.yaml demo_background.mean_interval_s
@@ -92,6 +99,7 @@ DECIDE_WITHIN_S = 120.0  # wall-clock seconds one session may take on a busy run
 # Below this many scored held-out subjects the comparison says little; the test fails rather
 # than pass on a handful.
 MIN_HELD_OUT = 30
+TOP_SUBJECTS, TOP_ROWS = 8, 10  # in the printed breakdown
 # docs/14 §7: the Guardian's decisions as the label model sees them.
 DECISION = {
     "RELEASE": PaymentDecision.RELEASED,
@@ -114,6 +122,7 @@ class Demo:
     platform: Platform
     registry: JobRegistry
     queue: JobQueue
+    params: LearningParams
 
     def run(self, job_type: JobType) -> Any:
         """Claim the queued job of ``job_type``, run it as the worker does; its result."""
@@ -137,6 +146,11 @@ def _demo(url: str, kb: KnowledgeBase) -> Demo:
     settings = Settings(database_url="postgresql://unused/db", migrations_dir=MIGRATIONS_DIR)
     with sessions.begin() as s:
         ensure_kb_v1(s, clock, kb)
+    params = LearningParams(
+        decay=settings.learning_decay,
+        max_ess=settings.learning_max_ess,
+        holdout_share=settings.learning_holdout_share,
+    )
     registry = JobRegistry()
     register_sim_jobs(registry, sim_engine=sim, clock=clock, kb=kb)
     register_sensing_jobs(
@@ -150,11 +164,7 @@ def _demo(url: str, kb: KnowledgeBase) -> Demo:
         registry,
         sessions=sessions,
         clock=clock,
-        params=LearningParams(
-            decay=settings.learning_decay,
-            max_ess=settings.learning_max_ess,
-            holdout_share=settings.learning_holdout_share,
-        ),
+        params=params,
         max_subjects=settings.learning_max_subjects,
         drift=DriftConfig.of(settings),
     )
@@ -166,9 +176,8 @@ def _demo(url: str, kb: KnowledgeBase) -> Demo:
         started_at=DEMO_CREATED_AT,
         migration_head=migration_head(MIGRATIONS_DIR),
     )
-    return Demo(
-        app, sim, clock, sessions, platform, registry, JobQueue(sessions, clock, QueueConfig())
-    )
+    queue = JobQueue(sessions, clock, QueueConfig())
+    return Demo(app, sim, clock, sessions, platform, registry, queue, params)
 
 
 def _wait_decided(sessions: sessionmaker[Session], session_id: UUID) -> Any:
@@ -177,7 +186,9 @@ def _wait_decided(sessions: sessionmaker[Session], session_id: UUID) -> Any:
     while True:
         with sessions() as s:
             row = s.execute(
-                select(g.id, g.status, g.decision, g.decided_at).where(g.id == session_id)
+                select(g.id, g.status, g.decision, g.terminal_reason, g.decided_at).where(
+                    g.id == session_id
+                )
             ).one()
         if row.status in TERMINAL:
             return row
@@ -188,7 +199,7 @@ def _wait_decided(sessions: sessionmaker[Session], session_id: UUID) -> Any:
 @dataclass
 class Decided:
     scenario: ScenarioType
-    session: Any  # the session's id, status, decision and decided_at
+    session: Any  # the session's id, status, decision, terminal reason and decided_at
 
 
 def _decide_background(demo: Demo, kb: KnowledgeBase) -> dict[UUID, Decided]:
@@ -297,6 +308,50 @@ def _summary(demo: Demo, decided: dict[UUID, Decided]) -> str:
     )
 
 
+def _breakdown(
+    gathered: list[LabelledSubject],
+    params: LearningParams,
+    parent: KnowledgeBase,
+    candidate: KnowledgeBase,
+    report: dict[str, Any],
+) -> str:
+    """Why the held-out loss moved: the rows that changed most, and the held-out subjects' loss
+    by label and the subjects it moved most, rebuilt from what the run read."""
+    usable = [s for s in gathered if s.hypothesis in parent.hypotheses]  # as the run does
+    _, held = split_holdout(usable, params.holdout_share)
+    profiles = (
+        compile_profile(parent, GUARDIAN_PROFILE),
+        compile_profile(candidate, GUARDIAN_PROFILE),
+    )
+    scored = []
+    for subject in held:
+        before, after = (log_loss([subject], lambda _s, p=p: p) for p in profiles)
+        assert before is not None and after is not None
+        scored.append((subject, before, after))
+    by_label: dict[str, list[tuple[float, float]]] = {}
+    for subject, before, after in scored:
+        by_label.setdefault(subject.hypothesis, []).append((before, after))
+    labels_part = ", ".join(
+        f"{h}: {len(v)} subjects, parent {sum(b for b, _ in v) / len(v):.5f},"
+        f" candidate {sum(a for _, a in v) / len(v):.5f}"
+        for h, v in sorted(by_label.items())
+    )
+    moved = sorted(scored, key=lambda t: -abs(t[2] - t[1]))[:TOP_SUBJECTS]
+    moved_part = "; ".join(
+        f"{s.hypothesis} {dict(s.observations)} parent {b:.4f} candidate {a:.4f}"
+        for s, b, a in moved
+    )
+    rows_part = "; ".join(
+        f"{r['source']}|{r['hypothesis']} +{r['observations_added']}:"
+        f" {[round(x, 3) for x in r['old_mean']]} -> {[round(x, 3) for x in r['new_mean']]}"
+        for r in report["top_rows"][:TOP_ROWS]
+    )
+    return (
+        f"held out by label: {labels_part}\n  moved most: {moved_part}\n"
+        f"  rows changed most: {rows_part}"
+    )
+
+
 @pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
 def test_a_learning_run_on_demo_does_not_worsen_the_held_out_log_loss(
     create_database: Callable[[], str], kb: KnowledgeBase, capsys: pytest.CaptureFixture[str]
@@ -318,13 +373,28 @@ def test_a_learning_run_on_demo_does_not_worsen_the_held_out_log_loss(
         decided = _decide_background(demo, active.kb)
         decided_at = time.monotonic()
         _label(demo, decided)
-        # 4. The learning run, requested as the API requests it.
+        # 4. The learning run, requested as the API requests it. What it will read, first, to
+        # explain its result.
+        with demo.sessions() as s:
+            gathered = [
+                g.subject
+                for g in gather(
+                    s,
+                    lineage(s, active),
+                    max_subjects=demo.platform.settings.learning_max_subjects,
+                    known_by=demo.clock.now(),
+                )
+            ]
         with demo.sessions.begin() as s:
             request_learning_run(s, demo.clock, idempotency_key="learn", created_by=None)
         result = demo.run(JobType.RUN_LEARNING)
         with demo.sessions() as s:
             run = get_learning_run(s, UUID(result["learning_run_id"]))
+            assert run is not None and run.candidate_kb_version_id is not None, result
+            candidate = get_version(s, run.candidate_kb_version_id)
+        assert candidate is not None
         summary = _summary(demo, decided)
+        why = _breakdown(gathered, demo.params, active.kb, candidate.kb, run.report)
     finally:
         demo.app.dispose()
         demo.sim.dispose()
@@ -340,9 +410,9 @@ def test_a_learning_run_on_demo_does_not_worsen_the_held_out_log_loss(
             f" held-out log loss parent {loss['parent']} candidate {loss['candidate']};"
             f" candidate KB v{run.candidate_kb_version_id};"
             f" seed+train {seeded_at - started:.0f}s, sessions {decided_at - seeded_at:.0f}s,"
-            f" total {time.monotonic() - started:.0f}s"
+            f" total {time.monotonic() - started:.0f}s;"
+            f" {len(gathered)} subjects gathered\n  {why}"
         )
-    assert run.candidate_kb_version_id is not None, "the run learned nothing"
     assert report["held_out"] >= MIN_HELD_OUT, report["held_out"]
     assert loss["parent"] is not None and loss["candidate"] is not None
     assert loss["candidate"] <= loss["parent"]
