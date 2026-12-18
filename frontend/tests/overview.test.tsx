@@ -68,6 +68,22 @@ describe('Overview', () => {
     ).toBeInTheDocument();
   });
 
+  it.each([
+    ['says so when there is no chase', null, false, '—', 'no chase yet'],
+    ["shows the last chase's golden-hour ratio", 0.6, false, '60%', 'last chase'],
+    ['marks the ratio while the golden hour runs', 0, true, '0%', 'last chase, so far'],
+  ])('%s', async (_name, golden_hour_ratio, golden_hour_running, value, note) => {
+    setMockSession('viewer');
+    server.use(
+      http.get('/api/v1/metrics/summary', () =>
+        HttpResponse.json({ ...BUSY, golden_hour_ratio, golden_hour_running }),
+      ),
+    );
+    renderApp('/');
+    const kpi = (await screen.findByText(note)).closest('div');
+    expect(kpi).toHaveTextContent(`Recovered in golden hour${value}${note}`);
+  });
+
   it('raises the docs/20 §4 alerts in a banner', async () => {
     setMockSession('viewer');
     server.use(
