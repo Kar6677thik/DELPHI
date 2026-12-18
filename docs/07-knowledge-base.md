@@ -344,6 +344,8 @@ simulated customers answer after their sampled latency in virtual time, so nothi
 interaction timeouts (`active_probe_response_timeout_s`, `session_max_duration_s`) are never
 scaled. `DELPHI_ENV` labels the logs and selects the shadow minimum (`demo`:
 `scout.shadow_min_sessions_demo`, doc 11 §6); `DELPHI_TIME_MODE` is the separate time switch.
+**Not built (TD-15, #517):** `DELPHI_TIME_MODE` is not a setting yet, so time runs REAL
+everywhere and the factor is always 1. The rule above is what the switch will do.
 
 Derived probe costs in KB v1 (₹): passive 0.05; OTP 32.50; BIOMETRIC 24.00; PURPOSE 26.00;
 each SPELL_BREAKER 157.50; COOLING_OFF 450.00; COLLECT_INTENT_CHECK 25.00.
