@@ -344,6 +344,75 @@ def learnable_sessions(
     ]
 
 
+@dataclass(frozen=True, slots=True)
+class FirstActiveProbe:
+    """A labelled, decided session's first active probe run, as off-policy evaluation reads it
+    (docs/12 §3): its KB version, its payment (whose label is the reward's truth) and the run's
+    logged columns."""
+
+    session_id: UUID
+    kb_version_id: int
+    payment_id: UUID
+    run: Mapping[str, Any]
+
+
+#: The ``probe_runs`` columns ``delphi.learning.ope.logged_probe`` reads.
+OPE_RUN_COLUMNS = (
+    "probe_key",
+    "status",
+    "selected_by",
+    "propensity",
+    "candidates",
+    "exploration_set",
+    "posterior_before",
+    "posterior_after",
+)
+
+
+def first_active_probes(
+    conn: Connection | Session, *, limit: int, known_by: datetime
+) -> list[FirstActiveProbe]:
+    """Up to ``limit`` decided sessions, newest first, whose payment has a label other than
+    UNEXPLAINED known by ``known_by``, each with its first active probe run (lowest ``seq``).
+    A session that ran no active probe is left out; the run's status and propensity are the
+    caller's to check (docs/12 §3)."""
+    g, pr, lb = guardian_sessions.c, probe_runs.c, labels.c
+    first = (
+        select(pr.session_id, func.min(pr.seq).label("seq"))
+        .where(pr.mode == "ACTIVE")
+        .group_by(pr.session_id)
+        .subquery()
+    )
+    query = (
+        select(
+            g.id,
+            g.kb_version_id,
+            g.payment_id,
+            *(pr[c] for c in OPE_RUN_COLUMNS),
+        )
+        .join(first, first.c.session_id == g.id)
+        .join(probe_runs, and_(pr.session_id == g.id, pr.seq == first.c.seq))
+        .where(
+            g.status == SessionStatus.DECIDED.value,
+            g.decided_at.is_not(None),
+            exists().where(
+                lb.subject_type == "PAYMENT",
+                lb.subject_id == g.payment_id,
+                lb.hypothesis_key != UNEXPLAINED,
+                lb.known_at <= known_by,
+            ),
+        )
+        .order_by(g.decided_at.desc(), g.id.desc())
+        .limit(limit)
+    )
+    return [
+        FirstActiveProbe(
+            r.id, r.kb_version_id, r.payment_id, {c: r._mapping[c] for c in OPE_RUN_COLUMNS}
+        )
+        for r in conn.execute(query)
+    ]
+
+
 def outcomes_by_session(
     conn: Connection | Session, session_ids: Sequence[UUID]
 ) -> dict[UUID, list[tuple[str, str]]]:
