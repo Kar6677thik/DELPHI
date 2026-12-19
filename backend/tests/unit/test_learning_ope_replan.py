@@ -1,4 +1,4 @@
-""""Greedy under candidate KB" (docs/12 §3, FR-LRN-03, #521): each logged context is re-planned
+""" "Greedy under candidate KB" (docs/12 §3, FR-LRN-03, #521): each logged context is re-planned
 with the KB a learning run learned, within the eligible set the run logged."""
 
 from __future__ import annotations

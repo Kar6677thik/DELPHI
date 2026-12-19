@@ -176,7 +176,9 @@ class _Replanner:
             ran,
         )
         if key not in self._seen:
-            self._seen[key] = self._plan(key[0], probe.amount_paise, probe.vulnerable, eligible, ran)
+            self._seen[key] = self._plan(
+                key[0], probe.amount_paise, probe.vulnerable, eligible, ran
+            )
         return self._seen[key]
 
     def _plan(

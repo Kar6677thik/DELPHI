@@ -538,6 +538,7 @@ def _ope(
     now: datetime,
     max_subjects: int,
     run_id: UUID,
+    *,
     candidate: KnowledgeBase,
 ) -> dict[str, Any]:
     def labels_of(payment_ids: Sequence[UUID]) -> dict[UUID, str]:
@@ -599,7 +600,7 @@ def run_learning(
     report: dict[str, Any] = {
         # docs/12 §3 (#521): built here, in the worker, so no request runs the bootstrap.
         **(
-            {"ope": _ope(session, ope, now, max_subjects, run_id, learned.kb)}
+            {"ope": _ope(session, ope, now, max_subjects, run_id, candidate=learned.kb)}
             if ope is not None
             else {}
         ),
