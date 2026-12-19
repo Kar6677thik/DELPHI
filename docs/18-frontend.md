@@ -225,7 +225,10 @@ the case's `recommended_decision` in its `risk_by_decision`, which the backend s
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and
 `/cases?campaign_id=` lists one campaign's cases (#107). The queue loads 50 at a time with
-"Load more", so every case of a large campaign can be reached. On both lists a failed "Load
+"Load more", so every case of a large campaign can be reached. With `case:write`,
+"Open an account review" opens a form (#518, `POST /cases`): the account's id and why it needs a
+review. Opening it goes to the new case's console. A refusal (an unknown or another bank's
+account, a review already open) shows its message and keeps what was typed. On both lists a failed "Load
 more" keeps the rows already loaded and shows the error beside the button, which stays to
 retry; only a failed first page replaces the list with the error. A polite live region
 announces the loaded count ("51 cases loaded, more to load.") without moving focus (#299).
