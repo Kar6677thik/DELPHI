@@ -36,6 +36,7 @@ from delphi.learning.api import promote_learning_candidate
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.settings import Environment
 from delphi.platform.wiring import Platform
+from delphi.probes.registry import CLASSIFIER_NAMES
 from delphi.scout.api import promote_draft, typology_drafts
 from delphi.sensing.api import model_hypotheses
 
@@ -229,6 +230,7 @@ def promote_kb_version(
                 version_id,
                 by=principal.user_id,
                 model_hypotheses=models,
+                classifiers=CLASSIFIER_NAMES,
             )
             is None
         ):
