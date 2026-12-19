@@ -167,11 +167,22 @@ with the session's pinned ε: a GREEDY row's action must be the rebuilt a*, and 
 propensity must equal (1 − ε)·[a = a*] + ε / |E_i|. A row that disagrees is left out and counted
 as `rebuild_mismatch` in the report, and so is a row whose rebuilt E is empty (a lower-tier net
 rounded down to −1 becomes the rebuilt a* while the planner's own nets round to 0, #333). Runs
-now store the planner's E (#319); reading it, and
-keeping the rebuild only for runs from before migration 0036, comes next.
-"Greedy under candidate KB" re-plans each context with a learning run's candidate KB, so it
-arrives with the learning runs (§2); the other targets need only the logged row
-(`delphi.learning.ope`).
+since migration 0036 store the planner's E (#319), and the report reads it as it is (#521): such
+a row's propensity must be ε / |E| or 1 − ε + ε / |E|, or it counts as `rebuild_mismatch` too.
+The rebuild is kept only for runs from before 0036.
+
+**Where it runs (#521).** Each `RUN_LEARNING` builds the table in the worker and stores it in the
+run's report (`ope`), so the bootstrap never runs inside a request; `GET /learning/ope` serves the
+newest run's table. It reads the labelled, decided sessions' first active probes, newest first, at
+most `DELPHI_LEARNING_MAX_SUBJECTS` of them. A session whose first active probe has no propensity,
+hasn't ended COMPLETED or TIMED_OUT, or whose label the stored posterior lacks (or gives zero) is
+counted as `left_out`, as is any other row that can't be evaluated (say, no eligible candidate
+stored): one bad old row never fails the run's KB learning. The bootstrap is seeded from the
+run's id, so a run's interval can be recomputed, and it resamples 50 at a time, so its memory is
+50 × n whatever `DELPHI_OPE_BOOTSTRAP_RESAMPLES` says (the interval is the same as one draw's). The table has the logged policy and three targets: "myopic VoI greedy", "OTP-first
+(if eligible) else greedy" and "uniform over E". "Greedy under candidate KB" re-plans each context
+with the run's candidate KB, so it comes in a later PR; until then the report names it in
+`pending_targets`.
 
 ## 4. Label coverage (selective-labels fix)
 

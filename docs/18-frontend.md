@@ -107,8 +107,15 @@ window's dates in IST:
 - the longest stalls, each linking to its case, and the median time to disposition by case type.
 
 A window with no investigator activity says so instead of showing empty tables. The api caches
-each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table is
-added as its endpoint lands.
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner.
+
+**Off-policy evaluation (#521):** below the runs, `/learning` shows `GET /learning/ope`: one row
+per policy (the logged one first, as "Logged policy (what ran)"), with the estimated gain in bits,
+its 95% interval, the ESS and the support coverage. An UNSUPPORTED row reads "Unsupported by
+logged data" and an INSUFFICIENT_DATA row "Insufficient data (ESS x, needs the minimum)", with no
+interval (doc 12 §3). Under the table: which run built it (IST), how many rounds it read and left
+out, the rebuild mismatches, and the targets not in it yet. Before any run built one, the section
+says so. The query sits under the runs' key, so a run that ends refreshes it.
 
 **Learning runs (#520):** above the traces, `/learning` lists `GET /learning/runs`, newest first,
 20 at a time with "Load more runs". Each row has the date (IST), the version the run built on, its
@@ -269,6 +276,11 @@ announces the loaded count ("51 cases loaded, more to load.") without moving foc
 - the disposition panel. Its decisions are the keys of `risk_by_decision`. CONFIRM_FRAUD names
   a typology (the case's fraud hypotheses, most likely first, then FRAUD_OTHER). Confidence is
   1–5, and an override needs a rationale of at least 20 characters.
+
+**Start chase (#519).** A disposed `RELEASE` case whose `subject_payment_status` is `EXECUTED`
+shows "Start chase" to a user with `chase:write` (doc 10 §1 "Manual"). It asks for confirmation,
+then posts `POST /chase/operations {case_id}` and opens `/chase/:id`. A 409 shows its message and
+reloads the case. No other case shows the button.
 
 Without `case:write`, the fetch buttons are disabled and the disposition form is replaced by a
 note. Every POST sends a fresh `Idempotency-Key`; the disposition sends the ETag the console was
