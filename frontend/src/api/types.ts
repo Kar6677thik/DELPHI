@@ -86,6 +86,7 @@ export type GenerateRequest = Schemas['GenerateRequest'];
 export type GenerateQueued = Schemas['GenerateQueued'];
 export type BatchView = Schemas['BatchView'];
 export type ScoutQueue = Schemas['QueueView'];
+export type QueueItem = Schemas['QueueItemView'];
 export type ClusterView = Schemas['ClusterView'];
 export type ClusterPage = Schemas['ClusterPage'];
 export type DraftView = Schemas['DraftView'];

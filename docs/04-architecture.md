@@ -203,7 +203,7 @@ them.
 | `RUN_SCOUT` | `POST /scout/runs`, scout auto-trigger |
 | `RUN_LEARNING` | `POST /learning/runs` |
 | `RUN_BACKTEST` | `POST /typology-drafts/{id}/backtest` |
-| `KB_REBASE` | "Recreate on current ACTIVE" (doc 07 §1) |
+| `KB_REBASE` | none: the type exists, but its route was dropped for the PoC and it has no handler (TD-17). A typology draft's "Recreate on current ACTIVE" runs inline (`POST /typology-drafts/{id}/rebase`) |
 | `LLM_NARRATIVE` | evidence fetch |
 | `LLM_CASE_SUMMARY` | DD pack request (`GET /cases/{id}/dd-pack`, when the current records have no summary, doc 09 §7) |
 | `LLM_QUESTION_VARIANTS` | `POST /question-bank/generate` |

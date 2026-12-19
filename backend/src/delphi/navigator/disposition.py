@@ -41,7 +41,12 @@ from delphi.navigator.tables import cases
 from delphi.navigator.traces import TraceType, record_trace
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.errors import (
+    DelphiError,
+    InvalidStateTransitionError,
+    NotFoundError,
+    ProblemCode,
+)
 from delphi.platform.events import EventType, publish
 from delphi.platform.labels import LabelRow, record_labels
 from delphi.sim import api as bank
@@ -228,3 +233,46 @@ def _record_label(
         [LabelRow(subject_type, subject, key, INVESTIGATOR_DISPOSITION, now)],
         now=now,
     )
+
+
+EXECUTED = "EXECUTED"  # the payment status a chase can follow (docs/10 §1)
+
+
+def chaseable(case: CaseRecord, payment_status: str | None) -> bool:
+    """docs/10 §1, #519: a chase starts by hand from a disposed RELEASE case whose payment was
+    executed: the bank let the money go, and it later turned out to be fraud. A CONFIRM_FRAUD
+    case never qualifies: its payment is cancelled when it is disposed (docs/05 §3)."""
+    return (
+        case.status is CaseStatus.DISPOSED
+        and case.disposition == "RELEASE"
+        and payment_status == EXECUTED
+    )
+
+
+def payment_status(session: Session, case: CaseRecord) -> str | None:
+    """The status of the case's payment (docs/16 ``subject_payment_status``); None for a case
+    with no payment."""
+    if case.subject_payment_id is None:
+        return None
+    payment = bank.get_payment(session, case.subject_payment_id)
+    return payment.status if payment is not None else None
+
+
+def chase_source(session: Session, case_id: UUID) -> UUID:
+    """The payment a chase started from ``case_id`` follows (docs/10 §1): 404 for no such case,
+    409 ``INVALID_STATE_TRANSITION`` for any case that ``chaseable`` refuses. A disposed case
+    never changes (docs/05 §4), and an executed payment stays executed, so the answer stands for
+    the start's transaction."""
+    case = get_case(session, case_id)
+    if case is None:
+        raise NotFoundError(f"No case {case_id}.")
+    status = payment_status(session, case)
+    if not chaseable(case, status):
+        raise InvalidStateTransitionError(
+            f"Case {case_id} cannot start a chase: only a disposed RELEASE case whose payment "
+            f"was executed can (it is {case.status.value}"
+            f"{', ' + case.disposition if case.disposition else ''}, payment "
+            f"{status or 'none'})."
+        )
+    assert case.subject_payment_id is not None  # an executed payment exists
+    return case.subject_payment_id

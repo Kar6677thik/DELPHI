@@ -27,7 +27,14 @@ from delphi.navigator.console import (
 from delphi.navigator.ddpack import GuardianTrail, InheritedTrail, refresh_chased_cases
 from delphi.navigator.ddpack import build as build_case_dd_pack
 from delphi.navigator.ddpack import refresh_complete as refresh_dd_pack_complete
-from delphi.navigator.disposition import Disposition, dispose, vulnerable_payer
+from delphi.navigator.disposition import (
+    Disposition,
+    chase_source,
+    chaseable,
+    dispose,
+    payment_status,
+    vulnerable_payer,
+)
 from delphi.navigator.evidence import (
     OUTREACH,
     EvidenceRecord,
@@ -111,6 +118,8 @@ __all__ = [
     "case_kpis",
     "case_profile",
     "cases_with_prior",
+    "chase_source",
+    "chaseable",
     "console",
     "current_outcomes_by_case",
     "current_records",
@@ -127,6 +136,7 @@ __all__ = [
     "open_case",
     "open_case_for_payment",
     "open_manual_review",
+    "payment_status",
     "recommend",
     "record_client_traces",
     "record_trace",

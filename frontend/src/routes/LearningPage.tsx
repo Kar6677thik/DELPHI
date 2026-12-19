@@ -10,6 +10,7 @@ import {
   useTraceAnalytics,
 } from '../api/learning';
 import { LearningRuns } from '../components/LearningRuns';
+import { OpeTable } from '../components/OpeTable';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { SectionBoundary } from '../components/SectionBoundary';
 import { humanise, keyText } from '../lib/format';
@@ -378,9 +379,7 @@ export function LearningPage() {
         </div>
         <TraceSection days={days} />
       </section>
-      <p className="mt-10 rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
-        Still being built on this page: the off-policy evaluation table.
-      </p>
+      <OpeTable />
     </section>
   );
 }

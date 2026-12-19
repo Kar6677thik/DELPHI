@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import DriftConfig
+from delphi.learning.ope import OpeConfig
 from delphi.learning.probe_yield import gauge_values, refresh, try_lock, utc_day, window_rows
 from delphi.learning.run import run_learning
 from delphi.platform.clock import Clock
@@ -27,6 +28,7 @@ class RunLearningJob:
     clock: Clock
     params: LearningParams
     max_subjects: int
+    ope: OpeConfig | None = None  # docs/12 §3, #521: the DELPHI_OPE_* settings
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
         with self.sessions.begin() as session:
@@ -36,6 +38,7 @@ class RunLearningJob:
                 job_id=ctx.job.id,
                 params=self.params,
                 max_subjects=self.max_subjects,
+                ope=self.ope,
             )
         # The job's result: what the API's job view shows; the full report is on the run.
         return {
@@ -107,6 +110,9 @@ def register_learning_jobs(
     params: LearningParams,
     max_subjects: int,
     drift: DriftConfig,
+    ope: OpeConfig | None = None,
 ) -> None:
-    registry.register(JobType.RUN_LEARNING, RunLearningJob(sessions, clock, params, max_subjects))
+    registry.register(
+        JobType.RUN_LEARNING, RunLearningJob(sessions, clock, params, max_subjects, ope)
+    )
     registry.register(JobType.PROBE_YIELD_DAILY, ProbeYieldDailyJob(sessions, clock, drift))
