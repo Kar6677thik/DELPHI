@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 
+import { ApiError } from '../api/client';
 import { useStartChaseFromCase } from '../api/chase';
 import type { CaseDetail } from '../api/types';
 import { ProblemAlert } from '../components/ProblemAlert';
@@ -36,6 +37,11 @@ export function StartChasePanel({
       <StartChase caseId={detail.id} reload={reload} />
     </RoleGate>
   );
+}
+
+/** The server answered with a refusal (4xx), so the start did not happen. */
+export function refused(error: unknown): boolean {
+  return error instanceof ApiError && error.status < 500;
 }
 
 function StartChase({ caseId, reload }: { caseId: string; reload: () => Promise<unknown> }) {
@@ -79,8 +85,11 @@ function StartChase({ caseId, reload }: { caseId: string; reload: () => Promise<
                   onSuccess: (chase) => {
                     void navigate(`/chase/${chase.id}`);
                   },
-                  onError: () => {
-                    setKey(null);
+                  onError: (error) => {
+                    // A refusal (4xx) is an answer: the next start is a new request. A lost
+                    // answer (network, 5xx) may have started the chase, so a retry sends the
+                    // same key and gets that chase back, not a second one (#554 review).
+                    if (refused(error)) setKey(null);
                     void reload();
                   },
                 });
