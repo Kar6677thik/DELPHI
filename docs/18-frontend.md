@@ -138,6 +138,11 @@ candidate with its status now.
   until then it is the run's template name. `scout.cluster.updated` refreshes the list. The
   run's own job is followed (`GET /jobs/{id}`) and the page says when it ends. If the job can't be read (after the usual retries), following stops, and the page shows
   why and offers "Check again", which picks the following back up.
+  "Show the items waiting" (#525) lists that first page, oldest first: the item, when it entered
+  the queue (IST) and its P(unexplained). An `fde` engineer dismisses one with a reason
+  (`POST /scout/queue/{item_id}/dismiss`, audited, its own `Idempotency-Key`); the item leaves
+  the queue and the count is read again. A 404 says the item had already left the queue, a 409
+  that another engineer dismissed it first.
 - `/scout/drafts/:id` is the draft editor (doc 11 §3–4):
   - the display name, key, description, colour and open mass share. A colour nobody chose is
     never sent (the picker shows a neutral grey, "None chosen yet"). The open mass share is always

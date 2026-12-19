@@ -94,6 +94,17 @@ const REPORT = {
   limitations: ['A replay cannot run probes that were never run.'],
 };
 
+/** Three unexplained items waiting, oldest first (docs/11 §1). */
+const QUEUE_ITEMS = [1, 2, 3].map((n) => ({
+  id: `01930000-0000-7000-8000-00000000a00${String(n)}`,
+  subject_type: 'PAYMENT',
+  entered_at: '2026-11-25T20:00:00Z',
+  p_unexplained: 0.5 + n / 10,
+  payment_id: `01930000-0000-7000-8000-00000000a00${String(n)}`,
+  account_id: null,
+}));
+const FIRST_ITEM = '01930000-0000-7000-8000-00000000a001';
+
 interface Seen {
   patches: { ifMatch: string | null; body: unknown }[];
   runs: number;
@@ -104,7 +115,7 @@ function serve(current: DraftView = draft()): Seen {
   const seen: Seen = { patches: [], runs: 0, backtests: 0 };
   server.use(
     http.get('/api/v1/scout/queue', () =>
-      HttpResponse.json({ items: Array.from({ length: 3 }, () => ({})), next_cursor: null }),
+      HttpResponse.json({ items: QUEUE_ITEMS, next_cursor: null }),
     ),
     http.get('/api/v1/scout/clusters', () =>
       HttpResponse.json({ items: [CLUSTER], next_cursor: null }),
@@ -215,6 +226,52 @@ describe('the Typology Scout', () => {
     expect(seen.runs).toBe(1);
   });
 
+  it('lists the items waiting, and dismisses one with a reason (#525)', async () => {
+    serve();
+    const posted: { body: unknown; key: string | null }[] = [];
+    server.use(
+      http.post('/api/v1/scout/queue/:id/dismiss', async ({ params, request }) => {
+        posted.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
+        return HttpResponse.json(QUEUE_ITEMS.find((i) => i.id === params.id));
+      }),
+    );
+    const { user } = renderApp('/scout');
+    await user.click(await screen.findByText('Show the items waiting'));
+    const table = screen.getByRole('table', { name: 'Unexplained items waiting, oldest first' });
+    const row = within(table).getByRole('row', { name: new RegExp(FIRST_ITEM) });
+    // 20:00 UTC on the 25th is 01:30 IST on the 26th.
+    expect(within(row).getByText(/26 Nov 2026/)).toBeVisible();
+    expect(within(row).getByText('0.60')).toBeVisible();
+    await user.click(within(row).getByRole('button', { name: `Dismiss ${FIRST_ITEM}` }));
+    const form = within(row).getByRole('form', { name: `Dismiss ${FIRST_ITEM}` });
+    const confirm = within(form).getByRole('button', { name: 'Dismiss it' });
+    expect(confirm).toBeDisabled(); // a reason first
+    await user.type(within(form).getByLabelText('Reason for dismissing'), ' Test payment ');
+    await user.click(confirm);
+    expect(await screen.findByText('Dismissed. The item left the queue.')).toBeVisible();
+    expect(posted).toHaveLength(1);
+    expect(posted[0]?.body).toEqual({ reason: 'Test payment' });
+    expect(posted[0]?.key).toMatch(/^[0-9a-f-]{36}$/); // its own Idempotency-Key
+  });
+
+  it.each([
+    [404, 'NOT_FOUND', 'This item had already left the queue, so nothing changed.'],
+    [409, 'CONFLICT', 'Another engineer dismissed this item first.'],
+  ])('says why a dismissal was refused (%i, #525)', async (status, code, text) => {
+    serve();
+    server.use(
+      http.post('/api/v1/scout/queue/:id/dismiss', ({ request }) =>
+        problem(status, 'Refused', code, 'Refused.', request.url),
+      ),
+    );
+    const { user } = renderApp('/scout');
+    await user.click(await screen.findByText('Show the items waiting'));
+    await user.click(screen.getByRole('button', { name: `Dismiss ${FIRST_ITEM}` }));
+    await user.type(screen.getByLabelText('Reason for dismissing'), 'Duplicate');
+    await user.click(screen.getByRole('button', { name: 'Dismiss it' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent(text);
+  });
+
   it('pages the clusters with the cursor, so an older draft stays reachable', async () => {
     serve();
     server.use(
@@ -288,6 +345,11 @@ describe('the Typology Scout', () => {
     renderApp('/scout');
     expect(await screen.findByRole('table', { name: 'Clusters, newest first' })).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Run the Scout now' })).toBeNull();
+    // The items show, but only `fde` dismisses one (#525).
+    expect(
+      screen.getByRole('table', { name: 'Unexplained items waiting, oldest first' }),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: `Dismiss ${FIRST_ITEM}` })).toBeNull();
   });
 });
 
