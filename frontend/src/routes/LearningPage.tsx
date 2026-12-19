@@ -9,6 +9,7 @@ import {
   type TraceWindow,
   useTraceAnalytics,
 } from '../api/learning';
+import { LearningRuns } from '../components/LearningRuns';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { humanise, keyText } from '../lib/format';
 
@@ -339,7 +340,8 @@ export function LearningPage() {
       <p className="mt-1 text-[14px] text-muted">
         What the outcomes and the investigators’ work teach DELPHI.
       </p>
-      <section aria-labelledby="traces-title" className="mt-8 space-y-4">
+      <LearningRuns />
+      <section aria-labelledby="traces-title" className="mt-10 space-y-4">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           <h2 id="traces-title" className="text-[20px] font-semibold">
             Investigator traces
@@ -364,8 +366,7 @@ export function LearningPage() {
         <TraceSection days={days} />
       </section>
       <p className="mt-10 rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
-        Still being built on this page: the learning runs and their diff reports, the off-policy
-        evaluation table and the probe yield chart.
+        Still being built on this page: the off-policy evaluation table and the probe yield chart.
       </p>
     </section>
   );

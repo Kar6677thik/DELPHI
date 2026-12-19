@@ -103,8 +103,25 @@ window's dates in IST:
 - the longest stalls, each linking to its case, and the median time to disposition by case type.
 
 A window with no investigator activity says so instead of showing empty tables. The api caches
-each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The learning runs and their
-diff reports (#120), the OPE table and the probe yield chart are added as their endpoints land.
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table and the probe
+yield chart are added as their endpoints land.
+
+**Learning runs (#520):** above the traces, `/learning` lists `GET /learning/runs`, newest first,
+20 at a time with "Load more runs". Each row has the date (IST), the version the run built on, its
+subjects, the rows it changed, the held-out log loss (parent → candidate, or "Not scored") and the
+candidate with its status now.
+- "Report" opens the diff report (`GET /learning/runs/{id}`): what was read, held out and skipped,
+  both losses, the 20 rows that changed most (each outcome's probability before and after, the
+  change in bits, the observations) and the selection-bias note.
+- "Run learning" (`fde`) sends `POST /learning/runs`, follows the job, reads the list
+  again and says which of the listed runs it was (by its `job_id`), or that it isn't listed. A
+  retry after a lost answer reuses its idempotency key.
+- "Promote" and "Reject" (`fde`), on a run whose candidate is still a CANDIDATE, ask for
+  confirmation (a rejection says that a newer candidate built on this one keeps its learning,
+  doc 12 §2), then post `POST /kb/versions/{id}/promote` or `…/reject`. The server's guard
+  decides whether a promotion needs an override reason (doc 12 §2): a `409 LEARNING_GUARD` shows
+  its message and opens the reason field. Any other refusal shows its message, and the runs are
+  read again.
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
