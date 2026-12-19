@@ -5,10 +5,13 @@ import {
   type Approval,
   useApproveLiens,
   useChase,
+  useCloseChase,
+  useReleaseLien,
   type ChaseCandidate,
   type ChaseLien,
   type ChaseView,
 } from '../api/chase';
+import { ApiError } from '../api/client';
 import { ChaseGraph, OnwardFeed, maskAccount } from '../components/ChaseGraph';
 import { MoneyText, formatPaise } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
@@ -96,6 +99,21 @@ function Money({ paise }: { paise: number | null }) {
   return paise === null ? <>—</> : <MoneyText paise={paise} />;
 }
 
+/** The longest release reason the API takes (`ReleaseLien.reason`, docs/16). */
+const MAX_REASON_CHARS = 500;
+
+/**
+ * Whether a failed action still has something to say. Once the re-read shows the action done, a
+ * lost answer does not (it went through); a refusal does: someone else did it first (409).
+ */
+function stillFailed(error: Error | null, done: boolean): error is Error {
+  return error !== null && (!done || error instanceof ApiError);
+}
+
+const PRIMARY =
+  'rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50';
+const SECONDARY =
+  'rounded-full border border-control px-4 py-2 text-[13px] text-soft transition-colors hover:border-soft hover:text-ink disabled:opacity-50';
 const TH = 'py-2 pr-6 font-normal';
 const TD = 'py-3 pr-6';
 
@@ -176,10 +194,75 @@ function ChaseDetail({ chase }: { chase: ChaseView }) {
           </div>
         </div>
       </div>
+      <RoleGate permission="chase:write">
+        <CloseChase chase={chase} open={open} />
+      </RoleGate>
       <ChaseGraph graph={chase.graph} />
       <Candidates chase={chase} open={open} />
       <Liens chase={chase} />
       <OnwardFeed graph={chase.graph} />
+    </div>
+  );
+}
+
+/** Close by hand, at any time (docs/10 §5 step 7), after a confirmation that says what stops. */
+function CloseChase({ chase, open }: { chase: ChaseView; open: boolean }) {
+  const close = useCloseChase(chase.id);
+  // The key of the close being confirmed: a retry after a lost answer sends the same one.
+  const [key, setKey] = useState<string | null>(null);
+  return (
+    <div>
+      {open && key === null && (
+        <button
+          type="button"
+          className={SECONDARY}
+          onClick={() => {
+            close.reset();
+            setKey(crypto.randomUUID());
+          }}
+        >
+          Close the chase
+        </button>
+      )}
+      {open && key !== null && (
+        <div role="group" aria-label="Confirm the close" className="space-y-2 text-[13px]">
+          <p>
+            The money is no longer traced and no more liens can be approved. Liens already placed
+            stay, and a ticket already sent is still answered. A closed chase cannot be reopened.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={close.isPending}
+              onClick={() => {
+                close.mutate(key);
+              }}
+            >
+              {close.isPending ? 'Closing…' : 'Yes, close it'}
+            </button>
+            <button
+              type="button"
+              className={SECONDARY}
+              disabled={close.isPending}
+              onClick={() => {
+                close.reset();
+                setKey(null);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      )}
+      <p role="status" className="sr-only">
+        {close.isSuccess ? 'The chase is closed.' : ''}
+      </p>
+      {stillFailed(close.error, !open) && (
+        <div className="mt-3 max-w-xl">
+          <ProblemAlert error={close.error} title="Could not close the chase" />
+        </div>
+      )}
     </div>
   );
 }
@@ -229,7 +312,7 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
             <button
               type="button"
               disabled={selected.length === 0 || approve.isPending}
-              className="ml-auto rounded-full bg-ink px-4 py-2 text-[13px] font-semibold text-ground hover:bg-soft disabled:opacity-50"
+              className={`ml-auto ${PRIMARY}`}
               onClick={() => {
                 const ids = selected.map((c) => c.id);
                 const same = last !== null && sameCandidates(last.candidateIds, ids);
@@ -362,6 +445,10 @@ function Candidates({ chase, open }: { chase: ChaseView; open: boolean }) {
 
 function Liens({ chase }: { chase: ChaseView }) {
   const tickets = new Map(chase.tickets.map((t) => [t.lien_id, t]));
+  const release = useReleaseLien(chase.id);
+  // The lien being released. Kept after an answer, so a refusal still names its lien.
+  const [asked, setAsked] = useState<ChaseLien | null>(null);
+  const current = chase.liens.find((l) => l.id === asked?.id);
   return (
     <section aria-labelledby="liens-title">
       <h2 id="liens-title" className="text-[16px] font-semibold">
@@ -389,9 +476,14 @@ function Liens({ chase }: { chase: ChaseView }) {
                 <th scope="col" className={TH}>
                   Status
                 </th>
-                <th scope="col" className="py-2 font-normal">
+                <th scope="col" className={TH}>
                   Ticket
                 </th>
+                <RoleGate permission="chase:write">
+                  <th scope="col" className="py-2 font-normal">
+                    <span className="sr-only">Action</span>
+                  </th>
+                </RoleGate>
               </tr>
             </thead>
             <tbody>
@@ -407,9 +499,27 @@ function Liens({ chase }: { chase: ChaseView }) {
                       <MoneyText paise={lien.amount_paise} />
                     </td>
                     <td className={`${TD} text-soft`}>{humanise(lien.status)}</td>
-                    <td className="py-3 text-soft">
+                    <td className={`${TD} text-soft`}>
                       {ticket ? humanise(ticket.status) : 'None (this bank)'}
                     </td>
+                    <RoleGate permission="chase:write">
+                      <td className="py-3">
+                        {lien.status === 'PLACED' && (
+                          <button
+                            type="button"
+                            aria-label={`Release the lien on ${maskAccount(lien.account_id)}`}
+                            className="text-soft underline underline-offset-4 hover:text-ink disabled:opacity-50"
+                            disabled={release.isPending}
+                            onClick={() => {
+                              release.reset();
+                              setAsked(lien);
+                            }}
+                          >
+                            Release
+                          </button>
+                        )}
+                      </td>
+                    </RoleGate>
                   </tr>
                 );
               })}
@@ -417,6 +527,89 @@ function Liens({ chase }: { chase: ChaseView }) {
           </table>
         </div>
       )}
+      <RoleGate permission="chase:write">
+        {current?.status === 'PLACED' && (
+          <ReleaseForm
+            key={current.id}
+            lien={current}
+            pending={release.isPending}
+            onRelease={(reason, key) => {
+              release.mutate({ lienId: current.id, reason, key });
+            }}
+            onCancel={() => {
+              release.reset();
+              setAsked(null);
+            }}
+          />
+        )}
+        <p role="status" className="sr-only">
+          {release.isSuccess && asked
+            ? `The lien on ${maskAccount(asked.account_id)} is released.`
+            : ''}
+        </p>
+        {asked && stillFailed(release.error, current?.status !== 'PLACED') && (
+          <div className="mt-3 max-w-xl">
+            <ProblemAlert
+              error={release.error}
+              title={`Could not release the lien on ${maskAccount(asked.account_id)}`}
+            />
+          </div>
+        )}
+      </RoleGate>
     </section>
+  );
+}
+
+/** The reason a release needs (docs/05 §6), and its confirmation: what the release lets go. */
+function ReleaseForm({
+  lien,
+  pending,
+  onRelease,
+  onCancel,
+}: {
+  lien: ChaseLien;
+  pending: boolean;
+  onRelease: (reason: string, key: string) => void;
+  onCancel: () => void;
+}) {
+  const [reason, setReason] = useState('');
+  // One key per reason: the same request again reuses it, a changed one is a new request.
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  const account = maskAccount(lien.account_id);
+  return (
+    <form
+      aria-label={`Release the lien on ${account}`}
+      className="mt-3 space-y-3 rounded-md bg-surface px-8 py-5 text-[13px]"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (reason.trim() !== '') onRelease(reason.trim(), key);
+      }}
+    >
+      <p>
+        <MoneyText paise={lien.amount_paise} /> on {account} can move again. A released lien cannot
+        be placed again in this chase.
+      </p>
+      <label className="block text-[12px] text-muted">
+        Why is the lien released?
+        <input
+          value={reason}
+          maxLength={MAX_REASON_CHARS}
+          disabled={pending}
+          onChange={(event) => {
+            setReason(event.target.value);
+            setKey(crypto.randomUUID());
+          }}
+          className="mt-1 block w-full max-w-[60ch] rounded-md border border-control bg-raised px-3 py-1.5 text-[13px] text-ink"
+        />
+      </label>
+      <div className="flex gap-2">
+        <button type="submit" className={PRIMARY} disabled={pending || reason.trim() === ''}>
+          {pending ? 'Releasing…' : 'Yes, release it'}
+        </button>
+        <button type="button" className={SECONDARY} disabled={pending} onClick={onCancel}>
+          Cancel
+        </button>
+      </div>
+    </form>
   );
 }

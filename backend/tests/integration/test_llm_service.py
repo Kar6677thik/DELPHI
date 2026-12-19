@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from prometheus_client import REGISTRY
 from pydantic import BaseModel
 from sqlalchemy import Engine, select
 
@@ -173,3 +174,27 @@ def test_bodies_are_nulled_after_30_days_and_the_rows_kept(env: Env) -> None:
     assert call["request_redacted"] is None and call["response"] is None
     assert call["status"] == "OK" and call["input_tokens"] == 100  # the audit facts stay
     assert sweep(None)["llm_call_bodies"] == 0  # type: ignore[arg-type]
+
+
+def test_calls_and_tokens_are_counted(env: Env) -> None:
+    """docs/20 §2 (#526): what ``llm_calls`` records, by purpose, status and provider; the
+    template's calls have no tokens."""
+
+    def counted() -> list[float]:
+        calls = [("ERROR", "fake"), ("OK", "fake"), ("OK", "template")]
+        return [
+            REGISTRY.get_sample_value(
+                "delphi_llm_calls_total",
+                {"purpose": "EVIDENCE_NARRATIVE", "status": status, "provider": provider},
+            )
+            or 0.0
+            for status, provider in calls
+        ] + [
+            REGISTRY.get_sample_value("delphi_llm_tokens_total", {"direction": d}) or 0.0
+            for d in ("input", "output")
+        ]
+
+    before = counted()
+    env.service(FakeLlm()).generate(Purpose.EVIDENCE_NARRATIVE, FAN_IN)
+    env.service(FakeLlm(raises=TimeoutError())).generate(Purpose.EVIDENCE_NARRATIVE, FAN_IN)
+    assert [a - b for a, b in zip(counted(), before, strict=True)] == [1, 1, 1, 100, 50]

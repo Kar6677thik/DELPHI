@@ -34,6 +34,7 @@ from uuid import UUID
 
 from sqlalchemy import (
     Column,
+    ColumnElement,
     DateTime,
     ForeignKey,
     Integer,
@@ -45,6 +46,7 @@ from sqlalchemy import (
     bindparam,
     exists,
     func,
+    or_,
     select,
     text,
 )
@@ -201,6 +203,72 @@ def get_learning_run(session: Session, run_id: UUID) -> StoredLearningRun | None
         row.report,
         row.created_at,
     )
+
+
+@dataclass(frozen=True, slots=True)
+class LearningRunSummary:
+    """One run in the list (docs/16, #520): the report's counts and losses, not its rows."""
+
+    id: UUID
+    job_id: UUID | None
+    parent_kb_version_id: int
+    base_kb_version_id: int
+    candidate_kb_version_id: int | None
+    candidate_status: KbStatus | None  # the candidate's status now; None without a candidate
+    subjects: int
+    observations: int
+    held_out: int
+    rows_changed: int
+    parent_log_loss: float | None
+    candidate_log_loss: float | None
+    created_at: datetime
+
+
+def list_learning_runs(
+    session: Session, *, limit: int, after: tuple[datetime, UUID] | None = None
+) -> list[LearningRunSummary]:
+    """The runs, newest first; ``after`` is the last one's (created_at, id) of the page before
+    (docs/16 §1). The figures are picked out of the reports in SQL: a report holds every changed
+    row, so a page of whole reports would be large."""
+    lr = learning_runs.c
+
+    def count(key: str) -> ColumnElement[int]:
+        column: ColumnElement[int] = lr.report[key].as_integer().label(key)
+        return column
+
+    def loss(of: str) -> ColumnElement[float]:
+        value = lr.report[("held_out_log_loss", of)].as_float()
+        column: ColumnElement[float] = value.label(f"{of}_log_loss")
+        return column
+
+    query = select(
+        lr.id,
+        lr.job_id,
+        lr.parent_kb_version_id,
+        lr.base_kb_version_id,
+        lr.candidate_kb_version_id,
+        kb_versions.c.status.label("candidate_status"),
+        count("subjects"),
+        count("observations"),
+        count("held_out"),
+        count("rows_changed"),
+        loss("parent"),
+        loss("candidate"),
+        lr.created_at,
+    ).outerjoin(kb_versions, kb_versions.c.id == lr.candidate_kb_version_id)
+    if after is not None:
+        at, last_id = after
+        query = query.where(or_(lr.created_at < at, and_(lr.created_at == at, lr.id < last_id)))
+    rows = session.execute(query.order_by(lr.created_at.desc(), lr.id.desc()).limit(limit))
+    return [
+        LearningRunSummary(
+            **{
+                **r._mapping,
+                "candidate_status": KbStatus(r.candidate_status) if r.candidate_status else None,
+            }
+        )
+        for r in rows
+    ]
 
 
 def lineage(session: Session, active: StoredVersion) -> list[int]:

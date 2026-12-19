@@ -17,7 +17,7 @@ from uuid import UUID
 import httpx
 import pytest
 import uvicorn
-from sqlalchemy import Engine, func, select
+from sqlalchemy import Engine, func, select, text
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.api.app import create_app
@@ -241,3 +241,27 @@ def test_publish_order_is_commit_order_under_concurrency(sessions: sessionmaker[
         ids = s.execute(select(outbox_events.c.id).order_by(outbox_events.c.id)).scalars().all()
         assert s.execute(select(func.count()).select_from(outbox_events)).scalar_one() == 50
     assert ids == sorted(ids) and len(set(ids)) == 50
+
+
+def test_the_overview_measures_the_lag_from_what_the_running_hub_has_read(
+    server: str, sessions: sessionmaker[Session]
+) -> None:
+    """#528, docs/20 §4: an event published a minute ago is late only until the hub reads it,
+    so SSE_OUTBOX_LAG clears once the hub's position passes it."""
+    with sessions.begin() as s:
+        s.execute(
+            text(
+                "INSERT INTO delphi.outbox_events (type, entity_id, payload, at)"
+                " VALUES ('case.updated', 'late', '{}', now() - interval '60 seconds')"
+            )
+        )
+    summary_url = server.removesuffix("/events/stream") + "/metrics/summary"
+    deadline = time.monotonic() + 10
+    while True:
+        body = httpx.get(summary_url, timeout=5).json()
+        lagging = "SSE_OUTBOX_LAG" in {a["code"] for a in body["alerts"]}
+        if not lagging or time.monotonic() > deadline:
+            break
+        time.sleep(0.2)
+    assert body["alerts_not_tracked"] == []
+    assert not lagging

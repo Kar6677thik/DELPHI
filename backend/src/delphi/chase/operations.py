@@ -23,6 +23,7 @@ import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from enum import StrEnum
 from typing import Any, Protocol
 from uuid import UUID
 
@@ -202,6 +203,58 @@ def list_complaints(
         )
         for r in session.execute(query.limit(limit))
     ]
+
+
+class ChaseStatus(StrEnum):
+    OPEN = "OPEN"
+    CLOSED = "CLOSED"
+
+
+@dataclass(frozen=True, slots=True)
+class ChaseSummary:
+    """One chase in the list (docs/16, #529): the operation without what its trace found."""
+
+    id: UUID
+    complaint_id: UUID | None
+    status: ChaseStatus
+    reported_at: datetime
+    reported_loss_paise: int
+    golden_hour_ends_at: datetime
+    last_traced_at: datetime
+    created_by: UUID | None
+    created_at: datetime
+    version: int
+
+
+def list_operations(
+    session: Session,
+    *,
+    limit: int,
+    status: ChaseStatus | None = None,
+    after: tuple[datetime, UUID] | None = None,
+) -> list[ChaseSummary]:
+    """The chases started, newest first; ``after`` is the last one's (created_at, id) of the page
+    before (docs/16 §1)."""
+    c = chase_operations.c
+    query = select(
+        c.id,
+        c.complaint_id,
+        c.status,
+        c.reported_at,
+        c.reported_loss_paise,
+        c.golden_hour_ends_at,
+        c.last_traced_at,
+        c.created_by,
+        c.created_at,
+        c.version,
+    )
+    if status is not None:
+        query = query.where(c.status == status.value)
+    if after is not None:
+        at, last_id = after
+        query = query.where(or_(c.created_at < at, and_(c.created_at == at, c.id < last_id)))
+    rows = session.execute(query.order_by(c.created_at.desc(), c.id.desc()).limit(limit))
+    return [ChaseSummary(**{**r._mapping, "status": ChaseStatus(r.status)}) for r in rows]
 
 
 def _sources(
@@ -609,6 +662,31 @@ def current_metrics(session: Session, op: Any) -> dict[str, Any]:
             reported_loss_paise=op.reported_loss_paise,
             liens=[LienFacts(int(r[0]), r[1], r[2], int(r[3])) for r in rows],
         )
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class GoldenHour:
+    """One chase's golden hour: its recovery ratio, and whether the hour is still running."""
+
+    recovery_ratio: float
+    running: bool
+
+
+def last_golden_hour(session: Session, now: datetime) -> GoldenHour | None:
+    """The golden hour of the chase started last, for the Overview (docs/22 §7, #527); None
+    when there is no chase. An open chase counts: its ratio is what has been recovered so far.
+    Computed from the liens, since the stored metrics are written only when the operation is
+    re-traced, settled or closed."""
+    c = chase_operations.c
+    op = session.execute(
+        select(chase_operations).order_by(c.created_at.desc(), c.id.desc()).limit(1)
+    ).one_or_none()
+    if op is None:
+        return None
+    return GoldenHour(
+        recovery_ratio=float(current_metrics(session, op)["golden_hour_recovery_ratio"]),
+        running=now < op.golden_hour_ends_at,
     )
 
 

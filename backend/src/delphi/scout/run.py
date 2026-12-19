@@ -12,7 +12,9 @@ It then runs the clustering core (``delphi.scout.clustering.scout``) with the KB
 numbers, each answer weighted by how strongly it points to ∅ (ADR-0019). It stores the run,
 one ``scout_clusters`` row per cluster (members as ``{subject_type, subject_id}`` refs, its
 size and time span) and one ``typology_drafts`` row per cluster, status CANDIDATE, whose spec
-holds the suggested name, the draft likelihood rows and the outcome profile.
+holds the suggested name, the draft likelihood rows and the outcome profile. Each cluster also
+queues ``LLM_TYPOLOGY_DESCRIPTION`` for its suggested name and description
+(``delphi.scout.descriptions``, #530), which never fails the run.
 
 **Bounds (after #263).** A run loads at most ``scout_max_items`` queue items (the newest of the
 lookback) and as many reference sessions, with the sensing config parsed once. The reference
@@ -70,6 +72,7 @@ from delphi.platform.jobs import JobContext, JobStatus, JobType, enqueue
 from delphi.platform.locks import SCOUT_RUN_LOCK_KEY
 from delphi.platform.tables import jobs
 from delphi.scout.clustering import Cluster, FeatureSpace, ScoutItem, novelty_weights, scout
+from delphi.scout.descriptions import enqueue_description
 from delphi.scout.f3 import STAGES, f3_stages
 from delphi.scout.queue import (
     QueueItem,
@@ -294,6 +297,8 @@ def run_scout(
             str(cluster_id),
             {"run_id": str(run_id), "cluster_id": str(cluster_id), "size": len(members)},
         )
+        # Its suggested name and description, written by the worker (docs/15 §1, #530).
+        enqueue_description(session, clock, cluster_id, cluster.suggested_name)
     return run_id
 
 
