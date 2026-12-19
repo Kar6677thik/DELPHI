@@ -117,6 +117,25 @@ export function useStartChase() {
   });
 }
 
+/**
+ * `POST /chase/operations {case_id}` (docs/10 §1 "Manual", #519): chase a disposed RELEASE case's
+ * executed payment. The server refuses any other case (409). The key is the caller's, so a retry
+ * after a lost answer starts one operation.
+ */
+export function useStartChaseFromCase(caseId: string) {
+  return useMutation({
+    mutationFn: async (key: string) => {
+      const body: Schemas['StartChase'] = { case_id: caseId };
+      const response = await apiFetch('/chase/operations', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+        body: JSON.stringify(body),
+      });
+      return (await response.json()) as ChaseView;
+    },
+  });
+}
+
 // The refusal's detail names the OPEN chase: "… already has an open chase (operation <id>) …"
 // (docs/10 §1). The problem has no field for it, so it is read from the text.
 const REFUSED_BY = /\(operation ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\)/i;

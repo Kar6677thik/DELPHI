@@ -11,6 +11,7 @@ import {
   useDraftAction,
   useFollowJob,
   useSaveDraft,
+  useShadowReport,
 } from '../api/scout';
 import type { DraftIssue, DraftPatch, DraftView, LikelihoodRow } from '../api/types';
 import { JobFollowAlert } from '../components/JobFollowAlert';
@@ -68,6 +69,36 @@ export function lookbackDays(content: unknown): number | null {
   return typeof days === 'number' ? days : null;
 }
 
+/** A source the KB in use has switched off, with its row for each of its hypotheses. */
+export interface DisabledSource {
+  key: string;
+  rows: Record<string, LikelihoodRow>;
+}
+
+/**
+ * The sources a stored KB version has disabled (`enabled: false`), each with every hypothesis's
+ * row for it, which a draft that enables the source keeps (docs/11 §3, #525).
+ */
+export function disabledSources(content: unknown): DisabledSource[] {
+  if (typeof content !== 'object' || content === null) return [];
+  const kb = content as { sources?: unknown; hypotheses?: unknown };
+  const sources = typeof kb.sources === 'object' && kb.sources !== null ? kb.sources : {};
+  const hyps = typeof kb.hypotheses === 'object' && kb.hypotheses !== null ? kb.hypotheses : {};
+  return Object.entries(sources as Record<string, unknown>)
+    .filter(
+      ([, s]) =>
+        typeof s === 'object' && s !== null && (s as { enabled?: unknown }).enabled === false,
+    )
+    .map(([key]) => {
+      const rows: Record<string, LikelihoodRow> = {};
+      for (const [h, hyp] of Object.entries(hyps as Record<string, unknown>)) {
+        const row = (hyp as { likelihoods?: Record<string, unknown> } | null)?.likelihoods?.[key];
+        if (isRow(row)) rows[h] = row;
+      }
+      return { key, rows };
+    });
+}
+
 const EDITABLE = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED']);
 /** What the colour picker shows before anyone picks one; never sent unless picked. */
 const PICKER_PLACEHOLDER = '#808080';
@@ -81,6 +112,11 @@ interface Spec {
   /** null: none stored, so the server's default applies (docs/11 §3). */
   open_mass_share: number | null;
   likelihoods: Record<string, LikelihoodRow>;
+  /**
+   * The sources the KB in use has disabled that this draft enables (docs/11 §3). The new
+   * typology's row for each is its row in `likelihoods`.
+   */
+  enabled: string[];
 }
 
 function str(value: unknown): string {
@@ -103,6 +139,16 @@ export function readSpec(spec: Record<string, unknown>): Spec {
     typeof spec.likelihoods === 'object' && spec.likelihoods !== null ? spec.likelihoods : {};
   const likelihoods: Record<string, LikelihoodRow> = {};
   for (const [source, row] of Object.entries(rows)) if (isRow(row)) likelihoods[source] = row;
+  const key = str(spec.key);
+  const enabling =
+    typeof spec.enabled_sources === 'object' && spec.enabled_sources !== null
+      ? (spec.enabled_sources as Record<string, unknown>)
+      : {};
+  for (const [source, byHypothesis] of Object.entries(enabling)) {
+    // The server takes this row over `likelihoods` for the new typology: show that one.
+    const own = (byHypothesis as Record<string, unknown> | null)?.[key];
+    if (isRow(own)) likelihoods[source] = own;
+  }
   return {
     name: str(spec.name),
     key: str(spec.key),
@@ -110,6 +156,7 @@ export function readSpec(spec: Record<string, unknown>): Spec {
     color: str(spec.color) || null,
     open_mass_share: typeof spec.open_mass_share === 'number' ? spec.open_mass_share : null,
     likelihoods,
+    enabled: Object.keys(enabling),
   };
 }
 
@@ -128,6 +175,9 @@ interface ActiveKb {
   outcomes: Record<string, string[]>;
   confidence: Confidence[];
   lookbackDays: number | null;
+  disabled: DisabledSource[];
+  /** The KB in use has been read, so `disabled` is what it has switched off. */
+  loaded: boolean;
 }
 
 /** What the editor reads from the ACTIVE KB: each source's outcomes and the config it shows. */
@@ -142,6 +192,8 @@ function useActiveKb(): ActiveKb {
       ),
       confidence: confidencePresets(kb.data?.version.content),
       lookbackDays: lookbackDays(kb.data?.version.content),
+      disabled: disabledSources(kb.data?.version.content),
+      loaded: kb.data !== undefined,
     }),
     [kb.data],
   );
@@ -230,7 +282,32 @@ function Editor({ draft }: { draft: DraftView }) {
         { probs: normalise(row.probs), ess: row.ess },
       ]),
     ),
+    // Sent once the KB in use is read (before, a save keeps what is stored), so a source
+    // switched off again is no longer enabled. Each enabled source keeps the KB's rows for the
+    // other hypotheses; the new typology's is its likelihood row.
+    ...(kb.loaded && {
+      enabled_sources: Object.fromEntries(
+        kb.disabled
+          .filter((s) => spec.enabled.includes(s.key) && s.key in spec.likelihoods)
+          .map((s) => {
+            const own = spec.likelihoods[s.key] as LikelihoodRow;
+            const row = { probs: normalise(own.probs), ess: own.ess };
+            return [s.key, { ...s.rows, [spec.key]: row }];
+          }),
+      ),
+    }),
   });
+  const enable = (source: DisabledSource, on: boolean) => {
+    edit((s) => {
+      const enabled = on ? [...s.enabled, source.key] : s.enabled.filter((k) => k !== source.key);
+      if (!on || source.key in s.likelihoods) return { ...s, enabled };
+      // No row yet: start the new typology's from even odds, worth what the KB's rows are.
+      const outcomes = kb.outcomes[source.key]?.length ?? 2;
+      const ess = Object.values(source.rows)[0]?.ess ?? kb.confidence[0]?.ess ?? 1;
+      const start = { probs: Array.from({ length: outcomes }, () => 1), ess };
+      return { ...s, enabled, likelihoods: { ...s.likelihoods, [source.key]: start } };
+    });
+  };
   const saveErrors =
     save.error instanceof ApiError ? (save.error.problem?.errors ?? []) : ([] as DraftIssue[]);
   return (
@@ -400,6 +477,42 @@ function Editor({ draft }: { draft: DraftView }) {
               />
             ))}
           </div>
+        </fieldset>
+
+        <fieldset
+          disabled={!editable || !canWrite || save.isPending}
+          className="min-w-0 rounded-md bg-surface p-6 lg:col-start-2"
+        >
+          <legend className="text-[16px] text-ink">Sources to enable</legend>
+          <p className="mt-1 max-w-[70ch] text-[12px] text-muted">
+            Sources the KB in use has switched off. Enabling one switches it on for every
+            hypothesis: the others keep the KB&apos;s rows for it, and this typology&apos;s row is
+            set under Likelihood rows.
+          </p>
+          {kb.disabled.length === 0 ? (
+            <p className="mt-3 text-[13px] text-muted">The KB in use has no source switched off.</p>
+          ) : (
+            <ul className="mt-3 space-y-2">
+              {kb.disabled.map((source) => (
+                <li key={source.key}>
+                  <label className="flex items-center gap-2 text-[13px] text-ink">
+                    <input
+                      type="checkbox"
+                      checked={spec.enabled.includes(source.key)}
+                      disabled={spec.key === ''}
+                      onChange={(e) => {
+                        enable(source, e.target.checked);
+                      }}
+                    />
+                    Enable {keyText(source.key)} in this draft
+                  </label>
+                </li>
+              ))}
+            </ul>
+          )}
+          {spec.key === '' && kb.disabled.length > 0 && (
+            <p className="mt-2 text-[12px] text-muted">Give the typology a key first.</p>
+          )}
         </fieldset>
 
         <RoleGate permission="fde">
@@ -859,6 +972,7 @@ function Lifecycle({ draft }: { draft: DraftView }) {
           </>
         )}
       </p>
+      {draft.shadow_kb_version_id !== null && <ShadowProgress draft={draft} />}
       <RoleGate permission="fde">
         {confirming !== null ? (
           <div role="group" aria-label="Confirm" className="mt-4 space-y-2 text-[13px]">
@@ -978,4 +1092,101 @@ function Lifecycle({ draft }: { draft: DraftView }) {
       )}
     </section>
   );
+}
+
+/** The share of the evaluations that agree, as a whole percentage. */
+function agreement(rate: number | null): string {
+  return rate === null ? '—' : `${String(Math.round(rate * 100))}%`;
+}
+
+/**
+ * docs/11 §5–6 (#525): how far the shadow has got. A promotion needs `minimum_sessions` Guardian
+ * sessions evaluated (cases don't count); the report says how many there are, how often the
+ * shadow agrees with the KB in use, and what it decides differently.
+ */
+function ShadowProgress({ draft }: { draft: DraftView }) {
+  const report = useShadowReport(draft.id, draft.shadow_kb_version_id);
+  if (report.isPending) {
+    return <p className="mt-4 text-[13px] text-muted">Loading the shadow report…</p>;
+  }
+  if (report.isError) {
+    return (
+      <div className="mt-4 max-w-xl">
+        <ProblemAlert error={report.error} title="Could not load the shadow report" />
+      </div>
+    );
+  }
+  const r = report.data;
+  const sessions = r.evaluations_by_subject.GUARDIAN_SESSION ?? 0;
+  const cases = r.evaluations_by_subject.CASE ?? 0;
+  const minimum = r.minimum_sessions;
+  const enough = minimum !== null && sessions >= minimum;
+  return (
+    <div aria-label="Shadow progress" role="group" className="mt-4 space-y-3 text-[13px]">
+      <p className="text-ink">
+        <span className="figure">{sessions}</span>
+        {minimum !== null ? (
+          <>
+            {' '}
+            of <span className="figure">{minimum}</span> Guardian sessions evaluated in shadow
+          </>
+        ) : (
+          ' Guardian sessions evaluated in shadow'
+        )}
+        {cases > 0 && ` (and ${String(cases)} case updates, which don't count)`}.{' '}
+        {minimum !== null &&
+          (enough
+            ? 'Enough to promote.'
+            : `${String(minimum - sessions)} more before it can be promoted.`)}
+      </p>
+      {minimum !== null && (
+        <progress
+          aria-label="Shadow sessions against the minimum"
+          className="h-2 w-full max-w-md"
+          max={minimum}
+          value={Math.min(sessions, minimum)}
+        />
+      )}
+      <dl className="grid max-w-2xl grid-cols-2 gap-3 md:grid-cols-3">
+        <div>
+          <dt className="text-[12px] text-muted">Agrees with the KB in use</dt>
+          <dd className="figure text-ink">{agreement(r.agreement_rate)}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] text-muted">Explained by the new typology</dt>
+          <dd className="figure text-ink">{r.attributed_to_new}</dd>
+        </div>
+        <div>
+          <dt className="text-[12px] text-muted">Decided differently</dt>
+          <dd className="figure text-ink">{r.evaluations - r.agreeing}</dd>
+        </div>
+      </dl>
+      {r.shadow_only_sources.length > 0 && (
+        <p className="max-w-[80ch] text-muted">
+          Enabled only in the shadow, so never asked yet:{' '}
+          {r.shadow_only_sources.map(keyText).join(', ')}. Their effect is not in these figures.
+        </p>
+      )}
+      {r.disagreements.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-soft">
+            The latest {r.disagreements.length} decided differently
+          </summary>
+          <ul className="mt-2 space-y-1">
+            {r.disagreements.map((d) => (
+              <li key={`${d.subject_type}-${d.subject_id}`} className="text-soft">
+                {humanise(d.subject_type)} {d.subject_id}: the shadow would{' '}
+                {decisionWord(d.shadow_decision)}
+                {d.would_select_first !== null && `, asking ${keyText(d.would_select_first)} first`}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+    </div>
+  );
+}
+
+function decisionWord(decision: string): string {
+  return humanise(decision).toLowerCase();
 }
