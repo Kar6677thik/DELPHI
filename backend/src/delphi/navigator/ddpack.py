@@ -7,22 +7,24 @@ import Guardian (docs/04 §4.1), so the caller passes those in as an ``Inherited
 and the worker build it from ``guardian.api.build_dd_pack``.
 
 Completeness by section (docs/09 §7 table, "Case" column): 1, 2, 3, 5, 6, 8 and 9 are required;
-4 is required only for Guardian-originated observations; 7 waits for the chase (M6) and is "not
-applicable" until then. Section 5 needs the human disposition, so an open case is never complete.
+4 is required only for Guardian-originated observations; 7 only when a chase exists for the
+subject, read through ``chase.api`` (#512). Section 5 needs the human disposition, so an open
+case is never complete.
 Section 6 needs a narrative (LLM or template) for every evidence record; a case decided without
 any evidence has nothing to narrate, which the section says instead of staying empty.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import select, update
-from sqlalchemy.orm import Session
+from sqlalchemy import or_, select, update
+from sqlalchemy.orm import Session, sessionmaker
 
+from delphi.chase import api as chase
 from delphi.kb.store import get_version
 from delphi.llm.minimise import pseudonym
 from delphi.navigator.disposition import vulnerable_payer
@@ -37,6 +39,7 @@ from delphi.platform.ddpack import (
     method_note,
 )
 from delphi.platform.errors import NotFoundError
+from delphi.platform.events import EventType, publish
 from delphi.platform.logging import get_logger
 from delphi.sim import api as bank
 
@@ -46,7 +49,9 @@ CUSTOMER_PREFIX = "CUST"
 TOP_HYPOTHESES = 3  # docs/09 §7 section 2
 NO_AUDIT_ENTRIES = "No audit entries for this case."
 NO_EVIDENCE = "No evidence was fetched for this case."
-NO_CHASE = "No chase for this case's subject (the chase arrives in M6)."
+NO_CHASE = "No chase for this case's subject."
+NO_LIEN_YET = "The chase is open and has no lien yet."
+OPEN_CHASE = "OPEN"
 AI, TEMPLATE = "AI-written summary", "Template summary"
 
 
@@ -188,6 +193,22 @@ def _decisions(case: CaseRecord) -> dict[str, Any] | None:
     }
 
 
+def _liens(session: Session, case: CaseRecord) -> Section:
+    """Section 7: required when a chase exists for the subject. While one is open and none of them
+    has a lien, the section waits, as section 6 does for a narrative. Once one has a lien, they are
+    all shown: a new chase must not hide what an earlier one recorded. Chases that all closed
+    without a lien are shown too, which says that none was approved."""
+    chases = chase.subject_chases(
+        session, payment_id=case.subject_payment_id, account_id=case.subject_account_id
+    )
+    if not chases:
+        return Section(7, SECTION_TITLES[6], False, None, NO_CHASE)
+    waiting = any(c["status"] == OPEN_CHASE for c in chases) and not any(c["liens"] for c in chases)
+    return Section(
+        7, SECTION_TITLES[6], True, None if waiting else chases, NO_LIEN_YET if waiting else None
+    )
+
+
 def _audit(session: Session, case: CaseRecord, inherited: InheritedTrail | None) -> Section:
     audit = verify_entity(session, entity_type="case", entity_id=str(case.id))
     note = audit_note(audit.ok, audit.checked, audit.first_bad_id, empty=NO_AUDIT_ENTRIES)
@@ -227,7 +248,7 @@ def build(session: Session, case_id: UUID, inherited: InheritedTrail | None = No
         ),
         Section(5, SECTION_TITLES[4], True, _decisions(case), _decided_note(case)),
         Section(6, SECTION_TITLES[5], True, narratives, narratives_note),
-        Section(7, SECTION_TITLES[6], False, None, NO_CHASE),
+        _liens(session, case),
         _audit(session, case, inherited),
         Section(9, SECTION_TITLES[8], True, method_note(case.kb_version_id)),
     )
@@ -248,6 +269,46 @@ def refresh_complete(session: Session, case_id: UUID, trail: GuardianTrail | Non
     except Exception:
         log.exception("navigator.dd_pack_check_failed", case_id=str(case_id))
         return False
+
+
+def refresh_chased_cases(
+    sessions: sessionmaker[Session], operation_ids: Collection[UUID], trail: GuardianTrail | None
+) -> None:
+    """``refresh_complete`` for the cases that show these chases, after a change to a chase, its
+    liens or its tickets has been committed (docs/09 §7, #512). A case that is not disposed is
+    never complete, so only disposed ones are recomputed.
+
+    Never in the chase's own transaction: that one holds the audit chain's lock and would then
+    wait for a case, while a disposition holds its case and waits for that lock. Each case is
+    its own transaction, holding off a demo reset as a chase write does. A failure is logged and
+    never reaches the caller, whose change is already committed: the pack itself is computed on
+    read, and the next change recomputes the flag."""
+    if not operation_ids:
+        return
+    c = cases.c
+    try:
+        with sessions() as session:
+            payments, accounts = chase.chase_subjects(session, operation_ids)
+            affected = session.scalars(
+                select(c.id)
+                .where(
+                    c.status == CaseStatus.DISPOSED.value,
+                    or_(c.subject_payment_id.in_(payments), c.subject_account_id.in_(accounts)),
+                )
+                .order_by(c.id)
+            ).all()
+        for case_id in affected:
+            with sessions.begin() as session:
+                bank.hold_off_reset(session)
+                flag = select(c.dd_pack_complete).where(c.id == case_id)
+                before = session.scalar(flag)
+                refresh_complete(session, case_id, trail)
+                if session.scalar(flag) != before:  # the chase's own event came before this
+                    publish(
+                        session, EventType.CASE_UPDATED, str(case_id), {"case_id": str(case_id)}
+                    )
+    except Exception:
+        log.exception("navigator.dd_pack_chase_refresh_failed", operations=len(operation_ids))
 
 
 def _refresh(session: Session, case_id: UUID, trail: GuardianTrail | None) -> bool:

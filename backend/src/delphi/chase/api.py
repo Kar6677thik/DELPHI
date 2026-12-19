@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from delphi.chase.ddpack import chase_subjects, subject_chases
 from delphi.chase.graph import ChaseGraph, GraphEdge, GraphNode, account_banks, operation_graph
 from delphi.chase.operations import (
     CandidateSource,
@@ -38,6 +39,7 @@ __all__ = [
     "cfcfrms_tickets",
     "chase_candidates",
     "chase_operations",
+    "chase_subjects",
     "close_operation",
     "create_operation",
     "last_golden_hour",
@@ -48,4 +50,5 @@ __all__ = [
     "placed_lien_totals",
     "release_lien",
     "retrace_due",
+    "subject_chases",
 ]
