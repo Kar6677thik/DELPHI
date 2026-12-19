@@ -150,8 +150,8 @@ as joining every pair, in O(n log n). The store is `delphi.navigator.campaign_st
 - **Merged and dissolved campaigns** keep their rows with `case_count = 0`; a merged one also has
   `merged_into`.
 - **Fields.** `vulnerable_victims` counts distinct vulnerable payers, and the share in `rank_score`
-  is over the distinct payers. `f3_stage_max` stays null until the event → F3 stage mapping is
-  specified (asked on #117).
+  is over the distinct payers. `f3_stage_max` stays null in the PoC: the Scout's event → F3 stage
+  mapping (doc 11 §2) exists, but campaigns don't use it (owner's decision on #531, TD-18).
 - A case's `version` is not bumped when its campaign changes (the campaign is derived).
 
 ## 6. Chase operation (aggregate root: `ChaseOperation`)

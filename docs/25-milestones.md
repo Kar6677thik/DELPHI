@@ -68,15 +68,17 @@ Deliverables:
 
 Exit criteria:
 
-- [ ] Running Deploy on `main` (and approving it) for a commit that changes a string on the
+- [x] Running Deploy on `main` (and approving it) for a commit that changes a string on the
   Overview page shows it at `https://delphi.karthiksurkanti.in`. The deploy workflow's verify job
   is green
-  (FR-DEP-01, NFR-10).
+  (FR-DEP-01, NFR-10): Deploy runs on `main` succeed, the latest on 2026-12-15.
 - [ ] `workflow_dispatch` on `main` works; dispatch on another branch is refused.
 - [ ] No commit in the repo has a Co-Authored-By trailer. The hook is installed. The workflows
   have no write permission to contents (FR-DEP-02).
-- [ ] `/metrics` is not reachable from the internet (FR-DEP-04).
-- [ ] Integration tests for FR-PLT-01..09 pass.
+- [x] `/metrics` is not reachable from the internet (FR-DEP-04): checked in
+  `docs/reports/security-review-2026-11-22.md` (its own port, 9000; the Service exposes 8000).
+- [x] Integration tests for FR-PLT-01..09 pass: each is named in `tests/integration` (auth, rbac,
+  audit, jobs, idempotency, events, readiness) and runs in CI.
 
 ## M1 — Knowledge base and decision engine
 
@@ -111,11 +113,16 @@ history; personas; the sim registry/FRI/telco/CFCFRMS adapters; the `GENERATE_DA
 
 Exit criteria:
 
-- [ ] `test` profile hash is stable across runs and machines (FR-SIM-01).
-- [ ] The `eval` stats report matches the configured scenario rates within ±10% (FR-SIM-02).
-- [ ] The response-model snapshot is committed and tested (FR-SIM-03).
-- [ ] Label tests: selective labels (B1-held items unlabeled), label noise (FR-SIM-04).
-- [ ] Ground-truth isolation: the DB permission test plus the import contract (FR-SIM-07).
+- [x] `test` profile hash is stable across runs and machines (FR-SIM-01):
+  `test_the_test_profile_hash_matches_the_record`, in CI and on contributors' machines.
+- [x] The `eval` stats report matches the configured scenario rates within ±10% (FR-SIM-02):
+  `test_eval_matches_the_configured_rates_within_ten_percent` (`slow`, nightly).
+- [x] The response-model snapshot is committed and tested (FR-SIM-03):
+  `tests/unit/test_sim_response_models.py`.
+- [x] Label tests: selective labels (B1-held items unlabeled), label noise (FR-SIM-04):
+  `tests/unit/test_sim_labels.py`.
+- [x] Ground-truth isolation: the DB permission test plus the import contract (FR-SIM-07):
+  `tests/integration/test_sim_schemas.py` and the import-linter contract on `delphi.sim.truth`.
 - [ ] `demo` generation completes in ≤ 10 min on the server; `eval` in ≤ 30 min.
 
 ## M3 — Sensing layer
@@ -129,11 +136,13 @@ in M5), the inference service, top feature contributions, and `/status` readines
 
 Exit criteria:
 
-- [ ] The parity test passes (FR-SNS-02). The leakage-guard test passes (FR-SNS-01).
+- [x] The parity test passes (FR-SNS-02). The leakage-guard test passes (FR-SNS-01):
+  `tests/integration/test_sensing_parity.py` and `test_events_after_as_of_are_ignored`.
 - [ ] On `eval`: ECE ≤ 0.05, macro AUC ≥ 0.85, mule AUC ≥ 0.90 (FR-SNS-03, FR-SNS-05), or a
   documented deviation with the owner's sign-off.
-- [ ] A failed gate keeps the previous artifact; the first-ever artifact activates with
-  `gate_passed = false` and a warning (FR-SNS-06).
+- [x] A failed gate keeps the previous artifact; the first-ever artifact activates with
+  `gate_passed = false` and a warning (FR-SNS-06): `tests/integration/test_sensing_artifacts.py`,
+  and the Overview's warning in `tests/overview.test.tsx`.
 - [ ] The `test` profile trains end to end (no gate) in ≤ 60 s, so CI and E2E have models.
 - [ ] Inference p95 ≤ 20 ms (NFR-03).
 - [ ] The seed job trains models on the server after the demo dataset is generated.
@@ -155,8 +164,9 @@ console are built in M5.
 
 Exit criteria:
 
-- [ ] ENG-S1 and ENG-S2 pass (FR-GDN-04).
-- [ ] E2E-S2 passes. The Guardian half of E2E-S1 passes (up to the protective screen) (FR-GDN-10).
+- [x] ENG-S1 and ENG-S2 pass (FR-GDN-04): `tests/golden/test_story_behaviour.py`.
+- [x] E2E-S2 passes. The Guardian half of E2E-S1 passes (up to the protective screen) (FR-GDN-10):
+  `e2e/story-s2.spec.ts` and `e2e/story-s1.spec.ts`, in CI's e2e job.
 - [ ] FR-GDN-01..15 tests pass, including the restart-resume test and the fail-safe test.
 - [ ] The background autoplay traffic runs on the server, and the monitor updates live.
 - [x] NFR-02 checked with a 2-minute smoke load (the full load test is in M9). p95 196 ms at 20
@@ -175,11 +185,13 @@ DD pack (JSON + HTML); trace events; `QUESTION_VARIANTS` generation + the review
 
 Exit criteria:
 
-- [ ] E2E-S1 passes fully, in template mode (FR-NAV-10, FR-NAV-11).
+- [x] E2E-S1 passes fully, in template mode (FR-NAV-10, FR-NAV-11): `e2e/story-s1.spec.ts`, in
+  CI's e2e job (the template provider is the default).
 - [ ] FR-NAV-01..12 tests pass.
 - [ ] LLM validator tests cover valid output, a bad citation, a wrong number, decision
   language, refusal, timeout and budget exceeded (FR-NAV-06, NFR-13).
-- [ ] `just llm-eval` run once with a real key; report committed (doc 15 §8).
+- [ ] `just llm-eval` run once with a real key; report committed (doc 15 §8). **Not done:** the
+  PoC ships on the template provider (TD-12).
 - [ ] DD packs are complete for 100% of S-1 cases (NFR-07).
 
 ## M6 — Jatayu (Chase) loop
@@ -192,10 +204,15 @@ tickets); story S-3 runner.
 
 Exit criteria:
 
-- [ ] ENG-S3 and E2E-S3 pass (FR-CHS-03).
-- [ ] Taint conservation and the lien ≤ taint property tests pass (FR-CHS-01, FR-CHS-05).
-- [ ] No lien without approval (FR-CHS-04). Every lien has recorded reasons (FR-CHS-06).
-- [ ] Trace ≤ 5 s on the demo dataset (NFR-04).
+- [x] ENG-S3 and E2E-S3 pass (FR-CHS-03): `tests/golden/test_eng_s3.py` and
+  `e2e/story-s3.spec.ts`.
+- [x] Taint conservation and the lien ≤ taint property tests pass (FR-CHS-01, FR-CHS-05):
+  `test_taint_is_conserved_and_never_exceeds_the_balance` and `tests/unit/test_chase_liens.py`.
+- [x] No lien without approval (FR-CHS-04). Every lien has recorded reasons (FR-CHS-06):
+  `tests/integration/test_chase_liens.py` (`test_no_lien_without_the_approve_call`, and the
+  placed lien's `recorded_reasons`).
+- [x] Trace ≤ 5 s on the demo dataset (NFR-04): `test_nfr_04_on_the_demo_dataset` (`slow`,
+  nightly).
 
 ## M7 — Learning loop and Typology Scout
 
@@ -209,7 +226,8 @@ rollback).
 
 Exit criteria:
 
-- [ ] ENG-S4 and E2E-S4 pass (FR-SCT-07).
+- [ ] ENG-S4 and E2E-S4 pass (FR-SCT-07). **Not met:** accepted as a known limitation of the
+  PoC (TD-6); ENG-S4 is strict `xfail` and E2E-S4 `test.fail`.
 - [ ] FR-SCT-01..06 and FR-LRN-01, 02, 04, 05 pass. FR-LRN-03 passes (if not cut).
 - [ ] A learning run on the demo dataset produces a CANDIDATE whose held-out log loss is ≤ the
   parent's (expected, because the simulator's truth differs from KB v1). Checked nightly by
@@ -228,11 +246,13 @@ the markdown export; the live KPIs on Overview.
 
 Exit criteria:
 
-- [ ] E2E-S5 passes on `test` (FR-EVL-04).
-- [ ] A full `eval` run completes in ≤ 40 min on a 4-core Kaggle CPU notebook (doc 22 §1). Two
-  runs with the same seed give identical metrics (NFR-01).
-- [ ] The report is committed to `docs/reports/` with an honest statement for each
-  pre-registered target (doc 22 §5).
+- [x] E2E-S5 passes on `test` (FR-EVL-04): `e2e/evaluation.spec.ts`, in CI's e2e job.
+- [x] A full `eval` run completes in ≤ 40 min on a 4-core Kaggle CPU notebook (doc 22 §1). Two
+  runs with the same seed give identical metrics (NFR-01): 37.7, 39.2 and 39.8 min (doc 22 §1,
+  #302); the replays and metrics are checked identical on a rerun
+  (`tests/unit/test_evaluation_*.py`).
+- [x] The report is committed to `docs/reports/` with an honest statement for each
+  pre-registered target (doc 22 §5): `docs/reports/evaluation-eval-2026-12-14.md` (#124).
 
 ## M9 — Hardening and demo readiness
 
@@ -249,7 +269,8 @@ Exit criteria:
 
 - [ ] NFR-02, 03, 04, 06 met under load, or documented.
 - [ ] The restore drill passes in ≤ 30 min (NFR-11, FR-DEP-05).
-- [ ] E2E-RESET, E2E-RBAC and E2E-A11Y pass.
+- [x] E2E-RESET, E2E-RBAC and E2E-A11Y pass: `e2e/stories.spec.ts`, `e2e/rbac.spec.ts` and
+  `e2e/a11y.spec.ts`, in CI's e2e job.
 - [ ] Two consecutive full rehearsals (reset → S-1 → S-2 → S-3 → S-4 → S-5) on the live site
   without manual intervention.
 - [ ] Zero open HIGH/CRITICAL vulnerabilities without a waiver.
