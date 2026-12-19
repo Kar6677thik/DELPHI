@@ -3,7 +3,6 @@ facts over hand-built bank rows, relative to the case's ``as_of``, as the app ro
 
 from __future__ import annotations
 
-import os
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
@@ -448,9 +447,7 @@ def test_payee_relationship_counts_earlier_executed_payments(bank: Bank) -> None
     assert outcome == "ESTABLISHED_PAYEE" and fetched.facts["prior_payments"] == 2
 
 
-@pytest.mark.skipif(
-    os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
-)
+@pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
 @pytest.mark.benchmark
 def test_nfr_04_evidence_fetch_on_the_demo_dataset(
     create_database: Callable[[], str], kb: KnowledgeBase

@@ -212,7 +212,9 @@ Exit criteria:
 - [ ] ENG-S4 and E2E-S4 pass (FR-SCT-07).
 - [ ] FR-SCT-01..06 and FR-LRN-01, 02, 04, 05 pass. FR-LRN-03 passes (if not cut).
 - [ ] A learning run on the demo dataset produces a CANDIDATE whose held-out log loss is ≤ the
-  parent's (expected, because the simulator's truth differs from KB v1).
+  parent's (expected, because the simulator's truth differs from KB v1). Checked nightly by
+  `tests/integration/test_learning_on_demo.py` (#516). **Not met yet:** the candidate is about
+  0.002 nats worse; the cause is TD-16.
 - [ ] The coaching-adaptation switch triggers `PROBE_YIELD_DEGRADED` within 7 sim-days on the
   `test` profile.
 

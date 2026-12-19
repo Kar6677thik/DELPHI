@@ -110,6 +110,13 @@ evidence. Any other CANDIDATE still goes through shadow.
 - **Pending learning stops at a new ACTIVE.** When another version becomes ACTIVE (a typology
   promotion, say), the pending learning candidates no longer have ACTIVE as their parent. Their
   learning is not carried into the next run.
+- **On `demo`, the candidate's held-out loss is higher (TD-16, #516).** The nightly check
+  (`tests/integration/test_learning_on_demo.py`) seeds `demo`, has the worker's Guardian decide
+  4,000 background draws, labels them by docs/14 §7's model and runs `RUN_LEARNING`. Every
+  held-out subject is GENUINE, and learning sharpens KB v1's GENUINE rows (ESS 20) to the
+  background traffic's outcome mix. The few genuine payments with a less common outcome (a
+  CLEAN_UNKNOWN payee) then score worse, by more than the common ones gain. The candidate was
+  about 0.002 nats worse, inside the promotion guard's 0.02. The check is `xfail(strict=True)`.
 
 **Selection-bias note (shown in the diff report):** likelihoods are conditional on h, so the
 probe-selection policy does not bias them. *Which* subjects get labels does depend on the

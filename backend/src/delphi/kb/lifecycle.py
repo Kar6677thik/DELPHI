@@ -15,8 +15,8 @@
   ``kb`` cannot read the sensing models itself.
 - **Activate a candidate:** CANDIDATE → ACTIVE directly (``activate_candidate``), which
   docs/07 §1 allows for learning runs, question-bank approvals and sensing-class updates, each
-  behind its producer's own guard. Only learning runs use it so far (docs/12 §2); a
-  question-bank batch's CANDIDATE waits for its own guarded promotion.
+  behind its producer's own guard. Learning runs (docs/12 §2) and question-bank batches
+  (``kb.question_promotion``, docs/07 §9) use it.
 - **Rollback:** a RETIRED version becomes ACTIVE again, with a reason; the current ACTIVE
   becomes RETIRED. It runs the open-mass check too, under the sensing models ACTIVE now (#464).
 - **Reject:** a CANDIDATE or SHADOW version becomes REJECTED. The question variants a
@@ -203,8 +203,7 @@ def promote(
         raise DelphiError(
             f"KB version {version_id} is a CANDIDATE, and only a SHADOW version is promoted "
             "this way. A CANDIDATE goes straight to ACTIVE only through its producer's guarded "
-            "promotion (docs/07 §1), which learning runs have and question-bank batches don't "
-            "have yet.",
+            "promotion (docs/07 §1), which learning runs and question-bank batches have.",
             code=ProblemCode.INVALID_STATE_TRANSITION,
         )
     if status is not KbStatus.SHADOW:

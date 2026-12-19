@@ -671,7 +671,8 @@ payment.
 
 **Time scale**: in `DEMO` mode every *simulated duration* (dwell, latencies, cooling-off,
 golden hour, SLA timers) is multiplied by `demo_time_scale` = 1/30. The UI shows durations in
-"sim minutes" = real seconds × 30 / 60.
+"sim minutes" = real seconds × 30 / 60. **Not built (TD-15, #517):** `DELPHI_TIME_MODE` is not a
+setting, so every duration runs in real time, and the UI shows real durations.
 
 
 **Bounded delivery** (2026-11-22 incident): `LABEL_DELIVERY` delivers at most 50 batches of 1,000

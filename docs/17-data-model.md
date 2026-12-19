@@ -176,6 +176,11 @@ campaigns(id, leading_hypothesis, case_count, f3_stage_max, expected_loss_paise,
        -- migration 0022 (#107); idx (rank_score desc, id desc)
        -- WHERE merged_into IS NULL AND case_count > 0 (the list's filter and order);
        -- cases.campaign_id gets its foreign key here (NOT VALID, then VALIDATE), with an index
+case_summaries(case_id pk → cases ON DELETE CASCADE, record_ids jsonb, summary, source
+               (LLM|TEMPLATE), citations jsonb, created_at, updated_at)
+       -- migration 0038 (#530); the DD pack's summary (doc 09 §7), written by LLM_CASE_SUMMARY
+       -- for record_ids, the case's current evidence records oldest first; shown only while
+       -- they are still current, and replaced by the summary of a newer set
 case_entities(case_id → cases ON DELETE CASCADE, entity, pk(case_id, entity))
        idx (entity, case_id)
        -- 0017 (#107): "device:…", "account:…" or "ip24:…", written once per case
@@ -214,7 +219,10 @@ cfcfrms_tickets(id, lien_id, target_bank, status (DRAFTED|SENT_SIMULATED|ACKNOWL
 
 scout_runs(id, job_id, started_at, finished_at, n_items, n_clusters, params jsonb)
 scout_clusters(id, run_id, size, member_refs jsonb, distinguishing_features jsonb,
-               outcome_profile jsonb, created_at)
+               outcome_profile jsonb, created_at, described_name null, description null,
+               description_source null)
+       -- 0039 (#530): LLM_TYPOLOGY_DESCRIPTION's suggestion; all three NULL or all set, with
+       -- description_source LLM or TEMPLATE (a CHECK)
 typology_drafts(id, cluster_id null, status, revision int, spec jsonb, last_edited_by,
                 editors uuid[] (every user who ever saved a revision),
                 backtest_report jsonb null, backtested_revision null, shadow_kb_version_id null,
@@ -266,7 +274,9 @@ jobs(id, type, status (QUEUED|RUNNING|SUCCEEDED|FAILED|CANCELLED), params jsonb,
      created_by null, created_at, started_at null, finished_at null)
    idx (status, run_after); idx (type, finished_at) (migration 0020, the Scout auto-trigger's back-off)
 outbox_events(id bigint identity, type, entity_id, payload jsonb, at)   idx (at)
-ops_backup_runs(id bigint identity, finished_at, file_name, size_bytes, status)  -- written by the backup CronJob
+ops_backup_runs(id bigint identity, finished_at default now(), file_name null, size_bytes null,
+                status (SUCCEEDED|FAILED))   -- migration 0037 (#528); written by the backup CronJob
+                (doc 23 §8), read by the Overview's BACKUP_AGE alert (doc 20 §4); kept by the demo reset
 llm_calls(id, purpose, provider, model null, prompt_version, request_redacted jsonb null,
           response jsonb null, status, validation jsonb, input_tokens, output_tokens, latency_ms,
           created_at)   -- migration 0008; one row per attempt, the model's and the template's
