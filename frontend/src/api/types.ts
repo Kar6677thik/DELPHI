@@ -89,6 +89,8 @@ export type ScoutQueue = Schemas['QueueView'];
 export type ClusterView = Schemas['ClusterView'];
 export type ClusterPage = Schemas['ClusterPage'];
 export type DraftView = Schemas['DraftView'];
+/** `GET /typology-drafts/{id}/shadow-report` (docs/11 §5). */
+export type ShadowReport = Schemas['ShadowReportView'];
 export type DraftPatch = Schemas['DraftPatch'];
 export type DraftStatus = Schemas['DraftStatus'];
 export type DraftIssue = Schemas['DraftIssue'];

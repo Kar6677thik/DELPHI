@@ -3669,6 +3669,8 @@ export interface components {
             disagreements: components["schemas"]["ShadowDisagreementView"][];
             /** Shadow Only Sources */
             shadow_only_sources: string[];
+            /** Minimum Sessions */
+            minimum_sessions: number | null;
         };
         /** SharedEntity */
         SharedEntity: {
