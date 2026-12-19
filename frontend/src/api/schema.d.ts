@@ -359,16 +359,18 @@ export interface paths {
         put?: never;
         /**
          * Promote Kb Version
-         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
-         *     (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
-         *     longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
-         *     its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
-         *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
-         *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
-         *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE, which can't be shadowed either). 422
-         *     `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
-         *     more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
+         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), a learning run's CANDIDATE → ACTIVE
+         *     (docs/12 §2), or a question-bank batch's (docs/07 §9); the previous ACTIVE is retired. 409
+         *     `KB_STALE_PARENT` when its parent is no longer ACTIVE; `LEARNING_GUARD` when a learning
+         *     candidate's held-out log loss is worse than its parent's by more than
+         *     `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored) and no `override_reason` is
+         *     given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions` (`…_demo` in DEMO);
+         *     `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came from (or, for any
+         *     other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any other status (any
+         *     other CANDIDATE, which can't be shadowed either). 422 `KB_VALIDATION_FAILED` when a
+         *     question-bank batch's version does more than add approved variants, or when its KB-only
+         *     typologies' `open_mass_share` values would sum to more than 0.9 under the sensing models
+         *     ACTIVE now (docs/06 §11).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;

@@ -270,6 +270,7 @@ export const handlers = [
   http.get('/api/v1/status', () => HttpResponse.json(MOCK_STATUS)),
   http.get('/api/v1/guardian/sessions', () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get('/api/v1/learning/trace-analytics', () => HttpResponse.json(MOCK_TRACE_ANALYTICS)),
+  http.get('/api/v1/learning/runs', () => HttpResponse.json({ items: [], next_cursor: null })),
   http.post('/api/v1/auth/login', async ({ request }) => {
     if (request.headers.get(CSRF_HEADER) !== '1') {
       return problem(403, 'Forbidden', 'CSRF_REJECTED', 'Missing CSRF header.', request.url);

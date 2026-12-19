@@ -327,7 +327,8 @@ describe('the question bank review', () => {
     );
     renderApp('/kb/questions');
     expect(await screen.findByRole('option', { name: 'Collect intent check' })).toBeInTheDocument();
-    expect(lists).toEqual([null, 'older']);
+    // Both the ACTIVE KB and the waiting batches (#522) walk these pages, and no other.
+    expect(new Set(lists)).toEqual(new Set([null, 'older']));
   });
 
   it('sends the same Idempotency-Key when a Draft is retried, and a new one after it works', async () => {
@@ -627,6 +628,90 @@ describe('the question bank review', () => {
     await user.click(screen.getByRole('button', { name: 'Approve batch' }));
     expect(await screen.findByText(/Candidate KB version 7 holds 1 variant/)).toBeVisible();
     expect(seen.batches).toBe(1);
+  });
+
+  /** A CANDIDATE from a batch (v7, on v1), and a learning run's (v8), which is not one. */
+  function serveCandidates(activeId = 1) {
+    const sent: string[] = [];
+    const statuses: Record<number, string> = { 1: 'RETIRED', 7: 'CANDIDATE', 8: 'CANDIDATE' };
+    statuses[activeId] = 'ACTIVE';
+    const held = [variant({ status: 'APPROVED', included_in_kb_version: 7 })];
+    serve([]);
+    server.use(
+      http.get('/api/v1/kb/versions', () =>
+        HttpResponse.json({
+          items: Object.entries(statuses)
+            .map(([id, status]) => ({
+              ...KB_VERSION,
+              id: Number(id),
+              status,
+              parent_id: Number(id) > 1 ? 1 : null,
+            }))
+            .reverse(),
+          next_cursor: null,
+        }),
+      ),
+      http.get('/api/v1/kb/versions/:id', ({ params }) =>
+        HttpResponse.json({ ...KB_VERSION, id: Number(params.id), content: KB_CONTENT }),
+      ),
+      http.get('/api/v1/question-bank/variants', ({ request }) => {
+        const params = new URL(request.url).searchParams;
+        const included = params.get('status') === 'APPROVED' && params.get('included') === 'true';
+        return HttpResponse.json({ items: included ? held : [], next_cursor: null });
+      }),
+      http.post('/api/v1/kb/versions/:id/:action', ({ params }) => {
+        sent.push(`${String(params.id)}/${String(params.action)}`);
+        statuses[7] = params.action === 'promote' ? 'ACTIVE' : 'REJECTED';
+        if (params.action === 'promote') statuses[activeId] = 'RETIRED';
+        return HttpResponse.json({ ...KB_VERSION, id: 7, status: statuses[7] });
+      }),
+    );
+    return { sent, statuses };
+  }
+
+  it('promotes a batch it did not make itself, after a confirmation (#522)', async () => {
+    const { sent } = serveCandidates();
+    const { user } = renderApp('/kb/questions');
+    const row = await screen.findByRole('listitem', { name: 'KB version 7' });
+    expect(row).toHaveTextContent('adds 1 approved variant.');
+    expect(screen.queryByRole('listitem', { name: 'KB version 8' })).toBeNull();
+    await user.click(within(row).getByRole('button', { name: 'Promote version 7' }));
+    expect(within(row).getByRole('group', { name: 'Confirm' })).toHaveTextContent(
+      'Version 1 is retired',
+    );
+    expect(sent).toEqual([]);
+    await user.click(within(row).getByRole('button', { name: 'Yes, promote it' }));
+    expect(await screen.findByText(/KB version 7 is in use/)).toBeVisible();
+    expect(sent).toEqual(['7/promote']);
+    expect(screen.queryByRole('listitem', { name: 'KB version 7' })).toBeNull();
+  });
+
+  it('offers to reject a batch whose parent is no longer in use (#522)', async () => {
+    const { sent } = serveCandidates(9);
+    const { user } = renderApp('/kb/questions');
+    const row = await screen.findByRole('listitem', { name: 'KB version 7' });
+    expect(row).toHaveTextContent('built on version 1, but version 9 is in use now');
+    expect(within(row).queryByRole('button', { name: /Promote/ })).toBeNull();
+    await user.click(within(row).getByRole('button', { name: 'Reject version 7' }));
+    expect(await screen.findByText(/can go into a new batch/)).toBeVisible();
+    expect(sent).toEqual(['7/reject']);
+  });
+
+  it('shows why a promotion was refused, and what is true now (#522)', async () => {
+    const { statuses } = serveCandidates();
+    server.use(
+      http.post('/api/v1/kb/versions/:id/promote', ({ request }) => {
+        statuses[1] = 'RETIRED'; // another engineer promoted version 9 meanwhile
+        statuses[9] = 'ACTIVE';
+        return problem(409, 'Conflict', 'KB_STALE_PARENT', 'Its parent is retired.', request.url);
+      }),
+    );
+    const { user } = renderApp('/kb/questions');
+    await user.click(await screen.findByRole('button', { name: 'Promote version 7' }));
+    await user.click(screen.getByRole('button', { name: 'Yes, promote it' }));
+    const row = screen.getByRole('listitem', { name: 'KB version 7' });
+    expect(await within(row).findByRole('alert')).toHaveTextContent('Its parent is retired.');
+    expect(await within(row).findByRole('button', { name: 'Reject version 7' })).toBeVisible();
   });
 
   it('counts every variant in the batch, not only the ids the answer lists', async () => {
