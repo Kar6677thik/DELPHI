@@ -28,8 +28,13 @@ CONFIG = OpeConfig(bootstrap_resamples=200, min_ess=30.0, min_support_coverage=0
 EPS = 0.05  # kb/engine.yaml exploration_epsilon
 GREEDY, OTHER, OTP = "PURPOSE_QUESTION", "BIOMETRIC_STEP_UP", "OTP_STEP_UP"  # all LOW tier
 E = sorted([GREEDY, OTHER, OTP])
-BEFORE = {"GENUINE": 0.5, "APP_INVESTMENT": 0.5}
-AFTER = {"GENUINE": 0.8, "APP_INVESTMENT": 0.2}
+# KB v1's other active probes: eligible too, but with a negative net, so they are not in E.
+REST = ("SPELL_BREAKER_DIGITAL_ARREST", "SPELL_BREAKER_INVESTMENT", "COOLING_OFF",
+        "COLLECT_INTENT_CHECK")  # fmt: skip
+FRAUD = ("ATO", "APP_DIGITAL_ARREST", "APP_INVESTMENT", "MULE", "UNEXPLAINED")
+# A belief over every KB v1 hypothesis, so a learning run's candidate KB can re-plan it (#521).
+BEFORE = {"GENUINE": 0.5, **dict.fromkeys(FRAUD, 0.1)}
+AFTER = {"GENUINE": 0.8, **dict.fromkeys(FRAUD, 0.04)}
 GAIN = math.log2(0.8 / 0.5)  # every round's reward: its label is GENUINE
 
 
@@ -42,6 +47,10 @@ def _candidates() -> list[dict[str, Any]]:
          "voi_myopic_paise": 600, "net_value_paise": 500},
         {"source_key": OTP, "eligible": True, "cost_paise": 100,
          "voi_myopic_paise": 200, "net_value_paise": 100},
+        *({"source_key": key, "eligible": True, "cost_paise": 100,
+           "voi_myopic_paise": 0, "net_value_paise": -100} for key in REST),
+        {"source_key": "CALL_STATUS", "eligible": False, "ineligible_reason": "ALREADY_OBSERVED",
+         "cost_paise": 0, "voi_myopic_paise": None, "net_value_paise": None},
     ]  # fmt: skip
 
 
@@ -141,10 +150,11 @@ def test_a_learning_run_builds_the_ope_table(env: Env) -> None:  # noqa: F811
     table = _run(env)["ope"]
     assert table["sessions"] == 43  # the labelled ones with an active probe, the unlabelled not
     assert (table["rounds"], table["left_out"], table["rebuild_mismatch"]) == (40, 2, 1)
-    assert table["pending_targets"] == ["greedy under candidate KB"]
+    assert table["pending_targets"] == []
     found = _by_policy(table)
     assert list(found) == [
         "logged",
+        "greedy under candidate KB",
         "myopic VoI greedy",
         "OTP-first (if eligible) else greedy",
         "uniform over E",
@@ -152,6 +162,11 @@ def test_a_learning_run_builds_the_ope_table(env: Env) -> None:  # noqa: F811
     logged = found["logged"]
     assert logged["status"] == "OK" and logged["value"] == pytest.approx(GAIN)
     assert logged["ci_low"] == pytest.approx(GAIN) and logged["ess"] == pytest.approx(40)
+    # The learned KB, re-planning each context (₹4,80,000, not vulnerable), asks the purpose
+    # question too: the 36 greedy rounds carry it.
+    candidate = found["greedy under candidate KB"]
+    assert candidate["status"] == "OK" and candidate["ess"] == pytest.approx(36)
+    assert candidate["value"] == pytest.approx(GAIN) and candidate["support_coverage"] == 1.0
     myopic = found["myopic VoI greedy"]  # the purpose question: the 36 greedy rounds
     assert myopic["status"] == "OK" and myopic["ess"] == pytest.approx(36)
     assert myopic["value"] == pytest.approx(GAIN) and myopic["support_coverage"] == 1.0

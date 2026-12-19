@@ -35,6 +35,8 @@ PROPENSITY_TOLERANCE = 1e-9
 # unchanged, so its reward is 0; PENDING and AWAITING_CUSTOMER haven't ended, and an ERROR run
 # (a cancelled session, say) observed nothing.
 COUNTED_STATUSES = frozenset({"COMPLETED", "TIMED_OUT"})
+# docs/06 §6: the planner's STOP. It is never in E, so a target that stops has no support.
+STOP_ACTION = "STOP"
 
 
 class OpeStatus(StrEnum):
@@ -144,6 +146,17 @@ def first_choice(source_key: str) -> Policy:
         if any(c.source_key == source_key and c.eligible for c in probe.candidates):
             return {source_key: 1.0}
         return {greedy_action(probe): 1.0}
+
+    return policy
+
+
+def chosen(choices: Mapping[UUID, str | None]) -> Policy:
+    """A deterministic target whose choice in each session was worked out beforehand ("greedy
+    under candidate KB", #521). A session it has no choice for, or where it stops, gets STOP,
+    which is outside E_i: no support there (docs/12 §3)."""
+
+    def policy(probe: LoggedProbe) -> Mapping[str, float]:
+        return {choices.get(probe.session_id) or STOP_ACTION: 1.0}
 
     return policy
 
