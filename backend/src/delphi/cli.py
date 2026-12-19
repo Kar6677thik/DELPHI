@@ -54,6 +54,7 @@ from delphi.kb.loader import load_and_validate
 from delphi.kb.model import KnowledgeBase
 from delphi.kb.question_variants import register_question_variant_jobs
 from delphi.kb.store import active_version, active_version_id, ensure_kb_v1
+from delphi.learning.api import ope_config
 from delphi.learning.dirichlet import LearningParams
 from delphi.learning.drift import DriftConfig
 from delphi.learning.jobs import register_learning_jobs, restore_probe_yield_gauge
@@ -456,6 +457,7 @@ def worker_registry(
         ),
         max_subjects=settings.learning_max_subjects,
         drift=DriftConfig.of(settings),
+        ope=ope_config(settings),
     )
     llm = LlmService(
         platform.sessions,

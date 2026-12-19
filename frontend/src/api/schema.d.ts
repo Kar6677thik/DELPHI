@@ -1473,6 +1473,28 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/learning/ope": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Read Ope
+         * @description docs/12 §3 (FR-LRN-03, #521): off-policy evaluation of the first active probe, for the
+         *     logged policy and each target, as the newest ``RUN_LEARNING`` computed it. The worker runs the
+         *     bootstrap; this only reads the stored table.
+         */
+        get: operations["read_ope_api_v1_learning_ope_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/metrics/summary": {
         parameters: {
             query?: never;
@@ -3117,6 +3139,80 @@ export interface components {
         NewPayeeIn: {
             /** Vpa */
             vpa: string;
+        };
+        /** OpeConfigView */
+        OpeConfigView: {
+            /** Bootstrap Resamples */
+            bootstrap_resamples: number;
+            /** Min Ess */
+            min_ess: number;
+            /** Min Support Coverage */
+            min_support_coverage: number;
+        };
+        /**
+         * OpeEstimateView
+         * @description One policy's row (docs/12 §3). ``value`` and its CI are null unless ``status`` is OK:
+         *     UNSUPPORTED reads "Unsupported by logged data" (support coverage below the minimum, or
+         *     Σw = 0), INSUFFICIENT_DATA "insufficient data" (ESS below the minimum).
+         */
+        OpeEstimateView: {
+            /** Policy */
+            policy: string;
+            /**
+             * Status
+             * @enum {string}
+             */
+            status: "OK" | "INSUFFICIENT_DATA" | "UNSUPPORTED";
+            /** Value */
+            value: number | null;
+            /** Ci Low */
+            ci_low: number | null;
+            /** Ci High */
+            ci_high: number | null;
+            /** Ess */
+            ess: number;
+            /** N */
+            n: number;
+            /** Support Gap */
+            support_gap: number;
+            /** Support Coverage */
+            support_coverage: number;
+        };
+        /**
+         * OpeView
+         * @description docs/16 ``GET /learning/ope``: the newest learning run's table. Before any run built one,
+         *     ``learning_run_id`` is null and there are no estimates.
+         */
+        OpeView: {
+            /** Learning Run Id */
+            learning_run_id: string | null;
+            /** Computed At */
+            computed_at: string | null;
+            /**
+             * Sessions
+             * @description labelled sessions read, newest first
+             */
+            sessions: number;
+            /**
+             * Rounds
+             * @description first active probes evaluated
+             */
+            rounds: number;
+            /**
+             * Left Out
+             * @description no propensity, not ended, or a label the posterior lacks
+             */
+            left_out: number;
+            /** Rebuild Mismatch */
+            rebuild_mismatch: number;
+            /** Estimates */
+            estimates: components["schemas"]["OpeEstimateView"][];
+            /**
+             * Pending Targets
+             * @description targets this table does not have yet
+             */
+            pending_targets: string[];
+            config: components["schemas"]["OpeConfigView"] | null;
         };
         /** OptionAnswer */
         OptionAnswer: {
@@ -6477,6 +6573,35 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProbeYieldView"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_ope_api_v1_learning_ope_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OpeView"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

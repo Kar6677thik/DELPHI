@@ -277,3 +277,60 @@ def test_an_action_without_propensity_is_rejected() -> None:
     bad = LoggedProbe(UUID(int=4), "Z", 0.0, ("X", "Y"), CANDS, reward=0.0)
     with pytest.raises(OpeInputError):
         weights((bad,), uniform)
+
+
+def _stored_run(**changes: object) -> dict[str, object]:
+    """A run since migration 0036: the planner's E is stored with it (#319, #521)."""
+    run: dict[str, object] = {
+        "probe_key": "Y",
+        "status": "COMPLETED",
+        "selected_by": "GREEDY",
+        # The planner's nets were 100.6 and 99.5: Y won, but stored as 101 and 100 the rebuild
+        # would pick X.
+        "propensity": 1 - EPS + EPS / 2,
+        "exploration_set": ["Y", "X"],
+        "candidates": [
+            {
+                "source_key": "X",
+                "eligible": True,
+                "cost_paise": 1,
+                "voi_myopic_paise": 1,
+                "net_value_paise": 101,
+            },
+            {
+                "source_key": "Y",
+                "eligible": True,
+                "cost_paise": 1,
+                "voi_myopic_paise": 1,
+                "net_value_paise": 100,
+            },
+        ],
+        "posterior_before": {"GENUINE": 0.5, "APP_INVESTMENT": 0.5},
+        "posterior_after": {"GENUINE": 0.2, "APP_INVESTMENT": 0.8},
+    }
+    return {**run, **changes}
+
+
+def test_a_run_with_its_stored_exploration_set_is_read_as_it_is() -> None:
+    """docs/12 §3 (#521): the stored E is used, not rebuilt, so the rounding can't drop it."""
+    tiers = {"X": 1, "Y": 1}
+    probe = logged_probe(UUID(int=7), _stored_run(), "APP_INVESTMENT", tiers, EPS)
+    assert probe.exploration_set == ("X", "Y") and probe.action == "Y"
+    explored = _stored_run(selected_by="EXPLORE", probe_key="X", propensity=EPS / 2)
+    assert logged_probe(UUID(int=7), explored, "GENUINE", tiers, EPS).action == "X"
+    without = {k: v for k, v in _stored_run().items() if k != "exploration_set"}
+    with pytest.raises(RebuildMismatchError):  # rebuilt, a* is X: the log disagrees
+        logged_probe(UUID(int=7), without, "GENUINE", tiers, EPS)
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"propensity": 0.5},  # neither ε/|E| nor 1 − ε + ε/|E|
+        {"exploration_set": ["X"]},  # the action is not in it
+        {"exploration_set": []},
+    ],
+)
+def test_a_stored_exploration_set_must_agree_with_its_log(changes: dict[str, object]) -> None:
+    with pytest.raises(RebuildMismatchError):
+        logged_probe(UUID(int=7), _stored_run(**changes), "GENUINE", {"X": 1, "Y": 1}, EPS)

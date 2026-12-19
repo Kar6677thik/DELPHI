@@ -30,6 +30,23 @@ export function useTraceAnalytics(days: TraceWindow) {
   });
 }
 
+// ------------------------------------------------------- off-policy evaluation (docs/12 §3)
+
+/** `GET /learning/ope`: the newest learning run's OPE table (#521). */
+export type OpeView = Schemas['OpeView'];
+export type OpeEstimate = Schemas['OpeEstimateView'];
+
+/**
+ * The table a learning run built. It sits under the runs' key, so a run that ends (which builds
+ * a new table) refreshes it too.
+ */
+export function useOpe() {
+  return useQuery({
+    queryKey: [...LEARNING_QUERY_KEY, 'runs', 'ope'],
+    queryFn: () => getJson<OpeView>('/learning/ope'),
+  });
+}
+
 // ---------------------------------------------------------------- learning runs (docs/12 §2)
 
 /** A row of `GET /learning/runs`: a run without its report's rows (#520). */

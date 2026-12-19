@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw';
 
 import { CSRF_HEADER } from '../../src/api/client';
-import type { TraceAnalytics } from '../../src/api/learning';
+import type { OpeView, TraceAnalytics } from '../../src/api/learning';
 import type {
   CaseDetail,
   CasePage,
@@ -239,6 +239,19 @@ export const MOCK_SUMMARY: MetricsSummary = {
   alerts_not_tracked: [],
 };
 
+/** `GET /learning/ope` before any learning run built the table (#521). */
+export const MOCK_OPE_EMPTY: OpeView = {
+  learning_run_id: null,
+  computed_at: null,
+  sessions: 0,
+  rounds: 0,
+  left_out: 0,
+  rebuild_mismatch: 0,
+  estimates: [],
+  pending_targets: [],
+  config: null,
+};
+
 /** `GET /learning/trace-analytics` over a quiet window; tests replace it with `server.use`. */
 export const MOCK_TRACE_ANALYTICS: TraceAnalytics = {
   window_days: 30,
@@ -271,6 +284,7 @@ export const handlers = [
   http.get('/api/v1/guardian/sessions', () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get('/api/v1/learning/trace-analytics', () => HttpResponse.json(MOCK_TRACE_ANALYTICS)),
   http.get('/api/v1/learning/runs', () => HttpResponse.json({ items: [], next_cursor: null })),
+  http.get('/api/v1/learning/ope', () => HttpResponse.json(MOCK_OPE_EMPTY)),
   http.post('/api/v1/auth/login', async ({ request }) => {
     if (request.headers.get(CSRF_HEADER) !== '1') {
       return problem(403, 'Forbidden', 'CSRF_REJECTED', 'Missing CSRF header.', request.url);
