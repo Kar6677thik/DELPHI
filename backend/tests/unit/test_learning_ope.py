@@ -11,6 +11,7 @@ import pytest
 from delphi.engine.planner import TIE_TOLERANCE_PAISE, explore
 from delphi.engine.types import CompiledProfile
 from delphi.learning.ope import (
+    BOOTSTRAP_CHUNK,
     LoggedCandidate,
     LoggedProbe,
     OpeConfig,
@@ -18,11 +19,13 @@ from delphi.learning.ope import (
     OpeStatus,
     RebuildMismatchError,
     RoundRow,
+    _bootstrap,
     collect_rounds,
     effective_sample_size,
     evaluate,
     exploration_set,
     first_choice,
+    greedy_action,
     logged_probe,
     myopic_greedy,
     true_gain,
@@ -115,6 +118,33 @@ def test_the_bootstrap_is_reproducible() -> None:
     a = evaluate("uniform", LOGGED * 20, uniform, LOOSE, np.random.default_rng(5))
     b = evaluate("uniform", LOGGED * 20, uniform, LOOSE, np.random.default_rng(5))
     assert (a.ci_low, a.ci_high) == (b.ci_low, b.ci_high)
+
+
+def test_the_bootstrap_resamples_in_chunks_with_the_same_interval() -> None:
+    """#555 review: the memory is bounded by the chunk, not by the resamples setting, and the
+    interval is the one a single draw gives for the same seed."""
+    rng = np.random.default_rng(11)
+    w = rng.random(301) * (rng.random(301) > 0.3)  # some w = 0, as an unsupported round
+    r = rng.normal(size=301)
+    whole = _bootstrap(w, r, 1_000, np.random.default_rng(7), chunk=1_000)
+    for chunk in (1, 50, 333):
+        assert _bootstrap(w, r, 1_000, np.random.default_rng(7), chunk=chunk) == whole
+
+    drawn: list[tuple[int, int]] = []
+
+    class Recording:
+        def __init__(self) -> None:
+            self.rng = np.random.default_rng(7)
+
+        def integers(self, low: int, high: int, size: tuple[int, int]) -> np.ndarray:
+            drawn.append(size)
+            return self.rng.integers(low, high, size=size)
+
+    _bootstrap(w, r, 1_000, Recording())  # type: ignore[arg-type]
+    assert (
+        max(rows for rows, _ in drawn) == BOOTSTRAP_CHUNK
+        and sum(rows for rows, _ in drawn) == 1_000
+    )
 
 
 def test_exploration_set_follows_docs_06_section_10() -> None:
@@ -212,6 +242,19 @@ def test_a_negative_net_stored_as_zero_is_a_rebuild_mismatch() -> None:
     assert rounds.rebuild_mismatch == 1
 
 
+def test_a_learning_run_counts_a_row_it_cannot_evaluate_instead_of_failing() -> None:
+    """#555 review: an old row with no eligible candidate raises for a caller that wants it
+    to, but a learning run's table leaves it out and counts it, so the run still learns."""
+    broken = _row({"X": 500.0}, {"X": 1}, "X", "GREEDY", 1.0, session=1)
+    broken.run["candidates"][0]["eligible"] = False
+    good = _row({"X": 500.0, "Y": 3.0}, {"X": 1, "Y": 1}, "X", "GREEDY", 0.8 + EPS / 2, session=2)
+    with pytest.raises(OpeInputError, match="no eligible candidate"):
+        collect_rounds([broken, good])
+    rounds = collect_rounds([broken, good], skip_invalid=True)
+    assert [p.session_id for p in rounds.probes] == [UUID(int=2)]
+    assert (rounds.invalid, rounds.rebuild_mismatch) == (1, 0)
+
+
 def test_a_tie_made_by_rounding_is_a_rebuild_mismatch() -> None:
     # 100.6 and 99.5 are not a tie as floats (a* = A, tier 2). Rounded to 101 and 100 they are,
     # and the tie-break picks B (tier 1): the rebuilt a* is not the logged greedy action.
@@ -277,3 +320,73 @@ def test_an_action_without_propensity_is_rejected() -> None:
     bad = LoggedProbe(UUID(int=4), "Z", 0.0, ("X", "Y"), CANDS, reward=0.0)
     with pytest.raises(OpeInputError):
         weights((bad,), uniform)
+
+
+def _stored_run(**changes: object) -> dict[str, object]:
+    """A run since migration 0036: the planner's E is stored with it (#319, #521)."""
+    run: dict[str, object] = {
+        "probe_key": "Y",
+        "status": "COMPLETED",
+        "selected_by": "GREEDY",
+        # The planner's nets were 100.6 and 99.5: Y won, but stored as 101 and 100 the rebuild
+        # would pick X.
+        "propensity": 1 - EPS + EPS / 2,
+        "exploration_set": ["Y", "X"],
+        "candidates": [
+            {
+                "source_key": "X",
+                "eligible": True,
+                "cost_paise": 1,
+                "voi_myopic_paise": 1,
+                "net_value_paise": 101,
+            },
+            {
+                "source_key": "Y",
+                "eligible": True,
+                "cost_paise": 1,
+                "voi_myopic_paise": 1,
+                "net_value_paise": 100,
+            },
+        ],
+        "posterior_before": {"GENUINE": 0.5, "APP_INVESTMENT": 0.5},
+        "posterior_after": {"GENUINE": 0.2, "APP_INVESTMENT": 0.8},
+    }
+    return {**run, **changes}
+
+
+def test_a_run_with_its_stored_exploration_set_is_read_as_it_is() -> None:
+    """docs/12 §3 (#521): the stored E is used, not rebuilt, so the rounding can't drop it."""
+    tiers = {"X": 1, "Y": 1}
+    probe = logged_probe(UUID(int=7), _stored_run(), "APP_INVESTMENT", tiers, EPS)
+    assert probe.exploration_set == ("X", "Y") and probe.action == "Y"
+    explored = _stored_run(selected_by="EXPLORE", probe_key="X", propensity=EPS / 2)
+    assert logged_probe(UUID(int=7), explored, "GENUINE", tiers, EPS).action == "X"
+    without = {k: v for k, v in _stored_run().items() if k != "exploration_set"}
+    with pytest.raises(RebuildMismatchError):  # rebuilt, a* is X: the log disagrees
+        logged_probe(UUID(int=7), without, "GENUINE", tiers, EPS)
+
+
+def test_a_stored_run_that_took_a_star_is_its_own_greedy_choice() -> None:
+    """#555 review: the stored nets would rebuild a* as X, but the propensity 1 − ε + ε/|E|
+    says Y was a*, so the "else greedy" fallback takes Y. An explored round doesn't say."""
+    tiers = {"X": 1, "Y": 1}
+    probe = logged_probe(UUID(int=7), _stored_run(), "APP_INVESTMENT", tiers, EPS)
+    assert (probe.logged_greedy, greedy_action(probe)) == ("Y", "Y")
+    assert first_choice("OTP_STEP_UP")(probe) == {"Y": 1.0}  # no OTP among the candidates
+    explored = _stored_run(selected_by="EXPLORE", probe_key="X", propensity=EPS / 2)
+    probe = logged_probe(UUID(int=7), explored, "GENUINE", tiers, EPS)
+    assert (probe.logged_greedy, greedy_action(probe)) == (None, "X")  # rebuilt
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        {"propensity": 0.5},  # neither ε/|E| nor 1 − ε + ε/|E|
+        {"exploration_set": ["X"]},  # the action is not in it
+        {"exploration_set": []},
+        {"propensity": EPS / 2},  # a GREEDY row took a*: its propensity is the high one
+    ],
+)
+def test_a_stored_exploration_set_must_agree_with_its_log(changes: dict[str, object]) -> None:
+    with pytest.raises(RebuildMismatchError):
+        logged_probe(UUID(int=7), _stored_run(**changes), "GENUINE", {"X": 1, "Y": 1}, EPS)

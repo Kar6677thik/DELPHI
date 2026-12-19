@@ -33,21 +33,32 @@ CANDIDATE ───┤                                   │                    
     MUST pass through SHADOW (doc 11 §5–6).
 ```
 
+  In the PoC only a typology draft's version is ever in SHADOW, and it is created there (doc 11
+  §5). No route moves another CANDIDATE into SHADOW: `POST /kb/versions/{id}/shadow` was dropped
+  with the manual edit (owner's decision on #523 and #524, TD-17).
+
 - Producers of new versions, all with status CANDIDATE except where noted:
   - learning run (doc 12 §2);
   - question-bank approval batch (doc 07 §9);
-  - typology draft entering shadow (created directly as SHADOW, doc 11 §5);
-  - manual FDE edit of losses/costs/guardrails (`POST /kb/versions` from the KB page's
-    editor, which edits a copy of ACTIVE).
+  - typology draft entering shadow (created directly as SHADOW, doc 11 §5).
+
+  There is no manual edit in the app. A change to losses, costs, guardrails or classifier
+  thresholds is a reviewed PR on `kb/` (owner's decision on #523). It becomes KB v1 of a
+  database `delphi migrate` creates afresh; a database that already has a version keeps its own
+  (TD-17 records this and what an editor would take).
 - **Stale-parent rule.** Promotion (to SHADOW or ACTIVE) requires `parent_id` = the current
-  ACTIVE id. Otherwise the API returns `409 KB_STALE_PARENT`, and the UI offers **"Recreate on
-  current ACTIVE"**. That action re-runs the producing operation against the current ACTIVE
-  (re-run the learning update, re-apply the question approvals, re-apply the typology draft, or
-  re-apply the manual edit) and creates a new CANDIDATE/SHADOW. The stale version is marked
-  REJECTED with the reason `superseded by rebase`. Changes are therefore never lost silently.
-  The one exception is a learning run. Its re-run learns only from subjects no run has learned
-  from yet, so the observations a stale or rejected learning candidate learned are dropped, not
-  learned again. doc 12 §2 lists this under its known limits.
+  ACTIVE id. Otherwise the API returns `409 KB_STALE_PARENT`. What follows depends on the
+  producer, and no change is lost silently:
+  - a typology draft in shadow: the UI offers **"Recreate on current ACTIVE"**
+    (`POST /typology-drafts/{id}/rebase`, doc 11 §6), which re-applies the draft on the current
+    ACTIVE as a new SHADOW version. The stale version is marked REJECTED with the reason
+    `superseded by rebase`;
+  - a question-bank batch: reject the stale version, so its variants wait again, and approve
+    the batch again on the current ACTIVE (§9). There is no rebase route for it (#524, TD-17);
+  - a learning run: reject the stale candidate, and a new run starts from the current ACTIVE.
+    It learns only from subjects no run has learned from yet, so the observations a stale or
+    rejected learning candidate learned are dropped, not learned again. doc 12 §2 lists this
+    under its known limits.
   When a SHADOW version is promoted, any other CANDIDATE versions become stale by this rule.
 - Invariants, enforced by partial unique indexes: exactly one `ACTIVE`, at most one `SHADOW`.
 - Every session, case, evidence record and chase operation stores the `kb_version_id` it used.
@@ -474,8 +485,9 @@ KB v1 ships three approved English variants per probe.
   processes load at start-up (the classifiers' thresholds) is not something a batch changes.
 - **A rejected batch.** Rejecting a CANDIDATE or SHADOW version (#119) clears
   `included_in_kb_version` on the variants it included, in the same transaction, so they wait
-  for the next batch again (§1's "never lost silently"). They stay APPROVED. A rebase, when it
-  exists, must do the same or re-include them.
+  for the next batch again (§1's "never lost silently"). They stay APPROVED. (A rebase route for
+  batches was dropped for the PoC, TD-17; if it comes back, it must do the same or re-include
+  them.)
 - **Languages.** The job drafts English rewordings and the hi, te and ta translations: the API
   accepts all four, as doc 15's output schema does.
 - `question_variants` is demo data: the demo reset deletes it, with the KB versions after v1.

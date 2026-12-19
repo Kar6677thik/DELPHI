@@ -349,11 +349,13 @@ def create_operation(
     source: CandidateSource,
     demo_time: bool = False,
     lock_timeout_ms: int | None = None,
+    case_id: UUID | None = None,
 ) -> UUID:
     """docs/10 §1: an operation from a complaint (its payments) or from payment ids, traced and
     with its candidates stored. Only executed payments carry money; none is a 422. A start from
     a complaint waits at most ``lock_timeout_ms`` behind another start for it (the api passes
-    ``chase_start_lock_timeout_ms``; None waits as long as it takes)."""
+    ``chase_start_lock_timeout_ms``; None waits as long as it takes). ``case_id`` is the case a
+    manual start came from (its payment is ``payment_ids``), recorded in the audit entry."""
     if (complaint_id is None) == (not payment_ids):
         raise DelphiError(
             "Give a complaint_id or payment_ids, not both.", code=ProblemCode.VALIDATION_FAILED
@@ -444,7 +446,10 @@ def create_operation(
         action="chase.operation.created",
         entity_type="chase_operation",
         entity_id=str(op_id),
-        payload={"complaint_id": str(complaint_id) if complaint_id else None},
+        payload={
+            "complaint_id": str(complaint_id) if complaint_id else None,
+            "case_id": str(case_id) if case_id else None,  # a manual start (#554 review)
+        },
     )
     publish(session, EventType.CHASE_UPDATED, str(op_id), {"operation_id": str(op_id)})
     return op_id

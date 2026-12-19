@@ -65,6 +65,9 @@ class LoggedProbe:
     exploration_set: tuple[str, ...]  # E_i: where π0 > 0
     candidates: tuple[LoggedCandidate, ...]
     reward: float  # log2 p'(h_true) − log2 p(h_true)
+    # a* as the log shows it: a stored-E run whose propensity is 1 − ε + ε/|E| took a*. None:
+    # rebuilt from the stored (rounded) candidates (#555 review).
+    logged_greedy: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -119,8 +122,8 @@ def greedy_action_of(candidates: Sequence[LoggedCandidate]) -> str:
 
 
 def greedy_action(probe: LoggedProbe) -> str:
-    """a* of a logged round."""
-    return greedy_action_of(probe.candidates)
+    """a* of a logged round: the logged one when the log shows it, else rebuilt."""
+    return probe.logged_greedy or greedy_action_of(probe.candidates)
 
 
 def uniform(probe: LoggedProbe) -> Mapping[str, float]:
@@ -205,15 +208,33 @@ def evaluate(
     return result(OpeStatus.OK, snips(w, r), _bootstrap(w, r, config.bootstrap_resamples, rng))
 
 
+# Resamples drawn at once: the peak memory is about this × n × 8 bytes a few times over,
+# whatever DELPHI_OPE_BOOTSTRAP_RESAMPLES says (#555 review: 1000 × 50,000 rounds was ~1.6 GB).
+# The draws are the same in chunks as in one call, so the interval doesn't depend on it.
+BOOTSTRAP_CHUNK = 50
+
+
 def _bootstrap(
-    w: np.ndarray, r: np.ndarray, resamples: int, rng: np.random.Generator
+    w: np.ndarray,
+    r: np.ndarray,
+    resamples: int,
+    rng: np.random.Generator,
+    *,
+    chunk: int = BOOTSTRAP_CHUNK,
 ) -> tuple[float, float]:
-    """Percentile CI over sessions; resamples whose Σw is 0 have no estimate and are dropped."""
+    """Percentile CI over sessions; resamples whose Σw is 0 have no estimate and are dropped.
+    Resampled ``chunk`` at a time, so the memory stays ``chunk × n`` (#555 review)."""
     n = len(w)
-    picks = rng.integers(0, n, size=(resamples, n))
-    total = w[picks].sum(axis=1)
+    totals: list[np.ndarray] = []
+    sums: list[np.ndarray] = []
+    for start in range(0, resamples, chunk):
+        picks = rng.integers(0, n, size=(min(chunk, resamples - start), n))
+        picked = w[picks]
+        totals.append(picked.sum(axis=1))
+        sums.append((picked * r[picks]).sum(axis=1))
+    total, summed = np.concatenate(totals), np.concatenate(sums)
     keep = total > 0
-    values = (w[picks] * r[picks]).sum(axis=1)[keep] / total[keep]
+    values = summed[keep] / total[keep]
     tail = (1.0 - CI_LEVEL) / 2.0
     low, high = np.quantile(values, [tail, 1.0 - tail])
     return float(low), float(high)
@@ -254,11 +275,14 @@ def logged_probe(
     """A ``probe_runs`` row (as a mapping of its columns) and the session's label, as one OPE
     round. ``tier_rank`` and ``epsilon`` come from the session's pinned KB profile.
 
-    The stored nets are rounded to the paise, so the E_i and a* rebuilt from them can differ from
-    the planner's (a net of −0.4 is stored as 0; 100.6 and 99.5 become a tie). The row is checked
-    against its own log: a GREEDY row's action must be the rebuilt a*, and the logged propensity
-    must be ``(1 − ε)·[a = a*] + ε / |E|``. A row that disagrees raises
-    ``RebuildMismatchError``; ``collect_rounds`` leaves it out and counts it."""
+    A run since migration 0036 stores the planner's own E (``exploration_set``, #319), which is
+    used as it is: its logged propensity must be ``ε / |E|`` or ``1 − ε + ε / |E|`` (the greedy
+    choice). An older run's E is rebuilt from its candidates, whose stored nets are rounded to
+    the paise, so the E_i and a* rebuilt from them can differ from the planner's (a net of −0.4 is
+    stored as 0; 100.6 and 99.5 become a tie). Such a row is checked against its own log: a
+    GREEDY row's action must be the rebuilt a*, and the logged propensity must be
+    ``(1 − ε)·[a = a*] + ε / |E|``. A row that disagrees raises ``RebuildMismatchError``;
+    ``collect_rounds`` leaves it out and counts it."""
     if run.get("propensity") is None:
         raise OpeInputError(f"session {session_id}: the first active probe has no propensity")
     status = run.get("status")
@@ -278,6 +302,10 @@ def logged_probe(
         for c in run["candidates"]
     )
     action, propensity = str(run["probe_key"]), float(run["propensity"])
+    stored = run.get("exploration_set")
+    if stored is not None:
+        pool, logged_greedy = _stored_pool(session_id, run, epsilon)
+        return _logged(session_id, run, label, candidates, pool, logged_greedy=logged_greedy)
     pool = exploration_set(candidates)
     greedy = greedy_action_of(candidates)
     if run.get("selected_by") == "GREEDY" and action != greedy:
@@ -294,13 +322,48 @@ def logged_probe(
             f"session {session_id}: logged propensity {propensity}, rebuilt {expected}"
             f" over E = {pool}"
         )
+    return _logged(session_id, run, label, candidates, pool)
+
+
+def _stored_pool(
+    session_id: UUID, run: Mapping[str, Any], epsilon: float
+) -> tuple[tuple[str, ...], str | None]:
+    """The planner's E as the run stored it, checked against the run's own propensity, and a*
+    when the log shows it: π0(a) = 1 − ε + ε/|E| only for a = a*. A GREEDY row took a*, so its
+    propensity must be that one (#555 review)."""
+    pool = tuple(sorted(str(k) for k in run["exploration_set"]))
+    action, propensity = str(run["probe_key"]), float(run["propensity"])
+    if not pool or action not in pool:
+        raise RebuildMismatchError(f"session {session_id}: {action} is not in the stored E {pool}")
+    explored = epsilon / len(pool)
+    took_greedy = abs(propensity - (1.0 - epsilon + explored)) <= PROPENSITY_TOLERANCE
+    if not took_greedy and (
+        run.get("selected_by") == "GREEDY" or abs(propensity - explored) > PROPENSITY_TOLERANCE
+    ):
+        raise RebuildMismatchError(
+            f"session {session_id}: logged propensity {propensity} ({run.get('selected_by')})"
+            f" over the stored E = {pool}"
+        )
+    return pool, action if took_greedy else None
+
+
+def _logged(
+    session_id: UUID,
+    run: Mapping[str, Any],
+    label: str,
+    candidates: tuple[LoggedCandidate, ...],
+    pool: tuple[str, ...],
+    *,
+    logged_greedy: str | None = None,
+) -> LoggedProbe:
     return LoggedProbe(
         session_id=session_id,
-        action=action,
-        propensity=propensity,
+        action=str(run["probe_key"]),
+        propensity=float(run["propensity"]),
         exploration_set=pool,
         candidates=candidates,
         reward=true_gain(run["posterior_before"], run["posterior_after"], label),
+        logged_greedy=logged_greedy,
     )
 
 
@@ -319,13 +382,16 @@ class RoundRow:
 class LoggedRounds:
     probes: tuple[LoggedProbe, ...]
     rebuild_mismatch: int  # rows left out: the rebuilt E_i or a* disagrees with the log
+    invalid: int = 0  # rows left out that can't be evaluated (collect_rounds' skip_invalid)
 
 
-def collect_rounds(rows: Iterable[RoundRow]) -> LoggedRounds:
+def collect_rounds(rows: Iterable[RoundRow], *, skip_invalid: bool = False) -> LoggedRounds:
     """The OPE rounds, leaving out (and counting) the rows whose rebuild disagrees with the
-    log, so one such row doesn't stop the evaluation. Other bad rows still raise."""
+    log, so one such row doesn't stop the evaluation. Other bad rows raise, unless
+    ``skip_invalid``: then they are left out and counted in ``invalid`` (a learning run's
+    table, where one bad old row must not fail the run, #555 review)."""
     probes: list[LoggedProbe] = []
-    mismatch = 0
+    mismatch = invalid = 0
     for row in rows:
         try:
             probes.append(
@@ -333,4 +399,8 @@ def collect_rounds(rows: Iterable[RoundRow]) -> LoggedRounds:
             )
         except RebuildMismatchError:
             mismatch += 1
-    return LoggedRounds(tuple(probes), mismatch)
+        except OpeInputError:
+            if not skip_invalid:
+                raise
+            invalid += 1
+    return LoggedRounds(tuple(probes), mismatch, invalid)

@@ -6,11 +6,20 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
 
 - **Complaint**: a `complaints` row naming one or more *executed* payments (the demo story S-3
   inserts it via the scenario runner, doc 14 §10; in simulation, label arrival creates it).
-- **Manual**: an INVESTIGATOR starts a chase from a disposed `CONFIRM_FRAUD` case whose payment
-  had already been executed (e.g. a released payment that later turned out to be fraud).
+- **Manual**: an INVESTIGATOR starts a chase from a disposed `RELEASE` case whose payment was
+  executed: the bank let the money go, and it later turned out to be fraud (#519). A
+  `CONFIRM_FRAUD` case never qualifies: its payment is cancelled in the same transaction that
+  disposes it (doc 05 §3), and a disposed case never changes (doc 05 §4). The server checks it:
+  a start from any other case is `409 INVALID_STATE_TRANSITION`, and an unknown case a 404. The
+  case console offers "Start chase" (§7) only when `GET /cases/{id}` shows the case disposed
+  `RELEASE` with `subject_payment_status` `EXECUTED`, and opens the new chase. Right after the
+  release, the payment can still be inside Chase's visibility lag (§2): a start then gets the
+  422 "None of these payments was executed" until the lag has passed, though the button shows.
+  The audit entry `chase.operation.created` records the `case_id`.
 
-`POST /api/v1/chase/operations {complaint_id | payment_ids[]}` creates the operation with
-`reported_at` = the complaint time (or now), and returns the traced view.
+`POST /api/v1/chase/operations {complaint_id | payment_ids[] | case_id}` (exactly one) creates
+the operation with `reported_at` = the complaint time (or now), and returns the traced view. A
+start from a case chases the case's payment, as a start from its payment id would.
 
 A complaint has at most one OPEN chase (#408). A new start from a complaint that already has
 one is refused with `409 INVALID_STATE_TRANSITION`, naming that operation, from any client and
@@ -294,6 +303,11 @@ today:
   `chase:write`, and only while the operation is OPEN; the checkboxes are disabled while an
   approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
+
+**Starting from a case (#519).** With `chase:write`, the case console (`/cases/:id`) of a
+disposed `RELEASE` case whose payment is `EXECUTED` offers **"Start chase"** (§1 "Manual"). It
+asks for confirmation, then posts `{case_id}` and opens the new chase. A refusal (409) shows its
+message and the case is read again.
 
 **Closing and releasing (#519).** With `chase:write`, the screen also offers:
 - **"Close the chase"**, while the operation is OPEN (§5 step 7). It asks for confirmation, saying
