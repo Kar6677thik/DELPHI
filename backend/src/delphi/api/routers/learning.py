@@ -1,8 +1,8 @@
 """The Learning page's data (docs/16 "Learning, evaluation, metrics", docs/18 §2 ``/learning``,
 docs/12).
 
-Learning runs (docs/12 §2, #120): an engineer starts ``RUN_LEARNING``; anyone reads a run's
-report.
+Learning runs (docs/12 §2, #120): an engineer starts ``RUN_LEARNING``; anyone lists the runs
+(#520) and reads a run's report.
 
 ``GET /learning/trace-analytics`` (#122): docs/09 §5's investigator trace analytics over the
 last ``days``. docs/12 §6 computes them on page load and caches them for 60 s
@@ -31,6 +31,8 @@ arrives with its own endpoint.
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
 import math
 import threading
 import time
@@ -48,12 +50,22 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from delphi.api.idempotency import IdempotencyKey, RawBody, job_key, run_idempotent
+from delphi.api.parsing import (
+    CURSOR_ERRORS,
+    decode_keyset,
+    invalid_cursor,
+    keyset_id,
+    keyset_time,
+)
 from delphi.api.routers import API_PREFIX
 from delphi.api.routers.jobs import JobView
 from delphi.api.security import Permission, Principal, require
+from delphi.kb.store import KbStatus
 from delphi.learning.api import (
     DriftConfig,
+    LearningRunSummary,
     get_learning_run,
+    list_learning_runs,
     probe_yield,
     request_learning_run,
     utc_day,
@@ -68,6 +80,8 @@ router = APIRouter(prefix=API_PREFIX, tags=["learning"])
 log = get_logger(__name__)
 Engineer = Annotated[Principal, Depends(require(Permission.FDE))]
 Viewer = Annotated[Principal, Depends(require(Permission.VIEW))]
+DEFAULT_LIMIT = 50
+MAX_LIMIT = 200  # docs/16 §1
 DEFAULT_DAYS = 30
 MAX_DAYS = 365
 DECIMALS = 6  # docs/16 §1: probabilities and rates
@@ -115,6 +129,87 @@ def start_learning_run(
         return 202, JobView.of(record)
 
     return run_idempotent(request, raw, engineer, key, start)
+
+
+class HeldOutLogLossView(BaseModel):
+    """docs/12 §2, in nats, lower is better; null when no held-out subject could be scored."""
+
+    parent: float | None
+    candidate: float | None
+
+
+class LearningRunSummaryView(BaseModel):
+    """One run in the list. `GET /learning/runs/{id}` adds its report, with every changed row."""
+
+    id: UUID
+    job_id: UUID | None
+    parent_kb_version_id: int
+    base_kb_version_id: int
+    candidate_kb_version_id: int | None
+    candidate_status: KbStatus | None = Field(
+        description="the candidate's status now; null when the run had nothing new to learn"
+    )
+    subjects: int
+    observations: int
+    held_out: int
+    rows_changed: int
+    held_out_log_loss: HeldOutLogLossView
+    created_at: datetime
+
+    @staticmethod
+    def of(run: LearningRunSummary) -> LearningRunSummaryView:
+        return LearningRunSummaryView(
+            id=run.id,
+            job_id=run.job_id,
+            parent_kb_version_id=run.parent_kb_version_id,
+            base_kb_version_id=run.base_kb_version_id,
+            candidate_kb_version_id=run.candidate_kb_version_id,
+            candidate_status=run.candidate_status,
+            subjects=run.subjects,
+            observations=run.observations,
+            held_out=run.held_out,
+            rows_changed=run.rows_changed,
+            held_out_log_loss=HeldOutLogLossView(
+                parent=run.parent_log_loss, candidate=run.candidate_log_loss
+            ),
+            created_at=run.created_at,
+        )
+
+
+class LearningRunPage(BaseModel):
+    items: list[LearningRunSummaryView]
+    next_cursor: str | None
+
+
+def _encode_cursor(last: LearningRunSummary) -> str:
+    raw = json.dumps({"at": last.created_at.isoformat(), "id": str(last.id)})
+    return base64.urlsafe_b64encode(raw.encode()).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, UUID]:
+    try:
+        raw = decode_keyset(cursor)
+        return keyset_time(raw["at"]), keyset_id(raw)
+    except CURSOR_ERRORS:
+        raise invalid_cursor() from None
+
+
+@router.get("/learning/runs")
+def read_learning_runs(
+    request: Request,
+    _viewer: Viewer,
+    limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
+    cursor: Annotated[str | None, Query()] = None,
+) -> LearningRunPage:
+    """The learning runs, newest first, without their reports' rows (docs/16, #520)."""
+    after = _decode_cursor(cursor) if cursor else None
+    with _platform(request).sessions() as session:
+        found = list_learning_runs(session, limit=limit + 1, after=after)
+    page, more = found[:limit], len(found) > limit
+    return LearningRunPage(
+        items=[LearningRunSummaryView.of(r) for r in page],
+        next_cursor=_encode_cursor(page[-1]) if more and page else None,
+    )
 
 
 @router.get("/learning/runs/{run_id}")

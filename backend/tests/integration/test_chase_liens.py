@@ -323,3 +323,40 @@ def test_liens_from_two_operations_stay_within_the_balance(
         [lien] = view.json()["liens"]
         placed.append((lien["status"], lien["amount_paise"]))
     assert placed == [("PLACED", 40_000 * INR), ("FAILED_FUNDS_MOVED", 0)]
+
+
+def test_the_chases_are_listed_newest_first(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """`GET /chase/operations` (docs/16, #529): newest first, keyset-paged, by status."""
+    client, principal = writer
+    path = "/api/v1/chase/operations"
+    assert client.get(path).json() == {"items": [], "next_cursor": None}
+    started = []
+    for _ in range(3):
+        source, _internal, _external = _scam(env)
+        op = _post(client, "/chase/operations", {"payment_ids": [str(source)]})
+        assert op.status_code == 201, op.text
+        started.append(op.json())
+        env.clock.advance(timedelta(minutes=1))
+    oldest, middle, newest = started
+    assert _post(client, f"/chase/operations/{middle['id']}/close", {}).status_code == 200
+
+    first = client.get(path, params={"limit": 2}).json()
+    assert [i["id"] for i in first["items"]] == [newest["id"], middle["id"]]
+    rest = client.get(path, params={"limit": 2, "cursor": first["next_cursor"]}).json()
+    assert [i["id"] for i in rest["items"]] == [oldest["id"]] and rest["next_cursor"] is None
+    item = first["items"][0]
+    assert (item["status"], item["created_by"]) == ("OPEN", str(principal.user_id))
+    for field in ("complaint_id", "reported_loss_paise", "golden_hour_ends_at", "version"):
+        assert item[field] == newest[field]
+
+    def ids(**params: Any) -> list[str]:
+        return [i["id"] for i in client.get(path, params=params).json()["items"]]
+
+    assert ids(status="OPEN") == [newest["id"], oldest["id"]]
+    assert ids(status="CLOSED") == [middle["id"]]
+    assert client.get(path, params={"status": "LOST"}).status_code == 422
+    bad = client.get(path, params={"cursor": "nonsense"})
+    assert (bad.status_code, bad.json()["code"]) == (422, "VALIDATION_FAILED")

@@ -38,9 +38,11 @@ from delphi.evaluation.jobs import register_evaluation_jobs
 from delphi.evaluation.pipeline import evaluate
 from delphi.guardian.api import (
     LiveGuardian,
+    SweepConfig,
     WorkerGuardian,
     case_trail,
     live_guardian,
+    register_guardian_jobs,
     worker_guardian,
 )
 from delphi.guardian.service import GuardianService
@@ -417,6 +419,16 @@ def worker_registry(
         clock=platform.clock,
         mule_sweep=MuleSweepLimits.of(settings),
     )
+    register_guardian_jobs(
+        registry,
+        sessions=platform.sessions,
+        clock=platform.clock,
+        config=SweepConfig(
+            grace=settings.session_sweep_grace,
+            max_per_run=settings.session_sweep_max_per_run,
+            statement_timeout_ms=settings.session_sweep_statement_timeout_ms,
+        ),
+    )
     register_chase_jobs(
         registry,
         sessions=platform.sessions,
@@ -471,6 +483,7 @@ def worker_registry(
         max_items=settings.scout_max_items,
         failure_backoff=timedelta(minutes=settings.scout_failure_backoff_min),
         backtest_max_items=settings.scout_backtest_max_items,
+        llm=llm,
     )
     if settings.simulation_enabled and settings.sim_database_url is None:
         # The api accepts simulated calls on this flag; a worker without the simulator's pool

@@ -11,7 +11,7 @@ import base64
 import json
 from datetime import datetime
 from http import HTTPStatus
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
@@ -208,6 +208,15 @@ def backtest_key(draft_id: UUID, revision: int, attempt: int) -> str:
     return base if attempt == 1 else f"{base}:{attempt}"
 
 
+class TypologyDescriptionView(BaseModel):
+    """``LLM_TYPOLOGY_DESCRIPTION``'s suggestion for a cluster (docs/11 §2, docs/15 §1, #530):
+    the model's text (``LLM``, shown as AI-written) or the template's (``TEMPLATE``)."""
+
+    name: str
+    description: str
+    source: Literal["LLM", "TEMPLATE"]
+
+
 class ClusterView(BaseModel):
     id: UUID
     run_id: UUID
@@ -219,6 +228,9 @@ class ClusterView(BaseModel):
     draft_id: UUID | None
     draft_status: str | None
     suggested_name: str | None
+    # None until the cluster's LLM_TYPOLOGY_DESCRIPTION job has written it, or when the job ended
+    # without text: the screen then shows ``suggested_name``, the run's template name (#530).
+    typology_description: TypologyDescriptionView | None = None
 
 
 @router.post("/scout/runs", status_code=202, response_model=RunRequested)
@@ -293,6 +305,15 @@ def read_clusters(
                 draft_id=r.draft_id,
                 draft_status=r.status,
                 suggested_name=(r.spec or {}).get("name"),
+                typology_description=(
+                    TypologyDescriptionView(
+                        name=r.described_name,
+                        description=r.description,
+                        source=r.description_source,
+                    )
+                    if r.description is not None
+                    else None
+                ),
             )
             for r in page
         ],

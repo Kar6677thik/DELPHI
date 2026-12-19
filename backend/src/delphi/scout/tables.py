@@ -1,4 +1,4 @@
-"""SQLAlchemy Core definitions of the Scout tables (migration 0016, docs/17)."""
+"""SQLAlchemy Core definitions of the Scout tables (migrations 0016 and 0039, docs/17)."""
 
 from __future__ import annotations
 
@@ -36,6 +36,10 @@ scout_clusters = Table(
     Column("distinguishing_features", JSONB, nullable=False),
     Column("outcome_profile", JSONB, nullable=False),
     _ts("created_at"),
+    # LLM_TYPOLOGY_DESCRIPTION's suggestion (migration 0039, #530): NULL until written.
+    Column("described_name", Text),
+    Column("description", Text),
+    Column("description_source", Text),
 )
 
 typology_drafts = Table(

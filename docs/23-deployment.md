@@ -299,8 +299,10 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_WORKER_POLL_INTERVAL_S` / `DELPHI_WORKER_HEARTBEAT_MAX_AGE_S` | `1.0` / `30` | worker | doc 20 §3 |
 | `DELPHI_METRICS_SAMPLE_INTERVAL_S` / `DELPHI_METRICS_SAMPLE_STATEMENT_TIMEOUT_MS` | `15` / `2000` | worker | doc 20 §2 (#526): how often the case and KB gauges are sampled, and each statement's timeout |
 | `DELPHI_DEMO_RESET_TIMEOUT_S` | `60` | worker | the demo reset's statement timeout (doc 14 §10, FR-SIM-08) |
+| `DELPHI_SESSION_SWEEP_GRACE_S` / `DELPHI_SESSION_SWEEP_MAX_PER_RUN` / `DELPHI_SESSION_SWEEP_STATEMENT_TIMEOUT_MS` | `60` / `200` / `5000` | worker | doc 08 §2 (#513): how long past its timeouts a Guardian session must be before `SESSION_TIMEOUT_SWEEP` takes it as abandoned, the sessions one run ends at most, and each statement's timeout |
 | `DELPHI_SIM_ORPHAN_SUBMIT_BATCH` / `DELPHI_SIM_ORPHAN_SUBMIT_MAX` | `50` / `200` | worker | doc 14 §8 (#385): at the worker's start, the `SIM_TICK` background payments left waiting with no Guardian session that it submits, per read and in all (`0` submits none) |
 | `DELPHI_OUTBOX_RETENTION_H` / `DELPHI_IDEMPOTENCY_RETENTION_H` | `24` / `24` | worker | doc 17 §6 |
+| `DELPHI_ALERT_OUTBOX_LAG_S` / `DELPHI_ALERT_BACKUP_MAX_AGE_H` | `30` / `36` | api | doc 20 §4 (#528): the Overview raises `SSE_OUTBOX_LAG` when the oldest event the api's event hub has not read is older than the first, and `BACKUP_AGE` when the last successful backup is older than the second, or there is none |
 | `DELPHI_BACKGROUND_RETENTION_DAYS` / `DELPHI_BACKGROUND_PRUNE_BATCH` / `DELPHI_BACKGROUND_PRUNE_MAX_PER_RUN` / `DELPHI_BACKGROUND_PRUNE_STATEMENT_TIMEOUT_MS` | `90` / `500` / `10000` / `30000` | worker | doc 14 §8, doc 17 §6 (#379): how long a background live session's detail is kept (at least 2 × (`DELPHI_YIELD_RECENT_DAYS` + `DELPHI_YIELD_BASELINE_DAYS`), checked at start-up), sessions pruned per transaction and per hourly `BACKGROUND_PRUNE` run, and each statement's timeout |
 | `DELPHI_SCOUT_MAX_ITEMS` / `DELPHI_SCOUT_FAILURE_BACKOFF_MIN` | `500` / `60` | worker | doc 11 §2: the most queue items (and reference sessions) one `RUN_SCOUT` loads, and how long the auto-trigger waits after a failed run |
 | `DELPHI_SCOUT_BACKTEST_MAX_ITEMS` | `5000` | worker | doc 11 §4: the most sessions (and as many cases) one `RUN_BACKTEST` replays, the newest of the lookback |
@@ -313,6 +315,8 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_CHASE_TICKETS_PER_RUN` | `200` | worker | doc 10 §5: CFCFRMS tickets `CHASE_RETRACE` settles per run, and operations it closes |
 | `DELPHI_CHASE_RETRACE_BATCH` / `DELPHI_CHASE_RETRACE_MAX_PER_RUN` | `10` / `50` | worker | doc 10 §5 step 5: open operations `CHASE_RETRACE` re-traces per transaction and per run |
 | `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` | `2000` | api | doc 10 §1 (#408): how long a chase start waits behind another start for the same complaint before it answers 409 with `Retry-After` |
+| `DELPHI_GUARDIAN_POOL_WORKERS` | `0` | api | ADR-0016 (#285): worker processes that run the Guardian's start and plan steps; `0` runs them on threads in the api process. NFR-02 needs `2`, with the api at 3 CPUs and about 1 GiB; the home server runs `0` (TD-14) |
+| `DELPHI_GUARDIAN_POOL_WARM_TIMEOUT_S` / `DELPHI_GUARDIAN_POOL_WARM_RETRY_S` / `DELPHI_GUARDIAN_POOL_SHUTDOWN_TIMEOUT_S` | `60` / `5` / `10` | api | ADR-0016 (#285): how long one start of a pool worker may take before `/ready` reports it failed, the least time between a failed start and the next, and how long shutdown waits for pool workers before terminating them |
 | `DELPHI_SECRET_KEY` | unset | api | Secret `delphi-app` (`openssl rand -hex 32`; 32 characters or more). Keys the Guardian's OTP digest (doc 08 §4). Required in `demo` wherever the Guardian runs; `dev` and `test` fall back to a fixed development key |
 | `DELPHI_OPE_BOOTSTRAP_RESAMPLES` / `DELPHI_OPE_MIN_ESS` / `DELPHI_OPE_MIN_SUPPORT_COVERAGE` | `1000` / `30` / `0.5` | worker | doc 12 §3: read by the learning runs once they land (#120); nothing reads them yet |
 | `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` | `0.02` | api | doc 12 §2: how much worse (nats) a learning candidate's held-out log loss may be than its parent's before promoting it needs an override reason (#120) |
@@ -330,8 +334,8 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `ANTHROPIC_API_KEY` | unset | api, worker | Secret `delphi-app` (#3). Never logged |
 | `DELPHI_BOOTSTRAP_ADMIN_USERNAME` / `DELPHI_BOOTSTRAP_ADMIN_PASSWORD` | unset | api | Secret `delphi-app`. Required only while `users` is empty: the api then creates this ADMIN, or exits with code 2 if they are unset (doc 19 §2) |
 
-Later milestones add their settings to this table (`DELPHI_LLM_*`, `DELPHI_TIME_MODE`) together
-with the code that reads them.
+New settings join this table together with the code that reads them. `DELPHI_TIME_MODE`
+(doc 07) is not a setting: time runs REAL everywhere (TD-15).
 
 ## 5. Public exposure
 
@@ -410,9 +414,10 @@ and the run summary shows its digest.
 
 - `CronJob delphi-pg-backup` runs `0 16 * * *` with `timeZone: Etc/UTC` (= 21:30 IST). Without
   an explicit zone, k3s reads the schedule in the node's zone (#183). It writes `pg_dump -Fc` to
-  PVC `delphi-backups` (5Gi, `local-path`) and keeps the 7 most recent. Recording each run in
-  `delphi.ops_backup_runs`, for the Overview's backup-age alert (doc 20 §4), comes with that
-  table (M9).
+  PVC `delphi-backups` (5Gi, `local-path`) and keeps the 7 most recent. Each run records itself
+  in `delphi.ops_backup_runs` (doc 17 §3, migration 0037, #528) with `psql`, as the database
+  owner: after the dump, a `SUCCEEDED` row with the file name and size; when any step fails, a
+  `FAILED` row (if the database answers). The Overview's backup-age alert reads it (doc 20 §4).
 - Before `pg_dump`, the backup waits up to 60 s for `delphi-postgres` (`pg_isready`), then
   fails with "postgres unreachable after 60s". k3s enforces NetworkPolicy with kube-router,
   which sets up a new pod's rules a few seconds after it starts, so a short-lived Job that

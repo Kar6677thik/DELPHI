@@ -65,6 +65,9 @@ class DdPack:
     subject_id: UUID
     subject: str
     sections: tuple[Section, ...] = field(default_factory=tuple)
+    # The case pack's summary paragraph (docs/09 §7, #530): shown at the top, never a section,
+    # so it has no part in ``complete``. None: the pack has none (a Guardian session's pack).
+    summary: Mapping[str, Any] | None = None
 
     @property
     def complete(self) -> bool:
@@ -85,6 +88,7 @@ class DdPack:
                 }
                 for s in self.sections
             ],
+            **({"summary": dict(self.summary)} if self.summary is not None else {}),
         }
 
 
@@ -100,6 +104,21 @@ def _html_value(value: Any) -> str:
     return html.escape("—" if value is None else str(value))
 
 
+def _html_summary(summary: Mapping[str, Any] | None) -> list[str]:
+    """The summary paragraph under the heading, with its label, or the note saying why there is
+    none yet."""
+    if summary is None:
+        return []
+    parts = ["<h2>Summary</h2>"]
+    if summary.get("label"):
+        parts.append(f"<p><em>{html.escape(str(summary['label']))}</em></p>")
+    if summary.get("text"):
+        parts.append(f"<p>{html.escape(str(summary['text']))}</p>")
+    elif summary.get("note"):
+        parts.append(f"<p><em>{html.escape(str(summary['note']))}</em></p>")
+    return parts
+
+
 def render_html(pack: DdPack) -> str:
     """A printable page (docs/09 §7): every section in order, every value escaped, no scripts."""
     data = pack.as_json()
@@ -112,6 +131,7 @@ def render_html(pack: DdPack) -> str:
         "text-align:left;vertical-align:top}h2{margin-top:1.5rem}</style></head><body>",
         f"<h1>Due-diligence pack: {html.escape(pack.subject)} {subject_id}</h1>",
         f"<p>Complete: <strong>{'yes' if data['complete'] else 'no'}</strong></p>",
+        *_html_summary(data.get("summary")),
     ]
     for s in data["sections"]:
         parts.append(f"<h2>{s['number']}. {html.escape(s['title'])}</h2>")

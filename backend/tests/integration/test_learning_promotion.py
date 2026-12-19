@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+from datetime import timedelta
 from typing import Any
 
 import pytest
@@ -336,3 +337,43 @@ def test_activate_candidate_refuses_an_open_mass_sum_over_the_limit(
     assert "GUARDIAN_PAYMENT" in raised.value.detail
     assert _status(env, version_id) is KbStatus.CANDIDATE
     assert _status(env, env.kb_version_id) is KbStatus.ACTIVE
+
+
+def test_the_runs_are_listed_newest_first(
+    env: Env,  # noqa: F811
+    client: TestClient,
+) -> None:
+    """`GET /learning/runs` (docs/16, #520): a page of summaries, without the reports' rows."""
+    path = "/api/v1/learning/runs"
+    assert client.get(path).json() == {"items": [], "next_cursor": None}
+    empty = _run(env)  # nothing to learn: no candidate, no losses
+    env.clock.advance(timedelta(minutes=1))
+    for m in range(10):
+        _labelled(env, m, "ON_CALL_KNOWN_CONTACT")
+    learned = _run(env)
+    env.clock.advance(timedelta(minutes=1))
+    last = _run(env)  # learns from the two subjects the run before held out
+
+    first = client.get(path, params={"limit": 2})
+    assert first.status_code == 200, first.text
+    page = first.json()
+    assert [i["id"] for i in page["items"]] == [last["learning_run_id"], learned["learning_run_id"]]
+    rest = client.get(path, params={"limit": 2, "cursor": page["next_cursor"]}).json()
+    assert [i["id"] for i in rest["items"]] == [empty["learning_run_id"]]
+    assert rest["next_cursor"] is None
+
+    item = page["items"][1]
+    assert "report" not in item and "rows" not in item
+    for key in ("subjects", "observations", "held_out", "rows_changed", "held_out_log_loss"):
+        assert item[key] == learned[key]
+    assert item["candidate_kb_version_id"] == learned["candidate_kb_version_id"]
+    assert item["candidate_status"] == "CANDIDATE"
+    nothing = rest["items"][0]
+    assert nothing["candidate_kb_version_id"] is None and nothing["candidate_status"] is None
+    assert nothing["held_out_log_loss"] == {"parent": None, "candidate": None}
+
+    # The status is the candidate's now, not as the run left it.
+    assert _promote(client, learned["candidate_kb_version_id"]).status_code == 200
+    assert client.get(path).json()["items"][1]["candidate_status"] == "ACTIVE"
+    bad = client.get(path, params={"cursor": "nonsense"})
+    assert (bad.status_code, bad.json()["code"]) == (422, "VALIDATION_FAILED")
