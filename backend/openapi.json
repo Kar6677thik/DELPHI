@@ -10476,6 +10476,17 @@
             },
             "type": "array",
             "title": "Shadow Only Sources"
+          },
+          "minimum_sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Sessions"
           }
         },
         "type": "object",
@@ -10489,7 +10500,8 @@
           "new_hypotheses",
           "attributed_to_new",
           "disagreements",
-          "shadow_only_sources"
+          "shadow_only_sources",
+          "minimum_sessions"
         ],
         "title": "ShadowReportView"
       },

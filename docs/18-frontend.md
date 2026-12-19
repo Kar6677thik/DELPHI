@@ -197,8 +197,18 @@ They load as their own chunk; if it can't load, only this section says so, with 
     shadow version with it. Promote is disabled, with a line saying why, for an engineer who
     edited the draft (four-eyes; the server checks it too). An open draft in shadow is re-read
     like the others, so another engineer's promotion shows.
-  - Not yet on the page: enabling a disabled source (the API takes `enabled_sources`), the loss
-    block, F3 stages and contexts, and the shadow's progress (its evaluation count and report).
+  - **Sources to enable** (#525): each source the KB in use has switched off, with a checkbox
+    (once the typology has a key). Enabling one adds its row to the likelihood rows (from even
+    odds, at the ESS of the KB's rows for it) as the new typology's row; the save sends
+    `enabled_sources` with the KB's rows for every other hypothesis and that row. Switching it
+    off sends it no more. Before the KB in use is read, a save leaves `enabled_sources` as stored.
+  - **The shadow's progress** (#525), in the shadow section while the draft has a shadow version
+    (`GET /typology-drafts/{id}/shadow-report`, re-read with the draft): the Guardian sessions
+    evaluated against `minimum_sessions` as a bar, with how many more before a promotion (case
+    updates are named apart, as they don't count); the agreement with the KB in use, the
+    subjects the new typology explains and those decided differently, the latest of which open
+    as a list; and the sources enabled only in the shadow, which were never asked yet.
+  - Not yet on the page: the loss block, F3 stages and contexts.
 - `/kb`: a RETIRED version that was once ACTIVE (`activated_at` set) shows a "Roll back" card
   (`fde`). It takes a reason, then "Roll back to vN" asks for confirmation, naming the version it
   retires, before it posts `POST /kb/versions/{id}/rollback`. The action stays pending until the
