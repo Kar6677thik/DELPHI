@@ -93,6 +93,7 @@ export type DraftView = Schemas['DraftView'];
 /** `GET /typology-drafts/{id}/shadow-report` (docs/11 §5). */
 export type ShadowReport = Schemas['ShadowReportView'];
 export type DraftPatch = Schemas['DraftPatch'];
+export type LossCell = Schemas['LossCell'];
 export type DraftStatus = Schemas['DraftStatus'];
 export type DraftIssue = Schemas['DraftIssue'];
 export type LikelihoodRow = Schemas['LikelihoodRow'];

@@ -1,6 +1,6 @@
 # ADR-0016 — Run the Guardian's synchronous steps in a process pool
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Date:** 2026-12-08
 
 ## Context

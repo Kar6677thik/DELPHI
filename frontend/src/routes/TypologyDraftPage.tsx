@@ -13,7 +13,7 @@ import {
   useSaveDraft,
   useShadowReport,
 } from '../api/scout';
-import type { DraftIssue, DraftPatch, DraftView, LikelihoodRow } from '../api/types';
+import type { DraftIssue, DraftPatch, DraftView, LikelihoodRow, LossCell } from '../api/types';
 import { JobFollowAlert } from '../components/JobFollowAlert';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RoleGate } from '../components/RoleGate';
@@ -99,6 +99,16 @@ export function disabledSources(content: unknown): DisabledSource[] {
     });
 }
 
+/** The hypothesis a draft's loss block is copied from until edited (docs/11 §3). */
+const DEFAULT_LOSS_FROM = 'APP_INVESTMENT';
+
+/** `hypotheses.APP_INVESTMENT.loss` of a stored KB version. */
+export function defaultLoss(content: unknown): LossBlock | null {
+  if (typeof content !== 'object' || content === null) return null;
+  const hyps = (content as { hypotheses?: Record<string, { loss?: unknown } | null> }).hypotheses;
+  return readLoss(hyps?.[DEFAULT_LOSS_FROM]?.loss);
+}
+
 const EDITABLE = new Set(['CANDIDATE', 'DRAFT', 'BACKTESTED']);
 /** What the colour picker shows before anyone picks one; never sent unless picked. */
 const PICKER_PLACEHOLDER = '#808080';
@@ -117,6 +127,63 @@ interface Spec {
    * typology's row for each is its row in `likelihoods`.
    */
   enabled: string[];
+  f3_stages: F3Stage[];
+  contexts: Context[];
+  /** null: none stored, so the server copies APP_INVESTMENT's block (docs/11 §3). */
+  loss: LossBlock | null;
+}
+
+type F3Stage = NonNullable<DraftPatch['f3_stages']>[number];
+type Context = NonNullable<DraftPatch['contexts']>[number];
+/** decision profile → decision → cell (docs/07 §8). */
+export type LossBlock = Record<string, Record<string, LossCell>>;
+
+/** The F3 stages and contexts a typology can name, in the KB model's order (docs/07). */
+const F3_STAGES: readonly F3Stage[] = [
+  'INITIAL_ACCESS',
+  'POSITIONING',
+  'EXECUTION',
+  'MONETIZATION',
+];
+const CONTEXTS: readonly Context[] = ['OUTBOUND_PAYMENT', 'ACCOUNT_REVIEW'];
+/** A draft that names no contexts takes this one (the server's default, docs/11 §3). */
+const DEFAULT_CONTEXTS: readonly Context[] = ['OUTBOUND_PAYMENT'];
+
+function isCell(value: unknown): LossCell | null {
+  // The KB serves a cell as an object; its YAML form is [base_inr, rate, vulnerability_scaled].
+  const [base, rate, scaled] = Array.isArray(value)
+    ? (value as unknown[])
+    : typeof value === 'object' && value !== null
+      ? [
+          (value as LossCell).base_inr,
+          (value as LossCell).rate,
+          (value as LossCell).vulnerability_scaled,
+        ]
+      : [];
+  return typeof base === 'number' && typeof rate === 'number' && typeof scaled === 'boolean'
+    ? { base_inr: base, rate, vulnerability_scaled: scaled }
+    : null;
+}
+
+/** A stored loss block, read leniently: a profile or cell that isn't one is left out. */
+export function readLoss(value: unknown): LossBlock | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null;
+  const block: LossBlock = {};
+  for (const [profile, decisions] of Object.entries(value as Record<string, unknown>)) {
+    if (typeof decisions !== 'object' || decisions === null) continue;
+    const cells: Record<string, LossCell> = {};
+    for (const [decision, cell] of Object.entries(decisions as Record<string, unknown>)) {
+      const read = isCell(cell);
+      if (read) cells[decision] = read;
+    }
+    if (Object.keys(cells).length > 0) block[profile] = cells;
+  }
+  return block;
+}
+
+function members<T extends string>(value: unknown, allowed: readonly T[]): T[] | null {
+  if (!Array.isArray(value)) return null;
+  return allowed.filter((a) => value.includes(a));
 }
 
 function str(value: unknown): string {
@@ -157,6 +224,9 @@ export function readSpec(spec: Record<string, unknown>): Spec {
     open_mass_share: typeof spec.open_mass_share === 'number' ? spec.open_mass_share : null,
     likelihoods,
     enabled: Object.keys(enabling),
+    f3_stages: members(spec.f3_stages, F3_STAGES) ?? [],
+    contexts: members(spec.contexts, CONTEXTS) ?? [...DEFAULT_CONTEXTS],
+    loss: spec.loss == null ? null : readLoss(spec.loss),
   };
 }
 
@@ -178,6 +248,8 @@ interface ActiveKb {
   disabled: DisabledSource[];
   /** The KB in use has been read, so `disabled` is what it has switched off. */
   loaded: boolean;
+  /** APP_INVESTMENT's loss block, which a draft with none takes (docs/11 §3). */
+  defaultLoss: LossBlock | null;
 }
 
 /** What the editor reads from the ACTIVE KB: each source's outcomes and the config it shows. */
@@ -194,6 +266,7 @@ function useActiveKb(): ActiveKb {
       lookbackDays: lookbackDays(kb.data?.version.content),
       disabled: disabledSources(kb.data?.version.content),
       loaded: kb.data !== undefined,
+      defaultLoss: defaultLoss(kb.data?.version.content),
     }),
     [kb.data],
   );
@@ -276,6 +349,10 @@ function Editor({ draft }: { draft: DraftView }) {
     // No colour nobody chose. A cleared open mass share is sent as null: the server's default.
     ...(spec.color !== null && { color: spec.color }),
     open_mass_share: spec.open_mass_share,
+    f3_stages: spec.f3_stages,
+    contexts: spec.contexts,
+    // null keeps (or puts back) APP_INVESTMENT's block, as the server copies it.
+    loss: spec.loss,
     likelihoods: Object.fromEntries(
       Object.entries(spec.likelihoods).map(([source, row]) => [
         source,
@@ -449,6 +526,22 @@ function Editor({ draft }: { draft: DraftView }) {
               }}
             />
           </Field>
+          <Choices
+            legend="F3 stages"
+            options={F3_STAGES}
+            chosen={spec.f3_stages}
+            onChange={(f3_stages) => {
+              set({ f3_stages });
+            }}
+          />
+          <Choices
+            legend="Contexts"
+            options={CONTEXTS}
+            chosen={spec.contexts}
+            onChange={(contexts) => {
+              set({ contexts });
+            }}
+          />
         </fieldset>
 
         <fieldset
@@ -478,6 +571,16 @@ function Editor({ draft }: { draft: DraftView }) {
             ))}
           </div>
         </fieldset>
+
+        <LossEditor
+          disabled={!editable || !canWrite || save.isPending}
+          loss={spec.loss}
+          fallback={kb.defaultLoss}
+          loaded={kb.loaded}
+          onChange={(loss) => {
+            set({ loss });
+          }}
+        />
 
         <fieldset
           disabled={!editable || !canWrite || save.isPending}
@@ -1189,4 +1292,170 @@ function ShadowProgress({ draft }: { draft: DraftView }) {
 
 function decisionWord(decision: string): string {
   return humanise(decision).toLowerCase();
+}
+
+/** Checkboxes for a set of KB keys, kept in the options' order. */
+function Choices<T extends string>({
+  legend,
+  options,
+  chosen,
+  onChange,
+}: {
+  legend: string;
+  options: readonly T[];
+  chosen: readonly T[];
+  onChange: (chosen: T[]) => void;
+}) {
+  return (
+    <fieldset>
+      <legend className="text-[12px] text-muted">{legend}</legend>
+      <div className="mt-1 flex flex-wrap gap-x-4 gap-y-1">
+        {options.map((option) => (
+          <label key={option} className="flex items-center gap-2 text-[13px] text-ink">
+            <input
+              type="checkbox"
+              checked={chosen.includes(option)}
+              onChange={(e) => {
+                onChange(
+                  options.filter((o) => (o === option ? e.target.checked : chosen.includes(o))),
+                );
+              }}
+            />
+            {keyText(option)}
+          </label>
+        ))}
+      </div>
+    </fieldset>
+  );
+}
+
+/**
+ * The loss block (docs/11 §3, docs/07 §8): per decision profile and decision, the base in rupees,
+ * the rate of the amount, and whether the customer's vulnerability scales it. Until edited it is
+ * APP_INVESTMENT's, as the server copies it; an edit stores the whole block.
+ */
+function LossEditor({
+  disabled,
+  loss,
+  fallback,
+  loaded,
+  onChange,
+}: {
+  disabled: boolean;
+  /** The KB in use has been read, so a missing fallback is missing, not loading. */
+  loaded: boolean;
+  loss: LossBlock | null;
+  fallback: LossBlock | null;
+  onChange: (loss: LossBlock | null) => void;
+}) {
+  const shown = loss ?? fallback;
+  const setCell = (profile: string, decision: string, cell: Partial<LossCell>) => {
+    const from = loss ?? fallback ?? {};
+    const current = from[profile]?.[decision];
+    if (current === undefined) return;
+    onChange({
+      ...from,
+      [profile]: { ...from[profile], [decision]: { ...current, ...cell } },
+    });
+  };
+  return (
+    <fieldset disabled={disabled} className="min-w-0 rounded-md bg-surface p-6 lg:col-span-2">
+      <legend className="text-[16px] text-ink">Loss block</legend>
+      <p className="mt-1 max-w-[80ch] text-[12px] text-muted">
+        {loss === null
+          ? `${keyText(DEFAULT_LOSS_FROM)}'s, as the server copies it until you edit a cell.`
+          : "This draft's own. A cell's loss is its base plus its rate times the amount, scaled by the customer's vulnerability where ticked."}
+      </p>
+      {loss !== null && (
+        <button
+          type="button"
+          className={`mt-2 ${SECONDARY}`}
+          onClick={() => {
+            onChange(null);
+          }}
+        >
+          Use {keyText(DEFAULT_LOSS_FROM)}&apos;s block again
+        </button>
+      )}
+      {shown === null ? (
+        <p className="mt-3 text-[13px] text-muted">
+          {loaded
+            ? `The KB in use has no ${keyText(DEFAULT_LOSS_FROM)} to copy, so this draft has no loss block (its issues say so).`
+            : 'Loading the loss block…'}
+        </p>
+      ) : (
+        <div className="mt-3 grid gap-6 md:grid-cols-2">
+          {Object.entries(shown).map(([profile, decisions]) => (
+            <table key={profile} className="w-full text-left text-[13px]">
+              <caption className="text-left text-[14px] text-ink">{keyText(profile)}</caption>
+              <thead className="text-[12px] text-muted">
+                <tr>
+                  <th scope="col" className="py-1 pr-3 font-normal">
+                    Decision
+                  </th>
+                  <th scope="col" className="py-1 pr-3 font-normal">
+                    Base (₹)
+                  </th>
+                  <th scope="col" className="py-1 pr-3 font-normal">
+                    Rate
+                  </th>
+                  <th scope="col" className="py-1 font-normal">
+                    Vulnerability
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(decisions).map(([decision, cell]) => {
+                  const name = `${keyText(profile)}, ${keyText(decision)}`;
+                  return (
+                    <tr key={decision}>
+                      <th scope="row" className="py-1 pr-3 font-normal">
+                        {keyText(decision)}
+                      </th>
+                      <td className="py-1 pr-3">
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          aria-label={`${name}: base`}
+                          className={`${INPUT} figure w-24`}
+                          value={cell.base_inr}
+                          onChange={(e) => {
+                            setCell(profile, decision, { base_inr: Number(e.target.value) });
+                          }}
+                        />
+                      </td>
+                      <td className="py-1 pr-3">
+                        <input
+                          type="number"
+                          min={0}
+                          step="any"
+                          aria-label={`${name}: rate`}
+                          className={`${INPUT} figure w-24`}
+                          value={cell.rate}
+                          onChange={(e) => {
+                            setCell(profile, decision, { rate: Number(e.target.value) });
+                          }}
+                        />
+                      </td>
+                      <td className="py-1">
+                        <input
+                          type="checkbox"
+                          aria-label={`${name}: scaled by vulnerability`}
+                          checked={cell.vulnerability_scaled}
+                          onChange={(e) => {
+                            setCell(profile, decision, { vulnerability_scaled: e.target.checked });
+                          }}
+                        />
+                      </td>
+                    </tr>
+                  );
+                })}
+              </tbody>
+            </table>
+          ))}
+        </div>
+      )}
+    </fieldset>
+  );
 }
