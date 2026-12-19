@@ -59,8 +59,9 @@ from delphi.chase.api import (
     operation_graph,
     release_lien,
 )
+from delphi.guardian.api import case_trail
 from delphi.kb.store import StoredVersion, get_version
-from delphi.navigator.api import chase_source
+from delphi.navigator.api import chase_source, refresh_chased_cases
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.wiring import Platform
 from delphi.sim.api import hold_off_reset, refuse_during_reset
@@ -274,6 +275,16 @@ def _with_graph(request: Request, reply: JSONResponse, ok: int) -> JSONResponse:
     return JSONResponse(body, status_code=reply.status_code, headers=headers)
 
 
+def _finish(request: Request, reply: JSONResponse, ok: int) -> JSONResponse:
+    """After a write has committed: recompute the DD pack flag of the cases that show this chase
+    (docs/09 §7, #512), on a replay too in case the first reply died before it, then add the
+    graph."""
+    if reply.status_code == ok:
+        operation_id = UUID(json.loads(bytes(reply.body))["id"])
+        refresh_chased_cases(_platform(request).sessions, [operation_id], case_trail)
+    return _with_graph(request, reply, ok)
+
+
 def _require_version(session: Session, version_id: int) -> StoredVersion:
     version = get_version(session, version_id)
     if version is None:
@@ -317,9 +328,7 @@ def start_chase(
         )
         return HTTPStatus.CREATED, _stored(session, op_id)
 
-    return _with_graph(
-        request, run_idempotent(request, raw, principal, key, run), HTTPStatus.CREATED
-    )
+    return _finish(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.CREATED)
 
 
 class ComplaintView(BaseModel):
@@ -461,7 +470,7 @@ def approve(
         )
         return HTTPStatus.OK, _stored(session, operation_id)
 
-    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
+    return _finish(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
 
 
 class ReleaseLien(BaseModel):
@@ -492,7 +501,7 @@ def release(
         )
         return HTTPStatus.OK, _stored(session, operation_id)
 
-    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
+    return _finish(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
 
 
 @router.post("/chase/operations/{operation_id}/close", response_model=ChaseView)
@@ -513,4 +522,4 @@ def close(
         close_operation(session, platform.clock, operation_id, by=principal.user_id)
         return HTTPStatus.OK, _stored(session, operation_id)
 
-    return _with_graph(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
+    return _finish(request, run_idempotent(request, raw, principal, key, run), HTTPStatus.OK)
