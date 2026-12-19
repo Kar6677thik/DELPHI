@@ -24,7 +24,7 @@ from delphi.navigator.console import (
     console,
     recommend,
 )
-from delphi.navigator.ddpack import GuardianTrail, InheritedTrail
+from delphi.navigator.ddpack import GuardianTrail, InheritedTrail, refresh_chased_cases
 from delphi.navigator.ddpack import build as build_case_dd_pack
 from delphi.navigator.ddpack import refresh_complete as refresh_dd_pack_complete
 from delphi.navigator.disposition import Disposition, dispose, vulnerable_payer
@@ -130,6 +130,7 @@ __all__ = [
     "recommend",
     "record_client_traces",
     "record_trace",
+    "refresh_chased_cases",
     "refresh_dd_pack_complete",
     "request_evidence",
     "request_simulated_outreach",

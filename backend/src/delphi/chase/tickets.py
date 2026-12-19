@@ -25,7 +25,7 @@ two; re-tracing open operations (step 5) joins it with the live mule movement (#
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Collection, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from functools import cache
@@ -84,10 +84,12 @@ def process_tickets(
     ack_delay: AckDelay | None,
     limit: int,
     demo_time: bool = False,
+    changed: set[UUID] | None = None,
 ) -> Mapping[str, int]:
     """Acknowledge or expire the due tickets among the ``limit`` oldest SENT ones (``ack_delay``
     None: none is acknowledged, but they still expire). A ticket of a closed operation settles
-    too, and that operation's stored metrics are refreshed. Returns the counts."""
+    too, and that operation's stored metrics are refreshed. Returns the counts, and adds the
+    operations of the settled tickets to ``changed``."""
     now = clock.now()
     t, lien = cfcfrms_tickets.c, liens.c
     rows = session.execute(
@@ -177,6 +179,8 @@ def process_tickets(
         _lien_event(session, row.lien_id, row.operation_id, status)
         settled.add(row.operation_id)
     _refresh_closed(session, settled)
+    if changed is not None:
+        changed |= settled
     return counts
 
 
@@ -230,11 +234,14 @@ def _close(session: Session, clock: Clock, op: Any, *, by: UUID | None, reason: 
     publish(session, EventType.CHASE_UPDATED, str(op.id), {"operation_id": str(op.id)})
 
 
-def close_due_operations(session: Session, clock: Clock, *, limit: int) -> int:
+def close_due_operations(
+    session: Session, clock: Clock, *, limit: int, changed: set[UUID] | None = None
+) -> int:
     """Step 7: OPEN operations past their golden hour with no ticket still pending, at most
     ``limit``. An operation another transaction holds (an approval) is skipped, not waited
     for, so this can't deadlock with an approval that holds it and waits for an account lock
-    the ticket pass took (#253 review); the next run closes it."""
+    the ticket pass took (#253 review); the next run closes it. The closed operations are
+    added to ``changed``."""
     now = clock.now()
     c, t, lien = chase_operations.c, cfcfrms_tickets.c, liens.c
     pending = (
@@ -251,6 +258,8 @@ def close_due_operations(session: Session, clock: Clock, *, limit: int) -> int:
     ).all()
     for op in due:
         _close(session, clock, op, by=None, reason="GOLDEN_HOUR_ELAPSED")
+    if changed is not None:
+        changed |= {op.id for op in due}
     return len(due)
 
 
@@ -340,6 +349,9 @@ class ChaseRetraceJob:
     # The same source as the api's (#112), passed in: no default, so the worker can't fall back
     # to unscored candidates while the api scores them (#323).
     candidates: CandidateSource
+    # Told, after the commit, which operations a run settled or closed (#512: the DD packs of
+    # the cases that show them). The chase does not know the Navigator, so the caller wires it.
+    on_changed: Callable[[Collection[UUID]], None]
     demo_time: bool = False
 
     def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
@@ -364,6 +376,7 @@ class ChaseRetraceJob:
         return counts
 
     def _settle_and_close(self) -> dict[str, Any]:
+        changed: set[UUID] = set()
         with self.sessions.begin() as session:
             counts: dict[str, Any] = dict(
                 process_tickets(
@@ -372,9 +385,14 @@ class ChaseRetraceJob:
                     ack_delay=self.ack_delay(session),
                     limit=self.tickets_per_run,
                     demo_time=self.demo_time,
+                    changed=changed,
                 )
             )
-            counts["closed"] = close_due_operations(session, self.clock, limit=self.tickets_per_run)
+            counts["closed"] = close_due_operations(
+                session, self.clock, limit=self.tickets_per_run, changed=changed
+            )
+        if changed:
+            self.on_changed(changed)
         return counts
 
 
