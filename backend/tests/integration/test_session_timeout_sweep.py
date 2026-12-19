@@ -13,6 +13,7 @@ from unittest.mock import Mock
 from uuid import UUID, uuid4
 
 import pytest
+from prometheus_client import REGISTRY
 from sqlalchemy import func, select, text, update
 
 from delphi.guardian import service
@@ -342,3 +343,53 @@ def test_a_run_is_bounded_and_takes_the_oldest_first(env: Env) -> None:
     assert _sweep(env, two) == {"found": 2, "ended": 2}
     assert [_session(env, i).status is SessionStatus.DECIDED for i in ids] == [True, True, False]
     assert _sweep(env, two) == {"found": 1, "ended": 1}
+
+
+def _ended_total(metric: str, **labels: str) -> float:
+    """The sum of ``metric``'s ``_total`` samples whose labels include ``labels``."""
+    return sum(
+        sample.value
+        for family in REGISTRY.collect()
+        if family.name == metric
+        for sample in family.samples
+        if sample.name.endswith("_total") and labels.items() <= sample.labels.items()
+    )
+
+
+def test_the_sweep_counts_what_it_ends_and_a_runner_does_not_count_it_again(env: Env) -> None:
+    """docs/20 §2 (#550): the sweep counts the session and its probe runs in the worker, where it
+    runs. A session it leaves alone isn't counted, and a runner that wakes up to find the session
+    swept leaves it uncounted."""
+    timed_out = {"terminal_reason": TerminalReason.SESSION_TIMEOUT.value}
+
+    async def scenario() -> tuple[float, float, float, float, int]:
+        service = env.service(story_prior(KAMALA_PRIOR), KAMALA_PASSIVE, explore=False)
+        board, silent = AnswerBoard(), SilentCustomer()
+        runner = SessionRunner(service, silent, board, env.sessions, env.clock, runner=Runner.API)
+        created = await runner.submit(env.payment(480_000), mode=SessionMode.LIVE)
+        issued = await asyncio.wait_for(silent.issued.get(), 60)
+        before = (
+            _ended_total("delphi_guardian_sessions", **timed_out),
+            _ended_total("delphi_probe_runs"),
+        )
+        assert await asyncio.to_thread(_sweep, env) == {"found": 0, "ended": 0}
+        alone = _ended_total("delphi_guardian_sessions", **timed_out)
+        env.clock.advance(OVERDUE)
+        assert await asyncio.to_thread(_sweep, env) == {"found": 1, "ended": 1}
+        swept = _ended_total("delphi_guardian_sessions", **timed_out)
+        runs = _ended_total("delphi_probe_runs") - before[1]
+        task = runner.task(created.id)
+        assert task is not None
+        board.answered(issued.probe_run_id)  # the runner wakes, and finds the session decided
+        ended = await asyncio.wait_for(task, 60)
+        assert ended.terminal_reason is TerminalReason.SESSION_TIMEOUT
+        after = _ended_total("delphi_guardian_sessions", **timed_out)
+        rows = env.count(
+            "SELECT count(*) FROM delphi.probe_runs WHERE session_id = :s", s=created.id
+        )
+        return before[0], alone, swept - before[0], after - before[0], rows - int(runs)
+
+    before, alone, swept, after, uncounted_runs = asyncio.run(scenario())
+    assert alone == before  # the session it left alone
+    assert (swept, after) == (1, 1)  # counted by the sweep, and once
+    assert uncounted_runs == 0  # each of its probe runs, by its final status
