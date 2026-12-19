@@ -1036,6 +1036,29 @@ describe('the typology draft editor', () => {
     });
   });
 
+  it('keeps a source switched on through a 412, until the reload discards it (#525)', async () => {
+    serve();
+    server.use(
+      http.patch('/api/v1/typology-drafts/:id', ({ request }) =>
+        problem(412, 'Precondition Failed', 'VERSION_CONFLICT', 'Stale ETag.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const enable = await screen.findByRole('checkbox', {
+      name: 'Enable Collect intent check in this draft',
+    });
+    await user.click(enable);
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText(/Someone saved this draft after you started/)).toBeVisible();
+    expect(enable).toBeChecked();
+    expect(screen.getByRole('group', { name: 'Collect intent check' })).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: 'Reload the draft (discards your edits)' }),
+    );
+    expect(enable).not.toBeChecked();
+    expect(screen.queryByRole('group', { name: 'Collect intent check' })).toBeNull();
+  });
+
   it('shows a stored enabled source checked, with its own row, and switches it off (#525)', async () => {
     const own = { probs: [0.7, 0.3], ess: 24 };
     const seen = serve(
