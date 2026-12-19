@@ -32,7 +32,7 @@ from delphi.api.parsing import (
 from delphi.api.problems import problem
 from delphi.api.routers import API_PREFIX
 from delphi.api.security import Permission, Principal, require
-from delphi.kb.lifecycle import lifecycle_lock, shadow_report
+from delphi.kb.lifecycle import lifecycle_lock, shadow_minimum, shadow_report
 from delphi.kb.store import active_version
 from delphi.platform.errors import DelphiError, ProblemCode
 from delphi.platform.jobs import JobRecord, JobStatus, JobType, enqueue, job_by_key
@@ -682,6 +682,9 @@ class ShadowReportView(BaseModel):
     disagreements: list[ShadowDisagreementView]  # the latest 50
     # Enabled only in the shadow: never asked while it was in shadow (docs/11 §5).
     shadow_only_sources: list[str]
+    # docs/11 §6 (#525): the Guardian sessions a promotion needs now, by ACTIVE's KB and the
+    # environment, as the promotion checks it; null with no ACTIVE version.
+    minimum_sessions: int | None
 
 
 @router.get("/typology-drafts/{draft_id}/shadow-report")
@@ -699,4 +702,8 @@ def read_shadow_report(
             raise DelphiError(
                 "This draft has not been in shadow.", code=ProblemCode.INVALID_STATE_TRANSITION
             )
-        return ShadowReportView.model_validate(shadow_report(session, row.shadow_kb_version_id))
+        report = shadow_report(session, row.shadow_kb_version_id)
+        active = active_version(session)
+        demo = _platform(request).settings.env is Environment.DEMO
+        minimum = shadow_minimum(active, demo=demo) if active is not None else None
+        return ShadowReportView.model_validate({**report, "minimum_sessions": minimum})

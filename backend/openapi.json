@@ -1742,6 +1742,64 @@
             }
           }
         }
+      },
+      "post": {
+        "tags": [
+          "cases"
+        ],
+        "summary": "Open Review",
+        "description": "docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown\naccount, 422 for another bank's account or a blank reason, 409 if a review is open or a demo\nreset is in progress.",
+        "operationId": "open_review_api_v1_cases_post",
+        "parameters": [
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Idempotency-Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/OpenReview"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CaseDetail"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/cases/{case_id}": {
@@ -8872,6 +8930,29 @@
         "title": "NewPayeeIn",
         "description": "A payee the customer typed in: the bank resolves the VPA to its account."
       },
+      "OpenReview": {
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Account Id"
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 500,
+            "minLength": 1,
+            "title": "Reason"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "account_id",
+          "reason"
+        ],
+        "title": "OpenReview",
+        "description": "docs/16: `{account_id, reason}`."
+      },
       "OptionAnswer": {
         "properties": {
           "option_key": {
@@ -10407,6 +10488,17 @@
             },
             "type": "array",
             "title": "Shadow Only Sources"
+          },
+          "minimum_sessions": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Minimum Sessions"
           }
         },
         "type": "object",
@@ -10420,7 +10512,8 @@
           "new_hypotheses",
           "attributed_to_new",
           "disagreements",
-          "shadow_only_sources"
+          "shadow_only_sources",
+          "minimum_sessions"
         ],
         "title": "ShadowReportView"
       },

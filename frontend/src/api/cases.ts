@@ -72,6 +72,31 @@ function post(path: string, body: unknown, headers: Record<string, string>) {
   });
 }
 
+/** An account review to open (docs/09 §1), with the `Idempotency-Key` of that request. */
+export interface NewReview {
+  accountId: string;
+  reason: string;
+  key: string;
+}
+
+/**
+ * `POST /cases` (docs/16, #518): open an account review by hand. A retry of the same request
+ * after a lost answer sends the same key, so it opens one case.
+ */
+export function useOpenReview() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: async ({ accountId, reason, key }: NewReview) => {
+      const body: components['schemas']['OpenReview'] = { account_id: accountId, reason };
+      return readCase(await post('/cases', body, { 'Idempotency-Key': key }));
+    },
+    onSuccess: (data) => {
+      client.setQueryData(caseQueryKey(data.detail.id), data);
+      void client.invalidateQueries({ queryKey: CASES_QUERY_KEY });
+    },
+  });
+}
+
 /** Fetch one evidence item (docs/09 §3); the answer is the updated case. */
 export function useRequestEvidence(id: string) {
   const client = useQueryClient();

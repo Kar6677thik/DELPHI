@@ -606,7 +606,13 @@ export interface paths {
          */
         get: operations["read_cases_api_v1_cases_get"];
         put?: never;
-        post?: never;
+        /**
+         * Open Review
+         * @description docs/09 §1 (#518): open an ACCOUNT_REVIEW by hand, with a reason. 404 for an unknown
+         *     account, 422 for another bank's account or a blank reason, 409 if a review is open or a demo
+         *     reset is in progress.
+         */
+        post: operations["open_review_api_v1_cases_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3121,6 +3127,19 @@ export interface components {
             /** Vpa */
             vpa: string;
         };
+        /**
+         * OpenReview
+         * @description docs/16: `{account_id, reason}`.
+         */
+        OpenReview: {
+            /**
+             * Account Id
+             * Format: uuid
+             */
+            account_id: string;
+            /** Reason */
+            reason: string;
+        };
         /** OptionAnswer */
         OptionAnswer: {
             /** Option Key */
@@ -3672,6 +3691,8 @@ export interface components {
             disagreements: components["schemas"]["ShadowDisagreementView"][];
             /** Shadow Only Sources */
             shadow_only_sources: string[];
+            /** Minimum Sessions */
+            minimum_sessions: number | null;
         };
         /** SharedEntity */
         SharedEntity: {
@@ -4996,6 +5017,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CasePage"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    open_review_api_v1_cases_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string | null;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenReview"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CaseDetail"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
