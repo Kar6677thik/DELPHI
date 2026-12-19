@@ -788,6 +788,17 @@ def test_the_shadow_report_compares_the_shadow_with_active(
     [disagreement] = body["disagreements"]
     assert disagreement["shadow_decision"] == "HOLD_FOR_REVIEW"
     assert body["shadow_only_sources"] == []  # VALID enables no source
+    # #525: the minimum a promotion needs, as it checks it: KB v1's, fewer in DEMO mode.
+    assert body["minimum_sessions"] == 200
+    platform = editor.app.state.platform  # type: ignore[attr-defined]
+    demo = replace(
+        platform, settings=platform.settings.model_copy(update={"env": Environment.DEMO})
+    )
+    editor.app.state.platform = demo  # type: ignore[attr-defined]
+    try:
+        assert editor.get(f"{DRAFTS}/{candidate}/shadow-report").json()["minimum_sessions"] == 10
+    finally:
+        editor.app.state.platform = platform  # type: ignore[attr-defined]
 
 
 def test_the_report_counts_each_subject_once_and_names_shadow_only_sources(
