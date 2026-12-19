@@ -107,8 +107,8 @@ window's dates in IST:
 - the longest stalls, each linking to its case, and the median time to disposition by case type.
 
 A window with no investigator activity says so instead of showing empty tables. The api caches
-each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table and the probe
-yield chart are added as their endpoints land.
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table is
+added as its endpoint lands.
 
 **Learning runs (#520):** above the traces, `/learning` lists `GET /learning/runs`, newest first,
 20 at a time with "Load more runs". Each row has the date (IST), the version the run built on, its
@@ -126,6 +126,16 @@ candidate with its status now.
   decides whether a promotion needs an override reason (doc 12 §2): a `409 LEARNING_GUARD` shows
   its message and opens the reason field. Any other refusal shows its message, and the runs are
   read again.
+
+**Probe yield (#520):** below the runs, `/learning` draws `GET /learning/probe-yield` (doc 12 §5):
+one small line chart per source, its daily mean yield in bits over the window's UTC days. Sources
+degraded today come first, then those with an earlier alert. Each chart has its own scale from
+zero, since a source drifts against its own baseline. A day without completed runs is a gap. Each
+degraded day has a warning-coloured diamond (on the axis when the day had no runs), and a line of
+text says how many days were degraded
+and the last one's two means, so no alert is shown by colour alone. "Show the figures" lists every
+day's runs and yield. The charts take no keyboard focus; each is one `role="img"` with a summary.
+They load as their own chunk; if it can't load, only this section says so, with "Reload the page".
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
