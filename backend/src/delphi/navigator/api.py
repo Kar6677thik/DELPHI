@@ -38,7 +38,7 @@ from delphi.navigator.evidence import (
     request_evidence,
     request_simulated_outreach,
 )
-from delphi.navigator.kpis import CaseKpis, case_kpis
+from delphi.navigator.kpis import CaseKpis, case_kpis, sample_case_gauges
 from delphi.navigator.police_alert import (
     AlertAction,
     AlertStatus,
@@ -65,6 +65,7 @@ from delphi.navigator.store import (
     sort_value,
     unexplained_reviews_query,
 )
+from delphi.navigator.summary import with_summary as with_case_summary
 from delphi.navigator.trace_analytics import TraceAnalytics, trace_analytics
 from delphi.navigator.traces import (
     CLIENT_TYPES,
@@ -132,9 +133,11 @@ __all__ = [
     "refresh_dd_pack_complete",
     "request_evidence",
     "request_simulated_outreach",
+    "sample_case_gauges",
     "shared_entities",
     "sort_value",
     "trace_analytics",
     "unexplained_reviews_query",
     "vulnerable_payer",
+    "with_case_summary",
 ]

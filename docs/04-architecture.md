@@ -205,9 +205,9 @@ them.
 | `RUN_BACKTEST` | `POST /typology-drafts/{id}/backtest` |
 | `KB_REBASE` | "Recreate on current ACTIVE" (doc 07 §1) |
 | `LLM_NARRATIVE` | evidence fetch |
-| `LLM_CASE_SUMMARY` | DD pack request |
+| `LLM_CASE_SUMMARY` | DD pack request (`GET /cases/{id}/dd-pack`, when the current records have no summary, doc 09 §7) |
 | `LLM_QUESTION_VARIANTS` | `POST /question-bank/generate` |
-| `LLM_TYPOLOGY_DESCRIPTION` | Scout run |
+| `LLM_TYPOLOGY_DESCRIPTION` | Scout run, one per cluster (doc 11 §2) |
 | `SIM_OUTREACH_CALL` | outreach in autoplay/simulation (doc 09 §3) |
 | `DEMO_STORY` | `POST /admin/demo/scenarios/{story}/run` (needs the simulator's pool, doc 14 §10) |
 | `DEMO_RESET` | `POST /admin/demo/reset` |
@@ -220,9 +220,9 @@ A type is scheduled only once its handler is registered:
 
 | Type | Interval | Does |
 |---|---|---|
-| `SIM_TICK` | 10 s real (only when the simulator is enabled, `DELPHI_SIMULATION_ENABLED`; time-scaled due times wait for the DEMO time mode) | doc 14 §8: due mule transfers, background payments |
+| `SIM_TICK` | 10 s real (only when the simulator is enabled, `DELPHI_SIMULATION_ENABLED`; time-scaled due times wait for the DEMO time mode, not built: TD-15) | doc 14 §8: due mule transfers, background payments |
 | `CHASE_RETRACE` | `retrace_interval_min` time-scaled, floor 20 s | settle due CFCFRMS tickets (acknowledge or expire; at most `DELPHI_CHASE_TICKETS_PER_RUN`, oldest sent first); re-trace open operations; auto-close (doc 10 §5) |
-| `SESSION_TIMEOUT_SWEEP` | 30 s | resolve sessions past their timeouts whose owner process is gone |
+| `SESSION_TIMEOUT_SWEEP` | 30 s | resolve sessions past their timeouts whose owner process is gone: each ends with `SESSION_TIMEOUT` on its current belief, one transaction per session, at most `DELPHI_SESSION_SWEEP_MAX_PER_RUN` per run (doc 08 §2) |
 | `SCOUT_AUTO_TRIGGER` | 5 min | enqueue `RUN_SCOUT` if ≥ `auto_trigger_new_items` new queue items and no `RUN_SCOUT` is QUEUED or RUNNING |
 | `MULE_SWEEP` | 60 s | rescore into `account_scores`, in bounded batches, the accounts whose score is missing or older than `mule_sweep_interval_min` (time-scaled), so that interval bounds a score's age; one transaction per batch, skipped while another run holds the lock, at most `DELPHI_MULE_SWEEP_MAX_PER_RUN` accounts per run (doc 13 §6) |
 | `LABEL_DELIVERY` | 60 s (DEMO), virtual in evaluation | deliver due rows from `sim_truth.label_schedule` (doc 14 §7) |

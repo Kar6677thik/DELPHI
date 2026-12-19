@@ -1,10 +1,11 @@
 """`GET /metrics/summary` (docs/22 §7, docs/20 §4, #126) on a real database: the Overview's live
-KPIs over the bank's own data, and its alert banner."""
+KPIs over the bank's own data, and its alert banner (the backup age and outbox lag: #528)."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from datetime import timedelta
+from typing import Any
 from uuid import UUID, uuid4
 
 import pytest
@@ -15,6 +16,7 @@ from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.navigator.api import open_case
 from delphi.platform.db import migration_head
+from delphi.platform.events import EventHub
 from delphi.platform.jobs import JobType, enqueue
 from delphi.platform.settings import Settings
 from delphi.platform.wiring import Platform
@@ -27,10 +29,8 @@ NOW = T0 + timedelta(hours=2)
 POSTERIOR = {"GENUINE": 0.2, "APP_DIGITAL_ARREST": 0.7, "ATO": 0.05, "UNEXPLAINED": 0.05}
 
 
-@pytest.fixture
-def client(env: Env) -> Iterator[TestClient]:  # noqa: F811
-    env.clock.advance(NOW - env.clock.now())
-    platform = Platform(
+def _platform(env: Env) -> Platform:  # noqa: F811
+    return Platform(
         settings=Settings(database_url="postgresql://unused/db", migrations_dir=MIGRATIONS_DIR),
         engine=env.owner,
         sessions=env.sessions,
@@ -38,7 +38,30 @@ def client(env: Env) -> Iterator[TestClient]:  # noqa: F811
         started_at=T0,
         migration_head=migration_head(MIGRATIONS_DIR),
     )
-    app = create_app(platform)
+
+
+def _backup(e: Env, status: str, *, age: timedelta) -> None:
+    with e.owner.begin() as conn:
+        conn.execute(
+            text(
+                "INSERT INTO delphi.ops_backup_runs (finished_at, file_name, size_bytes, status)"
+                " VALUES (:t, 'delphi-x.dump', 1024, :s)"
+            ),
+            {"t": NOW - age, "s": status},
+        )
+
+
+@pytest.fixture
+def hub(env: Env) -> EventHub:  # noqa: F811
+    """Never started: each test sets the position it has read up to."""
+    return EventHub(env.sessions, "postgresql://unused/db")
+
+
+@pytest.fixture
+def client(env: Env, hub: EventHub) -> Iterator[TestClient]:  # noqa: F811
+    env.clock.advance(NOW - env.clock.now())
+    _backup(env, "SUCCEEDED", age=timedelta(hours=1))  # a quiet banner unless a test says not
+    app = create_app(_platform(env), event_hub=hub)
     app.dependency_overrides[current_principal] = lambda: VIEWER
     yield TestClient(app)
 
@@ -143,8 +166,8 @@ def test_the_summary_counts_the_live_sessions_cases_and_labels(
     assert c["disposed"] == 0 and c["median_hold_resolution_minutes"] is None
     assert body["golden_hour_ratio"] is None and body["window_hours"] == 24
     assert body["alerts"] == []
-    # PROBE_YIELD_DEGRADED is tracked since #356: it is computed from probe_yield_daily.
-    assert set(body["alerts_not_tracked"]) == {"BACKUP_AGE", "SSE_OUTBOX_LAG"}
+    # PROBE_YIELD_DEGRADED is tracked since #356, the backup age and the outbox lag since #528.
+    assert body["alerts_not_tracked"] == []
 
 
 def test_an_empty_window_is_undefined_not_zero(client: TestClient) -> None:
@@ -195,3 +218,55 @@ def test_the_banner_raises_llm_fallbacks_only_when_a_model_is_in_use(
     calls("anthropic", 8, 0)  # the 20 newest are now 8 model calls and 12 template ones
     [alert] = client.get("/api/v1/metrics/summary").json()["alerts"]
     assert alert["code"] == "LLM_FALLBACK" and alert["count"] == 12
+
+
+def _alerts(client: TestClient) -> dict[str, dict[str, Any]]:
+    return {a["code"]: a for a in client.get("/api/v1/metrics/summary").json()["alerts"]}
+
+
+def test_the_banner_raises_the_backup_age_after_36_hours(env: Env, client: TestClient) -> None:  # noqa: F811
+    with env.owner.begin() as conn:
+        conn.execute(text("DELETE FROM delphi.ops_backup_runs"))
+    alert = _alerts(client)["BACKUP_AGE"]
+    assert alert["message"] == "No successful backup has been recorded."
+    _backup(env, "SUCCEEDED", age=timedelta(hours=37))
+    _backup(env, "FAILED", age=timedelta(hours=1))  # a failed run does not reset the age
+    alert = _alerts(client)["BACKUP_AGE"]
+    assert alert["message"] == "The last successful backup is 37 hours old."
+    _backup(env, "SUCCEEDED", age=timedelta(hours=36))  # 36 h is not yet older than 36 h
+    assert "BACKUP_AGE" not in _alerts(client)
+
+
+def test_the_banner_raises_the_outbox_lag_after_30_seconds(
+    env: Env,  # noqa: F811
+    hub: EventHub,
+    client: TestClient,
+) -> None:
+    def event(age: timedelta) -> int:
+        with env.owner.begin() as conn:
+            event_id: int = conn.execute(
+                text(
+                    "INSERT INTO delphi.outbox_events (type, entity_id, payload, at)"
+                    " VALUES ('case.updated', 'c', '{}', :t) RETURNING id"
+                ),
+                {"t": NOW - age},
+            ).scalar_one()
+        return event_id
+
+    read = event(timedelta(minutes=5))  # read by the hub: never late, however old
+    late = event(timedelta(seconds=31))
+    assert "SSE_OUTBOX_LAG" not in _alerts(client)  # the hub has not read the outbox yet
+    hub.position = read
+    event(timedelta(seconds=5))
+    alert = _alerts(client)["SSE_OUTBOX_LAG"]
+    assert alert["count"] == 2 and alert["message"].startswith("Live updates are 31 s behind")
+    hub.position = late
+    assert "SSE_OUTBOX_LAG" not in _alerts(client)  # the one left waiting is 5 s old
+
+
+def test_without_an_event_hub_the_lag_is_not_tracked(env: Env) -> None:  # noqa: F811
+    env.clock.advance(NOW - env.clock.now())
+    app = create_app(_platform(env))
+    app.dependency_overrides[current_principal] = lambda: VIEWER
+    body = TestClient(app).get("/api/v1/metrics/summary").json()
+    assert body["alerts_not_tracked"] == ["SSE_OUTBOX_LAG"]

@@ -1,4 +1,4 @@
-import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useMemo, useRef } from 'react';
 
 import { apiFetch, getJson } from './client';
@@ -7,6 +7,8 @@ import type {
   BatchView,
   GenerateQueued,
   GenerateRequest,
+  KbVersionPage,
+  KbVersionView,
   QuestionVariantPage,
   QuestionVariantView,
   ReviewRequest,
@@ -93,6 +95,79 @@ function useBankAction<I, O>(
       refresh();
     },
     onError: refresh,
+  });
+}
+
+/** A batch's CANDIDATE KB version that nobody has promoted or rejected yet (#522). */
+export interface WaitingBatch {
+  versionId: number;
+  /** The version it was built on: only while that one is ACTIVE can it be promoted. */
+  parentId: number | null;
+  variantCount: number;
+}
+
+/** The largest page `GET /kb/versions` and `GET /question-bank/variants` both take. */
+const WALK_PAGE_SIZE = 200;
+
+/** Every item of a keyset-paged list, page after page. */
+async function readAll<T>(path: string, query: Record<string, string>): Promise<T[]> {
+  const items: T[] = [];
+  let cursor: string | null = null;
+  do {
+    const params = new URLSearchParams({ ...query, limit: String(WALK_PAGE_SIZE) });
+    if (cursor !== null) params.set('cursor', cursor);
+    const page = await getJson<{ items: T[]; next_cursor?: string | null }>(
+      `${path}?${params.toString()}`,
+    );
+    items.push(...page.items);
+    cursor = page.next_cursor ?? null;
+  } while (cursor !== null);
+  return items;
+}
+
+/**
+ * The batches waiting for a promotion, newest first: the CANDIDATE versions that approved
+ * variants name as their own. Read from the server, so a reload, or another engineer, finds a
+ * batch this page did not make. The variants are read only when there is a CANDIDATE at all.
+ */
+export function useWaitingBatches() {
+  return useQuery({
+    queryKey: [...QUESTION_BANK_KEY, 'waiting-batches'],
+    queryFn: async (): Promise<{ batches: WaitingBatch[]; activeId: number | null }> => {
+      const versions = await readAll<KbVersionPage['items'][number]>('/kb/versions', {});
+      const activeId = versions.find((v) => v.status === 'ACTIVE')?.id ?? null;
+      const candidates = versions.filter((v) => v.status === 'CANDIDATE');
+      if (candidates.length === 0) return { batches: [], activeId };
+      const held = await readAll<QuestionVariantView>('/question-bank/variants', {
+        status: 'APPROVED',
+        included: 'true',
+      });
+      const batches = candidates.flatMap((v): WaitingBatch[] => {
+        const variantCount = held.filter((q) => q.included_in_kb_version === v.id).length;
+        return variantCount === 0
+          ? [] // a learning run's, or a manual edit: not the question bank's
+          : [{ versionId: v.id, parentId: v.parent_id, variantCount }];
+      });
+      return { batches, activeId };
+    },
+  });
+}
+
+/**
+ * `POST /kb/versions/{id}/{promote|reject}` for a batch's version (docs/07 §9): promoting makes
+ * it the KB in use; rejecting sends its variants back to wait for the next batch. Either way,
+ * worked or not, the KB and the question bank are read again before the buttons come back.
+ */
+export function useBatchDecision(versionId: number) {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: (action: 'promote' | 'reject') =>
+      post<KbVersionView>(`/kb/versions/${String(versionId)}/${action}`, {}, null),
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries({ queryKey: ['kb'] }),
+        client.invalidateQueries({ queryKey: QUESTION_BANK_KEY }),
+      ]),
   });
 }
 
