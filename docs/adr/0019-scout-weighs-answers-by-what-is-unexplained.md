@@ -1,6 +1,6 @@
 # ADR-0019: The Scout weighs each answer by how strongly it points to ∅
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Date:** 2026-12-15
 - **Amends:** [ADR-0018](0018-scout-clusters-on-how-a-session-unfolded.md), point 3
   (`cluster_selection_epsilon`)

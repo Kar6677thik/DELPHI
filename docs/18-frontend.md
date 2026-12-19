@@ -12,7 +12,7 @@ ADR-0008. React 18 + TypeScript (strict) + Vite, served as static files by the a
 | Client state | Component state + React context. No global store library |
 | Styling | Tailwind CSS + Radix UI primitives (accessible dialogs, menus, tabs, tooltips) |
 | Charts | Recharts |
-| Graph (Chase) | `@xyflow/react` with a dagre left-to-right layout |
+| Graph (Chase) | Inline SVG, no graph library (doc 10 §7): one column per hop |
 | Forms | react-hook-form + zod (validated locally; the server re-validates) |
 | API types | Generated from `openapi.json` (doc 16), never hand-written |
 | Tests | Vitest + Testing Library (components), Playwright (e2e, doc 21) |
@@ -232,14 +232,14 @@ They load as their own chunk; if it can't load, only this section says so, with 
   retires, before it posts `POST /kb/versions/{id}/rollback`. The action stays pending until the
   versions are read again, so a second click cannot post it twice.
 
-**M4 case stub (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
+**The case queue (#97):** `/cases` lists the first page of `GET /cases`, soonest SLA first: the SLA
 countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_breached`),
-the leading hypothesis's display name (linking to `/cases/:id`, still a placeholder), type,
+the leading hypothesis's display name (linking to the case console, `/cases/:id`), type,
 protocol (a Coercion badge), the amount at stake (`MoneyText`) and status, with loading, empty
 and error states. `case.opened` and `case.updated` invalidate the `['cases']` queries
 (`lib/liveQueries.ts`, the first SSE → query-key map), and so do the chase's events, for the DD
-pack's liens and tickets (doc 09 §7). Sorting controls, expected loss and
-campaign arrive with the console and campaigns (#103, M5).
+pack's liens and tickets (doc 09 §7). The sort, the "Past SLA only" filter, the expected loss
+and the campaign filter are below, under the case console (#105).
 
 **Campaigns (#107):** `/campaigns` lists the live campaigns from `GET /campaigns`, highest
 `rank_score` first, 50 at a time with "Load more" (`next_cursor`, as on `/guardian`): the leading
@@ -251,8 +251,8 @@ count) and the cases, oldest first (opened times in IST), each linking to its co
 more cases than the detail holds (200), it links to `/cases?campaign_id=`. A campaign that merged
 says so and links to the one that took its cases.
 - **The F3 stage strip** is four segments in kill-chain order, filled up to `f3_stage_max`, with the
-  stage in words beside it (and in its accessible name). While `f3_stage_max` is null (doc 09 §8)
-  it reads "F3 stage not known yet", never an empty chain; in a table row (compact) it reads
+  stage in words beside it (and in its accessible name). While `f3_stage_max` is null, which in the
+  PoC is always (doc 05 §5, TD-18), it reads "F3 stage not known yet", never an empty chain; in a table row (compact) it reads
   "Not known yet".
 - `campaign.updated` refreshes the campaign queries and the case queue (its campaign column).
 
