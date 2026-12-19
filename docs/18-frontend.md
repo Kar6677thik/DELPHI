@@ -220,7 +220,13 @@ They load as their own chunk; if it can't load, only this section says so, with 
     updates are named apart, as they don't count); the agreement with the KB in use, the
     subjects the new typology explains and those decided differently, the latest of which open
     as a list; and the sources enabled only in the shadow, which were never asked yet.
-  - Not yet on the page: the loss block, F3 stages and contexts.
+  - **F3 stages and contexts** (#525): a checkbox for each, in the KB model's order. A draft
+    that names no contexts shows the server's default (outbound payment). Both are always sent.
+  - **The loss block** (#525): per decision profile, each decision's base (₹), rate and whether
+    vulnerability scales it. Until a cell is edited it is APP_INVESTMENT's from the KB in use,
+    and the save sends `loss: null`, so the server keeps copying it. An edit makes it the
+    draft's own and the save sends the whole block. "Use APP investment's block again" puts the
+    copy back.
 - `/kb`: a RETIRED version that was once ACTIVE (`activated_at` set) shows a "Roll back" card
   (`fde`). It takes a reason, then "Roll back to vN" asks for confirmation, naming the version it
   retires, before it posts `POST /kb/versions/{id}/rollback`. The action stays pending until the

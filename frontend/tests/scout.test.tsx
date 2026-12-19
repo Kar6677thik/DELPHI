@@ -9,6 +9,7 @@ import {
   confidencePresets,
   noReportReason,
   normalise,
+  readLoss,
   readSpec,
   staleShadowParent,
 } from '../src/routes/TypologyDraftPage';
@@ -92,6 +93,15 @@ const REPORT = {
   decision_changes: { 'RELEASE→RELEASE': 100, 'HOLD_FOR_REVIEW→PROTECTIVE_HOLD': 3 },
   unexplained_rate: { before: 0.12, after: 0.04 },
   limitations: ['A replay cannot run probes that were never run.'],
+};
+
+/** APP_INVESTMENT's loss block, as the KB serves it: a draft with none takes it (docs/11 §3). */
+const APP_INVESTMENT_LOSS = {
+  GUARDIAN_PAYMENT: {
+    RELEASE: { base_inr: 0, rate: 0.95, vulnerability_scaled: true },
+    HOLD_FOR_REVIEW: { base_inr: 200, rate: 0.06, vulnerability_scaled: true },
+  },
+  CASE_PAYMENT_HOLD: { CONFIRM_FRAUD: { base_inr: 50, rate: 0, vulnerability_scaled: false } },
 };
 
 /** Three unexplained items waiting, oldest first (docs/11 §1). */
@@ -205,6 +215,7 @@ function serve(current: DraftView = draft()): Seen {
           hypotheses: {
             GENUINE: { likelihoods: { COLLECT_INTENT_CHECK: { probs: [0.02, 0.98], ess: 20 } } },
             ATO: { likelihoods: { COLLECT_INTENT_CHECK: { probs: [0.02, 0.98], ess: 20 } } },
+            APP_INVESTMENT: { loss: APP_INVESTMENT_LOSS },
           },
           sources: {
             CALL_STATUS: {
@@ -1098,6 +1109,89 @@ describe('the typology draft editor', () => {
     });
   });
 
+  it('edits the F3 stages and contexts, and saves them (#525)', async () => {
+    const seen = serve();
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const stages = await screen.findByRole('group', { name: 'F3 stages' });
+    const contexts = screen.getByRole('group', { name: 'Contexts' });
+    // None stored: no stage, and the server's default context.
+    expect(within(stages).getByLabelText('Execution')).not.toBeChecked();
+    expect(within(contexts).getByLabelText('Outbound payment')).toBeChecked();
+    await user.click(within(stages).getByLabelText('Monetization'));
+    await user.click(within(stages).getByLabelText('Initial access'));
+    await user.click(within(contexts).getByLabelText('Account review'));
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText('Saved as revision 3.')).toBeVisible();
+    expect(seen.patches[0]?.body).toMatchObject({
+      f3_stages: ['INITIAL_ACCESS', 'MONETIZATION'], // in the KB's order, not the clicks'
+      contexts: ['OUTBOUND_PAYMENT', 'ACCOUNT_REVIEW'],
+    });
+  });
+
+  it("shows APP_INVESTMENT's loss block until a cell is edited, then saves the block (#525)", async () => {
+    const seen = serve();
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const block = await screen.findByRole('group', { name: 'Loss block' });
+    expect(
+      await within(block).findByText(
+        "APP investment's, as the server copies it until you edit a cell.",
+      ),
+    ).toBeVisible();
+    const rate = await within(block).findByLabelText('Guardian payment, Release: rate');
+    expect(rate).toHaveValue(0.95);
+    await user.clear(rate);
+    await user.type(rate, '0.9');
+    await user.click(
+      within(block).getByLabelText('Case payment hold, Confirm fraud: scaled by vulnerability'),
+    );
+    expect(within(block).getByText(/This draft's own/)).toBeVisible();
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText('Saved as revision 3.')).toBeVisible();
+    expect((seen.patches[0]?.body as { loss: unknown }).loss).toEqual({
+      GUARDIAN_PAYMENT: {
+        RELEASE: { base_inr: 0, rate: 0.9, vulnerability_scaled: true },
+        HOLD_FOR_REVIEW: { base_inr: 200, rate: 0.06, vulnerability_scaled: true },
+      },
+      CASE_PAYMENT_HOLD: { CONFIRM_FRAUD: { base_inr: 50, rate: 0, vulnerability_scaled: true } },
+    });
+  });
+
+  it("sends a null loss while the block is APP_INVESTMENT's, and puts it back (#525)", async () => {
+    const own = {
+      GUARDIAN_PAYMENT: { RELEASE: { base_inr: 10, rate: 0.5, vulnerability_scaled: false } },
+    };
+    const seen = serve(draft({ spec: { ...draft().spec, loss: own } }));
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const block = await screen.findByRole('group', { name: 'Loss block' });
+    expect(within(block).getByLabelText('Guardian payment, Release: base')).toHaveValue(10);
+    await user.click(
+      within(block).getByRole('button', { name: "Use APP investment's block again" }),
+    );
+    expect(within(block).getByLabelText('Guardian payment, Release: base')).toHaveValue(0);
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText('Saved as revision 3.')).toBeVisible();
+    expect(seen.patches[0]?.body).toMatchObject({ loss: null });
+  });
+
+  it('keeps edited stages, contexts and loss through a 412 (#525)', async () => {
+    serve();
+    server.use(
+      http.patch('/api/v1/typology-drafts/:id', ({ request }) =>
+        problem(412, 'Precondition Failed', 'VERSION_CONFLICT', 'Stale ETag.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const execution = await screen.findByLabelText('Execution');
+    await user.click(execution);
+    const base = await screen.findByLabelText('Guardian payment, Hold for review: base');
+    await user.clear(base);
+    await user.type(base, '150');
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText(/Someone saved this draft after you started/)).toBeVisible();
+    expect(execution).toBeChecked();
+    expect(base).toHaveValue(150);
+  });
+
   it('keeps a source switched on through a 412, until the reload discards it (#525)', async () => {
     serve();
     server.use(
@@ -1233,6 +1327,31 @@ describe('the typology draft editor', () => {
 });
 
 describe('the editor helpers', () => {
+  it("reads a loss block in either form, leaving out what isn't a cell (#525)", () => {
+    expect(
+      readLoss({
+        GUARDIAN_PAYMENT: {
+          RELEASE: [0, 0.95, true], // the YAML triple
+          DECLINE: { base_inr: 50, rate: 0.15, vulnerability_scaled: true },
+          HOLD: [1, 2], // not a cell
+        },
+        BROKEN: 'x',
+        EMPTY: { RELEASE: null },
+      }),
+    ).toEqual({
+      GUARDIAN_PAYMENT: {
+        RELEASE: { base_inr: 0, rate: 0.95, vulnerability_scaled: true },
+        DECLINE: { base_inr: 50, rate: 0.15, vulnerability_scaled: true },
+      },
+    });
+    expect(readLoss(null)).toBeNull();
+    expect(readSpec({ f3_stages: ['EXECUTION', 'BOGUS'], contexts: 'x' })).toMatchObject({
+      f3_stages: ['EXECUTION'],
+      contexts: ['OUTBOUND_PAYMENT'],
+      loss: null,
+    });
+  });
+
   it('normalises weights, and all-zero weights to a uniform row', () => {
     expect(normalise([1, 3])).toEqual([0.25, 0.75]);
     expect(normalise([0, 0])).toEqual([0.5, 0.5]);
