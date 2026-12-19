@@ -62,6 +62,7 @@ from delphi.navigator.api import (
     get_alert,
     get_case,
     list_cases,
+    payment_status,
     record_client_traces,
     record_trace,
     refresh_dd_pack_complete,
@@ -323,6 +324,10 @@ class CaseDetail(CaseView):
     what_would_change_my_mind: FlipView | None
     evidence_records: list[EvidenceRecordView]
     police_alert: PoliceAlertView | None
+    # The case's payment's status (``EXECUTED``, ``CANCELLED``, ``HELD`` …), null for a case with
+    # no payment. docs/10 §1: "Start chase" shows for a disposed RELEASE case whose payment is
+    # EXECUTED (#519).
+    subject_payment_status: str | None
 
 
 def _paise(value: float | None) -> int | None:
@@ -402,6 +407,7 @@ def _detail(session: Session, record: CaseRecord, now: datetime) -> CaseDetail:
             if (alert := get_alert(session, record.id)) is not None
             else None
         ),
+        subject_payment_status=payment_status(session, record),
     )
 
 

@@ -396,3 +396,85 @@ describe('view events (docs/09 §5, #264)', () => {
     });
   });
 });
+
+describe('Start chase (docs/10 §1 "Manual", #519)', () => {
+  const RELEASED: Partial<CaseDetail> = {
+    status: 'DISPOSED',
+    disposition: 'RELEASE',
+    next_best_evidence: [],
+  };
+  const OP = '01930000-0000-7000-8000-0000000000c1';
+
+  it('starts a chase from a released case whose payment executed, and opens it', async () => {
+    serve(mockCaseDetail({ ...RELEASED, subject_payment_status: 'EXECUTED' }));
+    const sent: { body: unknown; key: string | null }[] = [];
+    server.use(
+      http.post('/api/v1/chase/operations', async ({ request }) => {
+        sent.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
+        return HttpResponse.json({ id: OP }, { status: 201 });
+      }),
+      http.get(`/api/v1/chase/operations/${OP}`, () => new HttpResponse(null, { status: 404 })),
+    );
+    const { router, user } = await openConsole();
+    await user.click(await screen.findByRole('button', { name: 'Start chase' }));
+    expect(sent).toEqual([]); // nothing is sent before the confirmation
+    const confirm = screen.getByRole('group', { name: 'Confirm the start' });
+    await user.click(within(confirm).getByRole('button', { name: 'Yes, start it' }));
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe(`/chase/${OP}`);
+    });
+    expect(sent).toHaveLength(1);
+    expect(sent[0]?.body).toEqual({ case_id: CASE_ID });
+    expect(sent[0]?.key).toBeTruthy();
+  });
+
+  const NONE: [string, Partial<CaseDetail>, string][] = [
+    [
+      'a confirmed case (its payment was cancelled)',
+      { status: 'DISPOSED', disposition: 'CONFIRM_FRAUD', subject_payment_status: 'CANCELLED' },
+      'investigator',
+    ],
+    [
+      'a released case whose payment has not executed',
+      { ...RELEASED, subject_payment_status: 'RELEASED' },
+      'investigator',
+    ],
+    ['an open case', { subject_payment_status: 'HELD' }, 'investigator'],
+    ['a user without chase:write', { ...RELEASED, subject_payment_status: 'EXECUTED' }, 'viewer'],
+  ];
+
+  it.each(NONE)('offers no start for %s', async (_what, overrides, who) => {
+    serve(mockCaseDetail({ next_best_evidence: [], ...overrides }));
+    await openConsole(who);
+    expect(screen.queryByRole('button', { name: 'Start chase' })).not.toBeInTheDocument();
+  });
+
+  it('shows a refusal and reads the case again', async () => {
+    let reads = 0;
+    serve(() => {
+      reads += 1;
+      return mockCaseDetail({ ...RELEASED, subject_payment_status: 'EXECUTED' });
+    });
+    server.use(
+      http.post('/api/v1/chase/operations', ({ request }) =>
+        problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'Case cannot start a chase: only a disposed RELEASE case whose payment was executed can.',
+          request.url,
+        ),
+      ),
+    );
+    const { user } = await openConsole();
+    const before = reads;
+    await user.click(await screen.findByRole('button', { name: 'Start chase' }));
+    await user.click(screen.getByRole('button', { name: 'Yes, start it' }));
+    const alert = await screen.findByRole('alert');
+    expect(alert).toHaveTextContent('Could not start the chase');
+    expect(alert).toHaveTextContent('only a disposed RELEASE case');
+    await waitFor(() => {
+      expect(reads).toBeGreaterThan(before);
+    });
+  });
+});
