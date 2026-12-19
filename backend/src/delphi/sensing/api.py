@@ -45,6 +45,7 @@ __all__ = [
     "initialisation",
     "label_precedence",
     "model_hypotheses",
+    "mule_score_fallback",
     "request_training",
     "scout_feature_config",
     "scout_features",
@@ -135,6 +136,11 @@ def scout_features(
         return None
     features = build_payment_features(payment, history, config)
     return {k: v for k, v in features.items() if not k.startswith("channel_")}
+
+
+def mule_score_fallback() -> float:
+    """docs/13 §6: the mule score of an account that has no stored one."""
+    return load_sensing_config().features.mule_score_fallback
 
 
 def scout_feature_config() -> FeatureConfig:

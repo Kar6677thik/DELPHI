@@ -30,6 +30,10 @@ fails, the savepoint rolls back, the failure is recorded in ``review_sweep_failu
 last error, next attempt), and the batch commits the others. The candidate is skipped until its
 next attempt, ``review_retry_base_s`` after the first failure, doubling with each failure up to
 ``review_retry_max_s``. A successful open deletes the record.
+
+An investigator opens one by hand with a reason (``open_manual_review``, #518): the mule-scorer
+prior, as the mule trigger. If a complaint is waiting for the sweep, its ``LINKED_COMPLAINTS`` is
+recorded too: the sweep would skip that complaint from then on.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
-from sqlalchemy import BigInteger, column, exists, func, or_, select, text, true
+from sqlalchemy import BigInteger, column, exists, func, literal, or_, select, text, true
 from sqlalchemy.dialects.postgresql import UUID as PG_UUID
 from sqlalchemy.dialects.postgresql import array, distinct_on, insert
 from sqlalchemy.exc import IntegrityError
@@ -60,9 +64,10 @@ from delphi.navigator.store import (
     get_case,
 )
 from delphi.navigator.tables import cases, review_sweep_failures
+from delphi.navigator.traces import TraceType, record_trace
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
-from delphi.platform.errors import DelphiError, ProblemCode
+from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
 from delphi.platform.jobs import JobContext
@@ -181,9 +186,13 @@ def open_account_review(
     p_mule: float,
     p_mule_source: str,
     demo_time: bool = False,
+    opened_by: UUID | None = None,
+    reason: str | None = None,
 ) -> CaseRecord:
     """An ACCOUNT_REVIEW case (protocol STANDARD) with the mule-scorer prior, in the caller's
-    transaction. Refused (``CaseExistsError``) if the account already has an open review."""
+    transaction. Refused (``CaseExistsError``) if the account already has an open review.
+    ``opened_by`` and ``reason`` are the investigator's, for a manual one: audited, and the
+    reason stays out of the published event."""
     if open_review_for_account(session, account_id) is not None:
         raise CaseExistsError(f"Account {account_id} already has an open review.")
     version = get_version(session, kb_version_id)
@@ -246,12 +255,12 @@ def open_account_review(
     record(
         session,
         clock,
-        actor_type=ActorType.SYSTEM,
-        actor_id=None,
+        actor_type=ActorType.USER if opened_by else ActorType.SYSTEM,
+        actor_id=str(opened_by) if opened_by else None,
         action="case.opened",
         entity_type="case",
         entity_id=str(case_id),
-        payload=payload,
+        payload=payload if reason is None else payload | {"reason": reason},
     )
     publish(session, EventType.CASE_OPENED, str(case_id), payload)
     opened = get_case(session, case_id)
@@ -346,6 +355,97 @@ def complaint_candidates(
     return list(seen.items())
 
 
+def p_mule_or_fallback(
+    session: Session, account_id: UUID, fallback: float | None
+) -> tuple[float, str]:
+    """The account's stored mule score, else docs/13 §6's fallback, and which one it is."""
+    p_mule = stored_p_mule(session, account_id)
+    if p_mule is not None:
+        return p_mule, "account_scores"
+    if fallback is None:
+        raise DelphiError(
+            f"Account {account_id} has no stored mule score and no fallback was given.",
+            code=ProblemCode.VALIDATION_FAILED,
+        )
+    log.warning("navigator.p_mule_fallback", account_id=str(account_id))
+    return fallback, "fallback"
+
+
+def open_manual_review(
+    session: Session,
+    clock: Clock,
+    *,
+    account_id: UUID,
+    reason: str,
+    opened_by: UUID,
+    p_mule_fallback: float,
+    complaint_lookback: timedelta,
+    demo_time: bool = False,
+) -> CaseRecord:
+    """docs/09 §1, the manual trigger (#518): an investigator's ACCOUNT_REVIEW under the ACTIVE
+    KB, with the mule-scorer prior, in the caller's transaction. Refused: no reason or an account
+    of another bank (422), an unknown account (404), an account with an open review (409).
+
+    A complaint reported within ``complaint_lookback`` that the sweep has yet to open is taken
+    over, ``LINKED_COMPLAINTS`` included: no later sweep opens a review for it."""
+    reason = reason.strip()
+    if not reason:
+        raise DelphiError("A manual review needs a reason.", code=ProblemCode.VALIDATION_FAILED)
+    a = bank.accounts.c
+    bank_code = session.execute(select(a.bank_code).where(a.id == account_id)).scalar()
+    if bank_code is None:
+        raise NotFoundError("No account with this id.")
+    if bank_code != bank.HOME_BANK:
+        raise DelphiError(
+            f"Account {account_id} is held at {bank_code}: only this bank's own accounts can be"
+            " reviewed.",
+            code=ProblemCode.VALIDATION_FAILED,
+        )
+    active = active_version(session)
+    if active is None:
+        raise DelphiError("No ACTIVE KB version.", code=ProblemCode.NOT_INITIALISED)
+    p_mule, source = p_mule_or_fallback(session, account_id, p_mule_fallback)
+    now = clock.now()
+    takes_complaint = session.execute(
+        select(
+            complaint_waiting(
+                literal(account_id, PG_UUID(as_uuid=True)), now - complaint_lookback, until=now
+            )
+        )
+    ).scalar_one()
+    case = open_account_review(
+        session,
+        clock,
+        account_id=account_id,
+        kb_version_id=active.id,
+        p_mule=p_mule,
+        p_mule_source=source,
+        demo_time=demo_time,
+        opened_by=opened_by,
+        reason=reason,
+    )
+    record_trace(  # docs/09 §5: the investigator's own action
+        session,
+        case_id=case.id,
+        user_id=opened_by,
+        type=TraceType.CASE_OPENED,
+        at=case.opened_at,
+        payload={"protocol": case.protocol.value},
+    )
+    if takes_complaint:
+        request_evidence(
+            session, clock, case.id, LINKED_COMPLAINTS, requested_by=None, on_open=True
+        )
+        refreshed = get_case(session, case.id)
+        assert refreshed is not None
+        case = refreshed
+    # As after a sweep's successful open (#290): a failure kept from an earlier one is settled.
+    session.execute(
+        review_sweep_failures.delete().where(review_sweep_failures.c.account_id == account_id)
+    )
+    return case
+
+
 def open_with_trigger(
     session: Session,
     clock: Clock,
@@ -360,16 +460,7 @@ def open_with_trigger(
     for the mule-scorer trigger); None if a review is already open (a concurrent open won).
     ``p_mule_fallback`` is needed only when the account may have no stored score (complaints);
     a mule suspect always has one."""
-    p_mule = stored_p_mule(session, account_id)
-    source = "account_scores"
-    if p_mule is None:
-        if p_mule_fallback is None:
-            raise DelphiError(
-                f"Account {account_id} has no stored mule score and no fallback was given.",
-                code=ProblemCode.VALIDATION_FAILED,
-            )
-        log.warning("navigator.p_mule_fallback", account_id=str(account_id))
-        p_mule, source = p_mule_fallback, "fallback"
+    p_mule, source = p_mule_or_fallback(session, account_id, p_mule_fallback)
     try:
         case = open_account_review(
             session,
@@ -461,11 +552,12 @@ def open_complaint_reviews(
     return swept
 
 
-def complaint_waiting(account_id: Any, since: datetime) -> Any:
+def complaint_waiting(account_id: Any, since: datetime, *, until: datetime | None = None) -> Any:
     """True while a complaint reported after ``since`` names the account and no review has opened
     since it: the complaint pass's to open. It reads what is committed when the query runs, not
     the batch's eligibility time, so a complaint reported mid-batch keeps the mule pass off the
-    account, and the next batch opens it with the complaint (#307 review).
+    account, and the next batch opens it with the complaint (#307 review). ``until`` leaves out
+    the complaints reported after it.
 
     Both subqueries correlate explicitly: auto-correlation reaches only the SELECT around a
     subquery, so the review check, two levels down, would join the caller's table (``payments``)
@@ -485,6 +577,7 @@ def complaint_waiting(account_id: Any, since: datetime) -> Any:
         .where(
             c.counterparty_account_ids.contains(array([account_id])),
             c.reported_at > since,
+            *(() if until is None else (c.reported_at <= until,)),
             ~reviewed,
         )
         .correlate_except(bank.complaints)
