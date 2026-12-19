@@ -14,8 +14,8 @@ The in-app route for new wordings and translations of a question probe:
 3. "Approve batch" (``approve_batch``) adds every APPROVED variant not yet included to the
    ACTIVE KB's question bank, as APPROVED, and stores the result as a CANDIDATE KB version
    (parent = ACTIVE), validated as any KB version is. When the result breaks a KB rule, the
-   422 names the variants at fault by id, for the FDE to withdraw. Promoting it is the KB
-   lifecycle's (docs/07 §1, #119).
+   422 names the variants at fault by id, for the FDE to withdraw.
+4. An FDE promotes that CANDIDATE straight to ACTIVE (``kb.question_promotion``, #522).
 
 Nothing in ``question_variants`` is ever served: the Guardian serves only the question bank of
 the KB version a session is pinned to, so a variant reaches a customer only once a reviewed KB
