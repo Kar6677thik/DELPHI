@@ -13,14 +13,19 @@ export const CASE_PAGE_SIZE = 50;
 
 /**
  * The case queue (docs/16 `GET /cases`) in the chosen order, optionally only one campaign's
- * cases, a page at a time: "Load more" follows `next_cursor`, so no case is out of reach.
+ * cases or only those past their SLA (the server decides which, #529), a page at a time: "Load more" follows `next_cursor`, so no case is out of reach.
  */
-export function useCases(sort: CaseSort = 'sla_due_at', campaignId: string | null = null) {
+export function useCases(
+  sort: CaseSort = 'sla_due_at',
+  campaignId: string | null = null,
+  breachedOnly = false,
+) {
   return useInfiniteQuery({
-    queryKey: [...CASES_QUERY_KEY, sort, campaignId],
+    queryKey: [...CASES_QUERY_KEY, sort, campaignId, breachedOnly],
     queryFn: ({ pageParam }) => {
       const params = new URLSearchParams({ sort, limit: String(CASE_PAGE_SIZE) });
       if (campaignId !== null) params.set('campaign_id', campaignId);
+      if (breachedOnly) params.set('sla_breached', 'true');
       if (pageParam) params.set('cursor', pageParam);
       return getJson<CasePage>(`/cases?${params.toString()}`);
     },
@@ -133,10 +138,28 @@ export interface DdPackSection {
   note: string | null;
 }
 
+/**
+ * The case summary at the top of the pack (docs/09 §7, docs/15 §1, #530): READY with its text and
+ * label, PENDING while `LLM_CASE_SUMMARY` writes it, UNAVAILABLE when the job ended without text.
+ * It is not a section: it never makes the pack incomplete.
+ */
+export interface DdPackSummary {
+  status: 'READY' | 'PENDING' | 'UNAVAILABLE';
+  /** "AI-written summary" or "Template summary"; null until READY. */
+  label: string | null;
+  text: string | null;
+  /** The cited records with their sources, in order. */
+  citations: { recordId: string; source: string | null }[];
+  /** Why there is no text yet. */
+  note: string | null;
+}
+
 export interface DdPack {
   caseId: string;
   complete: boolean;
   sections: DdPackSection[];
+  /** Absent for a case without evidence: there is nothing to summarise. */
+  summary?: DdPackSummary;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -147,6 +170,31 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * Reads `GET /cases/{id}/dd-pack` (docs/16). The api types the body as an open object (it serves
  * HTML too), so each field is checked here rather than cast; a malformed section is skipped.
  */
+const SUMMARY_STATUSES: readonly DdPackSummary['status'][] = ['READY', 'PENDING', 'UNAVAILABLE'];
+
+function text(value: unknown): string | null {
+  return typeof value === 'string' ? value : null;
+}
+
+/** The pack's `summary`, checked field by field; null when it is absent or malformed. */
+export function parseDdPackSummary(value: unknown): DdPackSummary | null {
+  if (!isRecord(value)) return null;
+  const status = SUMMARY_STATUSES.find((s) => s === value.status);
+  if (status === undefined) return null;
+  const citations = Array.isArray(value.citations) ? value.citations : [];
+  return {
+    status,
+    label: text(value.label),
+    text: text(value.text),
+    citations: citations.flatMap((c): DdPackSummary['citations'] =>
+      isRecord(c) && typeof c.record_id === 'string'
+        ? [{ recordId: c.record_id, source: text(c.source) }]
+        : [],
+    ),
+    note: text(value.note),
+  };
+}
+
 export function parseDdPack(body: unknown): DdPack {
   const data = isRecord(body) ? body : {};
   const sections = Array.isArray(data.sections) ? data.sections : [];
@@ -166,7 +214,13 @@ export function parseDdPack(body: unknown): DdPack {
           ]
         : [],
     ),
+    ...summaryOf(data.summary),
   };
+}
+
+function summaryOf(value: unknown): { summary?: DdPackSummary } {
+  const summary = parseDdPackSummary(value);
+  return summary ? { summary } : {};
 }
 
 /** The case's DD pack. Reading it records DD_PACK_VIEWED on the server (docs/09 §5). */

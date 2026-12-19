@@ -1,7 +1,8 @@
 import { Link, useParams } from 'react-router';
 
-import { type DdPackSection, useCaseDdPack } from '../api/cases';
+import { type DdPackSection, type DdPackSummary, useCaseDdPack } from '../api/cases';
 import { API_BASE } from '../api/client';
+import { parseNarrative } from '../components/NarrativeWithCitations';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { humanise } from '../lib/format';
 
@@ -86,6 +87,41 @@ function Section({ section }: { section: DdPackSection }) {
   );
 }
 
+/**
+ * The summary at the top (docs/09 §7, #530), labelled "AI-written summary" or "Template summary"
+ * so model text is never mistaken for a fact. A citation shows its record's source: the records'
+ * fact tables are on the case console, not here.
+ */
+export function SummaryBlock({ summary }: { summary: DdPackSummary }) {
+  const sources = new Map(summary.citations.map((c) => [c.recordId, c.source]));
+  return (
+    <section
+      aria-labelledby="dd-summary"
+      className="break-inside-avoid rounded-md bg-surface p-8 print:bg-transparent print:p-0"
+    >
+      <h2 id="dd-summary" className="flex flex-wrap items-baseline gap-x-3 text-[18px] text-ink">
+        <span>Summary</span>
+        {summary.label && <span className="text-[12px] text-muted">{summary.label}</span>}
+      </h2>
+      {summary.text ? (
+        <p className="mt-4 text-[14px] text-soft">
+          {parseNarrative(summary.text).map((part, i) =>
+            'text' in part ? (
+              <span key={i}>{part.text} </span>
+            ) : (
+              <span key={i} className="mr-1 text-[12px] text-muted">
+                [{humanise(sources.get(part.citation) ?? part.citation)}]
+              </span>
+            ),
+          )}
+        </p>
+      ) : (
+        <p className="mt-1 text-[13px] text-muted">{summary.note}</p>
+      )}
+    </section>
+  );
+}
+
 export function CaseDdPackPage() {
   const { id = '' } = useParams();
   const pack = useCaseDdPack(id);
@@ -137,6 +173,7 @@ export function CaseDdPackPage() {
               Open the printable page
             </a>
           </div>
+          {pack.data.summary && <SummaryBlock summary={pack.data.summary} />}
           {pack.data.sections.map((section) => (
             <Section key={section.number} section={section} />
           ))}

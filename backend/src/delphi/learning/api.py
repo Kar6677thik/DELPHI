@@ -19,13 +19,20 @@ from delphi.learning.ope import (
 )
 from delphi.learning.probe_yield import ProbeYield, degraded_alert, probe_yield, utc_day
 from delphi.learning.promotion import promote_learning_candidate
-from delphi.learning.run import StoredLearningRun, get_learning_run, request_learning_run
+from delphi.learning.run import (
+    LearningRunSummary,
+    StoredLearningRun,
+    get_learning_run,
+    list_learning_runs,
+    request_learning_run,
+)
 from delphi.platform.settings import Settings
 
 __all__ = [
     "DailyYield",
     "DriftAlert",
     "DriftConfig",
+    "LearningRunSummary",
     "LoggedCandidate",
     "LoggedProbe",
     "OpeConfig",
@@ -39,6 +46,7 @@ __all__ = [
     "evaluate",
     "first_choice",
     "get_learning_run",
+    "list_learning_runs",
     "logged_probe",
     "myopic_greedy",
     "ope_config",

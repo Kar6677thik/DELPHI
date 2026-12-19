@@ -92,14 +92,14 @@ monitor's "OTP would pass" line). Risks are whole paise; probabilities have 6 de
 
 | Method & path | Perm | Notes |
 |---|---|---|
-| GET `/cases` | `view` | filters `status, type, protocol, campaign_id, sla_breached`; sort `sla_due_at\|expected_loss\|opened_at` |
+| GET `/cases` | `view` | filters `status, type, protocol, campaign_id, sla_breached` (`true`: open and past its SLA now, as the items' `sla_breached` says; `false`: the others, disposed ones included; #529); sort `sla_due_at\|expected_loss\|opened_at` |
 | POST `/cases` | `case:write` | manual `ACCOUNT_REVIEW` creation `{account_id, reason}` (`Idempotency-Key`; reason 1–500 characters) → 201 `CaseDetail` with `ETag`. 404 unknown account, 422 another bank's account or a blank reason, 409 `INVALID_STATE_TRANSITION` if the account has an open review, or while a demo reset is queued or running (doc 09 §1, #518) |
 | GET `/cases/{id}` | `view` | `CaseView` (posterior, recommendation, risk_by_decision, next_best_evidence[], wcmm, evidence_records[], timeline[], dd_pack_complete, version) |
 | POST `/cases/{id}/evidence-requests` | `case:write` | `{source_key, refresh?: bool, outcome?, note?, simulate?: bool}`; `simulate` (only for `CUSTOMER_OUTREACH_CALL`) queues the simulated call and returns 202 with the case as it is; the record arrives over SSE `case.updated`. 503 `NOT_INITIALISED` when the deployment does not run the simulator (`DELPHI_SIMULATION_ENABLED` unset: no worker could place the call); an unknown case is still 404 and a disposed one 409. While a call is queued or running, asking again queues nothing; a call that ended without a record can be asked for again. → `CaseView` with `ETag`. `outcome` and `note` are the investigator's recorded result of `CUSTOMER_OUTREACH_CALL` (required for it, doc 09 §3). The same source again returns the current record unchanged unless `refresh` (doc 09 §3); 409 `INVALID_STATE_TRANSITION` once disposed; 422 for a source outside the case's profile or disabled in the case's KB version, and for `outcome`/`note` sent with any source other than `CUSTOMER_OUTREACH_CALL`. A refresh replaces the earlier observation in the posterior (doc 09 §3). Each `evidence_records[]` item: `{id, source_key, outcome, facts, record_refs, posterior_before, posterior_after, info_yield_bits, rank_at_request, net_value_at_request_paise, fetch_ms, requested_by, requested_at, narrative, narrative_source}` |
 | POST `/cases/{id}/outreach-result` | `case:write` | `{outcome, note}`: records CUSTOMER_OUTREACH_CALL |
 | POST `/cases/{id}/disposition` | `case:write` | `If-Match`, `Idempotency-Key`; `{decision, typology?, confidence (1–5), note?, override_rationale?}` → `CaseDetail`. 412 stale version, 409 already disposed, 422 a decision outside the profile, CONFIRM_FRAUD without a fraud typology, or an override without a 20+ character rationale (#103) |
 | POST `/cases/{id}/trace-events` | `view` | `{events: [{type, payload, at}]}` (batched, 1–100 events) → `{recorded}`. Only the view events (`CASE_VIEWED`, `EVIDENCE_VIEWED`, `NARRATIVE_EXPANDED`, `WCMM_VIEWED`); the server records the actions itself (doc 09 §5). `payload` is `{evidence_record_id}` for `EVIDENCE_VIEWED` and `NARRATIVE_EXPANDED` (a record of this case) and empty for the others; nothing else is accepted. Any bad event is 422 and the whole batch is refused; an unknown case is 404. `at` must carry a time zone (UTC, ADR-0014; a zone-less time is 422) and is kept between the case's opening and now (#108) |
-| GET `/cases/{id}/dd-pack` | `view` | `?format=json\|html`: `{case_id, complete, sections: [{number, title, required, content, note?}]}` (doc 09 §7), or a printable page. Computed on read, so it is authoritative over the stored `dd_pack_complete`; 404 for an unknown case (#108) |
+| GET `/cases/{id}/dd-pack` | `view` | `?format=json\|html`: `{case_id, complete, sections: [{number, title, required, content, note?}], summary?}` (doc 09 §7), or a printable page. Computed on read, so it is authoritative over the stored `dd_pack_complete`; 404 for an unknown case (#108). A case with evidence has `summary: {status (READY\|PENDING\|UNAVAILABLE), source (LLM\|TEMPLATE\|null), label, text, citations: [{record_id, source}], note}`; reading the pack queues `LLM_CASE_SUMMARY` when its current records have none (doc 15 §1, #530) |
 | POST `/cases/{id}/police-alert/{action}` | `case:write` | action `send\|discard` → `CaseView` with `ETag` (the case's new version: acting on the alert bumps it; with `police_alert: {id, status, payload, acted_by, acted_at}`); 404 for a case without one (only COERCION cases have one), 409 once acted on |
 | GET `/campaigns`, GET `/campaigns/{id}` | `view` | the list: live campaigns, highest `rank_score` first, keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`. One campaign: `CampaignView` + `cases[]` (its oldest 200 cases, oldest first; `GET /cases?campaign_id=` pages all of them) + `shared_entities[]` `{kind, value, case_count}` (entities two or more of its cases share, most shared first, at most 20, counted in SQL); a merged one has `merged_into`; 404 for an unknown id |
 
@@ -107,7 +107,7 @@ monitor's "OTP would pass" line). Risks are whole paise; probabilities have 6 de
 #103. The list filters `status`, `type` and `protocol` and sorts by `sla_due_at` (soonest first)
 or `opened_at` (newest first), and by `expected_loss` (largest first, #208: the recommended
 decision's risk; a case stored without one sorts last); `campaign_id` filters the queue to one
-campaign (#107); an `sla_breached` filter is not there yet. A cursor is tied to its sort order. `CaseView` holds the
+campaign (#107). A cursor is tied to its sort order. `CaseView` holds the
 opening fields (posterior, prior components, leading hypothesis, amount, SLA and `sla_breached`,
 `version` with `ETag`); `recommended_decision` and `risk_by_decision` are stored when the case opens and after each evidence record, and again at disposition (#208).
 
@@ -115,7 +115,7 @@ opening fields (posterior, prior components, leading hypothesis, amount, SLA and
 
 | Method & path | Perm | Notes |
 |---|---|---|
-| GET `/chase/operations` | `view` | list, filters `status` |
+| GET `/chase/operations` | `view` | the chases started, newest first; filter `status` (`OPEN\|CLOSED`); keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`, each item `{id, complaint_id, status, reported_at, reported_loss_paise, golden_hour_ends_at, last_traced_at, created_by, created_at, version}` (#529) |
 | GET `/chase/complaints` | `view` | `?victim_customer_id=&limit=` (1–200, default 50) → `[{id, victim_customer_id, channel, category, reported_at, payment_ids, operation_id}]`, newest first. `operation_id` is the newest chase started from the complaint, null until one is (doc 10 §8, #403) |
 | POST `/chase/operations` | `chase:write` | `{complaint_id}` or `{payment_ids:[]}` → `ChaseView` |
 | GET `/chase/operations/{id}` | `view` | `ChaseView` `{graph: {nodes, edges}, candidates[], liens[], tickets[], metrics, golden_hour_ends_at, max_liens_per_round}` |
@@ -134,8 +134,7 @@ running, the four writes answer 409 `INVALID_STATE_TRANSITION` to a new request 
 then checks: 409 if the job is still marked running, or it runs as usual if the job has
 finished. A replay of a stored key answers its stored fields, but its `graph` is read afresh:
 the operation's graph as it is now, empty if a reset has deleted the operation. Their
-`graph` is read after the write commits (#397, doc 10 §7). The list, `GET /chase/operations`,
-is not built yet.
+`graph` is read after the write commits (#397, doc 10 §7).
 
 ### Scout, typologies, KB
 
@@ -144,7 +143,7 @@ is not built yet.
 | GET `/scout/queue` | `view` | unexplained items, oldest first; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
 | POST `/scout/queue/{item_id}/dismiss` | `fde` | `{reason}`: removes the item from the queue (audited). 404 if it is not in the queue; 409 if a concurrent dismissal of it won |
 | POST `/scout/runs` | `fde` | → job |
-| GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}` |
+| GET `/scout/clusters` | `view` | newest first, each with its draft; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`. Each item's `typology_description` is `{name, description, source (LLM\|TEMPLATE)}` once `LLM_TYPOLOGY_DESCRIPTION` has written it, else null (doc 11 §2, #530) |
 | GET `/typology-drafts`, GET `/typology-drafts/{id}` | `view` | one `status` (default `CANDIDATE`, #255), most recently edited first, keyset paging → `{items, next_cursor}`; one draft has `ETag` and `issues` (what still breaks a KB rule). `rolled_back`: PROMOTED, but ACTIVE no longer has its typology, so the draft's assignment of its cluster was removed (a rollback, doc 11 §6). Its items may still be out of the queue, dismissed or covered by another key |
 | PATCH `/typology-drafts/{id}` | `fde` | `If-Match`; partial update (`open_mass_share: null` puts the default back); validated against the KB rules: 422 with `errors` `[{path, code, message}]`, nothing saved; 409 `INVALID_STATE_TRANSITION` once in shadow, promoted, rejected or superseded |
 | POST `/typology-drafts/{id}/backtest` | `fde` | `Idempotency-Key` → 202 `{job_id, created, status}` (`RUN_BACKTEST` for the draft's current revision; asking again returns that job, `created: false` with its `status`, unless it FAILED, was cancelled or was skipped, when a new attempt is queued). 404 unknown, 409 `INVALID_STATE_TRANSITION` unless DRAFT or BACKTESTED, 422 with `errors` while the draft breaks a KB rule. The report lands on the draft (`backtest_report`, status BACKTESTED) |
@@ -158,7 +157,7 @@ is not built yet.
 | GET `/kb/versions/{id}/export` | `view` | zip of the YAML tree, laid out as `kb/` (doc 07 §2); loading it gives the same `content_sha256` |
 | POST `/kb/versions` | `fde` | manual edit: `{parent_id, patch (losses/costs/guardrails/classifier thresholds only), change_summary}` → CANDIDATE |
 | POST `/kb/versions/{id}/shadow` | `fde` | CANDIDATE→SHADOW |
-| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION`: nothing moves a CANDIDATE to SHADOW, and a question-bank batch's CANDIDATE waits for its own guarded promotion (doc 07 §9) |
+| POST `/kb/versions/{id}/promote` | `fde` | Optional body `{override_reason}`. Promotes a learning run's CANDIDATE→ACTIVE (doc 12 §2) or a SHADOW→ACTIVE; `409 KB_STALE_PARENT` if parent ≠ ACTIVE. A learning candidate whose held-out log loss is more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` worse than its parent's, or was not scored, is `409 LEARNING_GUARD` without an `override_reason`. A typology draft's version is promoted as its draft is. A question-bank batch's CANDIDATE→ACTIVE too (doc 07 §9, #522), `422 KB_VALIDATION_FAILED` if it does more than add approved variants. Any other CANDIDATE is `409 INVALID_STATE_TRANSITION`: nothing moves a CANDIDATE to SHADOW |
 | POST `/kb/versions/{id}/rebase` | `fde` | "Recreate on current ACTIVE" → `KB_REBASE` job |
 | POST `/kb/versions/{id}/rollback` | `fde` | RETIRED→ACTIVE, `{reason}` |
 | POST `/kb/versions/{id}/reject` | `fde` | `{reason?}`; CANDIDATE or SHADOW → REJECTED. A typology draft's version: reject the draft (409 here) |
@@ -173,6 +172,7 @@ is not built yet.
 | Method & path | Perm | Notes |
 |---|---|---|
 | POST `/learning/runs` | `fde` | `Idempotency-Key` → 202 with the `RUN_LEARNING` job → CANDIDATE KB + diff report (none when there is nothing new to learn). 409 `JOB_ALREADY_RUNNING` while one is queued or running |
+| GET `/learning/runs` | `view` | the runs, newest first; keyset paging (`limit` ≤ 200, default 50, `cursor`) → `{items, next_cursor}`. Each item is a summary without the report's rows: `{id, job_id, parent_kb_version_id, base_kb_version_id, candidate_kb_version_id, candidate_status, subjects, observations, held_out, rows_changed, held_out_log_loss: {parent, candidate}, created_at}`. `candidate_status` is the candidate version's status now; it and `candidate_kb_version_id` are null when the run had nothing new to learn (#520) |
 | GET `/learning/runs/{id}` | `view` | `{id, job_id, parent_kb_version_id, base_kb_version_id, candidate_kb_version_id, report, created_at}` (the base is ACTIVE, or the newest pending learning candidate the run built on); the report has the subjects and observations, the held-out log loss under parent and candidate, every changed row (old and new mean, KL in bits, observations added) with the top 20, the parameters and the selection-bias note |
 | GET `/learning/ope` | `view` | OPE table (doc 12 §3) |
 | GET `/learning/probe-yield` | `view` | doc 12 §5's window for today (the `DELPHI_YIELD_RECENT_DAYS + DELPHI_YIELD_BASELINE_DAYS` UTC days to the platform clock's day, oldest first): `{as_of, first_day, today, days: [{source_key, day, n, mean_info_yield_bits}], alerts: [{alert, source_key, day, recent_mean, baseline_mean, recent_count}]}`. `days` are the rows the last `PROBE_YIELD_DAILY` wrote; `alerts` (`PROBE_YIELD_DEGRADED`) are computed from them on each request, one per source and day it was degraded (#356) |
@@ -180,7 +180,7 @@ is not built yet.
 | POST `/evaluations` | `admin` | `Idempotency-Key`; `{profile?, policies?, seed?}` → 202 with the `RUN_EVALUATION` job, which generates the profile's dataset in memory (doc 22 §1; the bank is not touched). `profile` is `test` (default) or `eval`, and must be one this deployment generates (`DELPHI_DATASET_PROFILES`, 422 otherwise); `policies` from `B1, B2, DELPHI, DELPHI-myopic, DELPHI-no-active` (default: all five); `seed`, the replay's, default 7. 409 `JOB_ALREADY_RUNNING` while one runs (the check holds a lock). The job's key is the user's own (#321) |
 | GET `/evaluations`, `/evaluations/{id}` | `view` | the runs, newest first, keyset-paged (`?limit&cursor`, `{items, next_cursor}`, §1; a summary each, without metrics or report); one run with every policy's metrics: `{value, low, high}` each, a number, `"inf"` for +∞ (an unresolved hold's resolution time) or null (undefined) |
 | GET `/evaluations/{id}/report` | `view` | the doc 22 §6 markdown, as `evaluation-<profile>-<date>.md` |
-| GET `/metrics/summary` | `view` | live KPIs (doc 22 §7) over `?hours=` (1–720, default 24): `{window_hours, as_of, guardian: {decided, decisions, median_session_seconds, active_probes_per_session, info_yield_bits, held, label_coverage_held, dd_pack_completeness}, cases: {open_cases, open_by_protocol, sla_breaches, disposed, median_hold_resolution_minutes}, golden_hour_ratio, alerts: [{code, message, count}], alerts_not_tracked}`. A figure with nothing to count is null. The open queue and the alerts are as of now |
+| GET `/metrics/summary` | `view` | live KPIs (doc 22 §7) over `?hours=` (1–720, default 24): `{window_hours, as_of, guardian: {decided, decisions, median_session_seconds, active_probes_per_session, info_yield_bits, held, label_coverage_held, dd_pack_completeness}, cases: {open_cases, open_by_protocol, sla_breaches, disposed, median_hold_resolution_minutes}, golden_hour_ratio, golden_hour_running, alerts: [{code, message, count}], alerts_not_tracked}`. A figure with nothing to count is null. The open queue, the alerts and the golden-hour ratio (the last chase's, null when there is none) are as of now |
 
 ### Admin and jobs
 
@@ -220,7 +220,8 @@ data: {"type": "...", "entity_id": "...", "at": "...", "payload": {...}}
 
 Event types: `guardian.session.updated`, `guardian.session.decided`, `case.opened`,
 `case.updated`, `evidence.narrative_ready`, `campaign.updated`, `chase.updated`,
-`chase.lien.updated`, `job.updated`, `scout.cluster.created`, `kb.version.changed`, `artifact.activated` (a sensing model became
+`chase.lien.updated`, `job.updated`, `scout.cluster.created`, `scout.cluster.updated` (its
+suggested name and description, #530), `kb.version.changed`, `artifact.activated` (a sensing model became
 ACTIVE: the api and the worker reload it, docs/13 §7),
 `sim.transfer` (demo feed). An `: open` comment is sent as soon as the stream opens (some
 proxies hold the response head until the first body bytes), and a heartbeat comment (`: ping`)

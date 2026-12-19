@@ -359,16 +359,18 @@ export interface paths {
         put?: never;
         /**
          * Promote Kb Version
-         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
-         *     (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
-         *     longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
-         *     its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
-         *     and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
-         *     (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
-         *     from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-         *     other status (any other CANDIDATE, which can't be shadowed either). 422
-         *     `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
-         *     more than 0.9 under the sensing models ACTIVE now (docs/06 §11).
+         * @description SHADOW → ACTIVE (docs/07 §1, docs/11 §6), a learning run's CANDIDATE → ACTIVE
+         *     (docs/12 §2), or a question-bank batch's (docs/07 §9); the previous ACTIVE is retired. 409
+         *     `KB_STALE_PARENT` when its parent is no longer ACTIVE; `LEARNING_GUARD` when a learning
+         *     candidate's held-out log loss is worse than its parent's by more than
+         *     `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored) and no `override_reason` is
+         *     given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions` (`…_demo` in DEMO);
+         *     `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came from (or, for any
+         *     other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any other status (any
+         *     other CANDIDATE, which can't be shadowed either). 422 `KB_VALIDATION_FAILED` when a
+         *     question-bank batch's version does more than add approved variants, or when its KB-only
+         *     typologies' `open_mass_share` values would sum to more than 0.9 under the sensing models
+         *     ACTIVE now (docs/06 §11).
          */
         post: operations["promote_kb_version_api_v1_kb_versions__version_id__promote_post"];
         delete?: never;
@@ -599,7 +601,8 @@ export interface paths {
         /**
          * Read Cases
          * @description The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first
-         *     (``expected_loss``, #208), or newest first (``opened_at``).
+         *     (``expected_loss``, #208), or newest first (``opened_at``). ``sla_breached`` keeps only the
+         *     cases past their SLA now, or only the others (#529).
          */
         get: operations["read_cases_api_v1_cases_get"];
         put?: never;
@@ -734,7 +737,9 @@ export interface paths {
          * Read Case Dd Pack
          * @description The case's due-diligence pack (docs/09 §7, FR-NAV-11): JSON, or a printable HTML page.
          *     Computed on read, so it is authoritative over the stored ``dd_pack_complete``. Reading it
-         *     records a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5).
+         *     records a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5). A case with evidence
+         *     has a ``summary`` (READY, PENDING or UNAVAILABLE): reading the pack queues
+         *     ``LLM_CASE_SUMMARY`` when the current records have none (docs/15 §1, #530).
          */
         get: operations["read_case_dd_pack_api_v1_cases__case_id__dd_pack_get"];
         put?: never;
@@ -786,7 +791,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read Chases
+         * @description The chases started, newest first (docs/16, #529).
+         */
+        get: operations["read_chases_api_v1_chase_operations_get"];
         put?: never;
         /**
          * Start Chase
@@ -1390,7 +1399,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        /**
+         * Read Learning Runs
+         * @description The learning runs, newest first, without their reports' rows (docs/16, #520).
+         */
+        get: operations["read_learning_runs_api_v1_learning_runs_get"];
         put?: never;
         /**
          * Start Learning Run
@@ -1921,6 +1934,59 @@ export interface components {
             /** Version */
             version: number;
         };
+        /** ChasePage */
+        ChasePage: {
+            /** Items */
+            items: components["schemas"]["ChaseSummaryView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * ChaseStatus
+         * @enum {string}
+         */
+        ChaseStatus: "OPEN" | "CLOSED";
+        /**
+         * ChaseSummaryView
+         * @description docs/16: one chase in the list. `GET /chase/operations/{id}` adds its graph, candidates,
+         *     liens and tickets.
+         */
+        ChaseSummaryView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Complaint Id */
+            complaint_id: string | null;
+            status: components["schemas"]["ChaseStatus"];
+            /**
+             * Reported At
+             * Format: date-time
+             */
+            reported_at: string;
+            /** Reported Loss Paise */
+            reported_loss_paise: number;
+            /**
+             * Golden Hour Ends At
+             * Format: date-time
+             */
+            golden_hour_ends_at: string;
+            /**
+             * Last Traced At
+             * Format: date-time
+             */
+            last_traced_at: string;
+            /** Created By */
+            created_by: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Version */
+            version: number;
+        };
         /**
          * ChaseView
          * @description docs/16 `ChaseView` (the metrics come later).
@@ -2038,6 +2104,7 @@ export interface components {
             draft_status: string | null;
             /** Suggested Name */
             suggested_name: string | null;
+            typology_description?: components["schemas"]["TypologyDescriptionView"] | null;
         };
         /**
          * ComplaintView
@@ -2722,6 +2789,16 @@ export interface components {
             requests: number;
         };
         /**
+         * HeldOutLogLossView
+         * @description docs/12 §2, in nats, lower is better; null when no held-out subject could be scored.
+         */
+        HeldOutLogLossView: {
+            /** Parent */
+            parent: number | null;
+            /** Candidate */
+            candidate: number | null;
+        };
+        /**
          * Ineligible
          * @description Why a source cannot be chosen now (docs/06 §8). Persisted in candidates tables.
          * @enum {string}
@@ -2856,6 +2933,48 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        /** LearningRunPage */
+        LearningRunPage: {
+            /** Items */
+            items: components["schemas"]["LearningRunSummaryView"][];
+            /** Next Cursor */
+            next_cursor: string | null;
+        };
+        /**
+         * LearningRunSummaryView
+         * @description One run in the list. `GET /learning/runs/{id}` adds its report, with every changed row.
+         */
+        LearningRunSummaryView: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Job Id */
+            job_id: string | null;
+            /** Parent Kb Version Id */
+            parent_kb_version_id: number;
+            /** Base Kb Version Id */
+            base_kb_version_id: number;
+            /** Candidate Kb Version Id */
+            candidate_kb_version_id: number | null;
+            /** @description the candidate's status now; null when the run had nothing new to learn */
+            candidate_status: components["schemas"]["KbStatus"] | null;
+            /** Subjects */
+            subjects: number;
+            /** Observations */
+            observations: number;
+            /** Held Out */
+            held_out: number;
+            /** Rows Changed */
+            rows_changed: number;
+            held_out_log_loss: components["schemas"]["HeldOutLogLossView"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** LearningRunView */
         LearningRunView: {
             /**
@@ -2983,6 +3102,8 @@ export interface components {
             cases: components["schemas"]["CaseSummary"];
             /** Golden Hour Ratio */
             golden_hour_ratio: number | null;
+            /** Golden Hour Running */
+            golden_hour_running: boolean;
             /** Alerts */
             alerts: components["schemas"]["AlertView"][];
             /** Alerts Not Tracked */
@@ -3740,6 +3861,22 @@ export interface components {
          * @enum {string}
          */
         TraceType: "CASE_OPENED" | "CASE_VIEWED" | "EVIDENCE_REQUESTED" | "EVIDENCE_VIEWED" | "NARRATIVE_EXPANDED" | "WCMM_VIEWED" | "DISPOSITION" | "DD_PACK_VIEWED";
+        /**
+         * TypologyDescriptionView
+         * @description ``LLM_TYPOLOGY_DESCRIPTION``'s suggestion for a cluster (docs/11 §2, docs/15 §1, #530):
+         *     the model's text (``LLM``, shown as AI-written) or the template's (``TEMPLATE``).
+         */
+        TypologyDescriptionView: {
+            /** Name */
+            name: string;
+            /** Description */
+            description: string;
+            /**
+             * Source
+             * @enum {string}
+             */
+            source: "LLM" | "TEMPLATE";
+        };
         /** UncertaintyView */
         UncertaintyView: {
             /** Records */
@@ -4855,6 +4992,7 @@ export interface operations {
                 type?: components["schemas"]["CaseType"] | null;
                 protocol?: components["schemas"]["CaseProtocol"] | null;
                 campaign_id?: string | null;
+                sla_breached?: boolean | null;
                 sort?: components["schemas"]["CaseSort"];
                 limit?: number;
                 cursor?: string | null;
@@ -5177,6 +5315,39 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CampaignDetail"];
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_chases_api_v1_chase_operations_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ChaseStatus"] | null;
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChasePage"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */
@@ -6206,6 +6377,38 @@ export interface operations {
                 };
                 content: {
                     "text/markdown; charset=utf-8": unknown;
+                };
+            };
+            /** @description An RFC 9457 problem (docs/16 §1) */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["Problem"];
+                };
+            };
+        };
+    };
+    read_learning_runs_api_v1_learning_runs_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LearningRunPage"];
                 };
             };
             /** @description An RFC 9457 problem (docs/16 §1) */

@@ -187,6 +187,28 @@ describe('opening an account review by hand (docs/09 §1, #518)', () => {
   });
 });
 
+describe('past SLA only (docs/16, #529)', () => {
+  it('asks the server for the breached cases, and for all of them again', async () => {
+    setMockSession('viewer');
+    const filters: (string | null)[] = [];
+    server.use(
+      http.get('/api/v1/cases', ({ request }) => {
+        const filter = new URL(request.url).searchParams.get('sla_breached');
+        filters.push(filter);
+        const items = filter === 'true' ? [] : [mockCase()];
+        return HttpResponse.json({ items, next_cursor: null });
+      }),
+    );
+    const { user } = renderApp('/cases');
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Past SLA only' }));
+    expect(await screen.findByText('No case is past its SLA.')).toBeInTheDocument();
+    await user.click(screen.getByRole('checkbox', { name: 'Past SLA only' }));
+    expect(await screen.findByRole('table')).toBeInTheDocument();
+    expect(filters.slice(0, 2)).toEqual([null, 'true']);
+  });
+});
+
 describe('expected loss (docs/18 §2, #208)', () => {
   it("shows an open case's stored recommendation's expected loss", async () => {
     setMockSession('viewer');

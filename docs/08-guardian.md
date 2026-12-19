@@ -64,6 +64,27 @@ just stops, and its session is resumed next time. The runner's optional `on_fini
 every session that ends in it (decided, cancelled, fail-safe, or the fast path at `submit`); a
 failure there is logged and never changes the session.
 
+**Abandoned sessions** (`SESSION_TIMEOUT_SWEEP`, `delphi.guardian.sweep`, #513). Step 8 is
+enforced by the task that drives the session. When that task is gone and no process resumes it,
+the worker's sweep ends the session every 30 s, for both runner kinds:
+- **Which:** nothing records whether a session has a live owner, so the sweep goes by time. A live
+  runner acts within moments of a timeout, so a session is taken as abandoned once it is more than
+  `DELPHI_SESSION_SWEEP_GRACE_S` (60) past `session_max_duration_s`, and no run that still waits for
+  an answer is less than that past its `deadline_at`. A COOLING_OFF window is never cut short; it
+  stops being left out of the session's age at its deadline, whenever it was closed. Both are part
+  of the sweep's query, so sessions that must still wait don't take the places of overdue ones.
+- **How it ends:** as its own runner would end it (`GuardianService.expire`): an awaited run is
+  timed out (step 7), then d*(posterior) is decided with `SESSION_TIMEOUT`, in one transaction. A
+  session that crashed before its prior has no belief to decide on, so it is held for review
+  (`ENGINE_ERROR`), as a failed start is.
+- **If that fails:** the session takes the fail-safe below, under the sweep's own limits: each
+  statement's timeout, and no work while a demo reset runs.
+- **Not in the way:** the sweep skips a session whose row a step has locked, and does nothing
+  while a demo reset runs; the next sweep tries again. A runner that still holds a swept session
+  finds it decided.
+- The phone is told of a decision by its own runner, so a swept session sends no
+  `session.decided` there; the monitor hears of it as of any other.
+
 **The api's runner slot** (`delphi.guardian.phone.LiveGuardian`, #98) is
 `app.state.guardian_runner`: the service, an API `SessionRunner`, its `AnswerBoard`, and the
 mock phone's channel (`PhoneChannel` over an in-process `PhoneHub`). `ask` sends
@@ -114,7 +135,7 @@ hide one), and the start fails as before only when there is none. Errors
 that are the caller's (no such payment, no ACTIVE KB, a payment not waiting) are returned as
 they are. The
 app's lifespan runs `resume_all` before it serves the first request (FR-GDN-14), and its
-shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting.
+shutdown stops the slot's tasks. Time runs REAL until `DELPHI_TIME_MODE` (doc 07) is a setting (TD-15).
 **The worker's runner slot** (`delphi.guardian.autoplay.WorkerGuardian`, #95, #101) drives the
 AUTOPLAY sessions that simulated customers answer. It exists only in a worker with the simulator's
 `delphi_sim` pool (`DELPHI_SIM_DATABASE_URL`), because the simulated customer reads ground truth.
@@ -158,7 +179,7 @@ its own transaction:
   whichever claim it came from, so two overlapping drivers that each re-claim cannot keep
   invalidating each other's results. A decision closes any open probe
   run (ERROR, `closed_by` the terminal reason). The session's age for `session_max_duration_s`
-  leaves out the COOLING_OFF window.
+  leaves out the COOLING_OFF window, up to its deadline.
 - **Fail-safe** (FR-GDN-13). Any error in a step rolls that step back, and `fail_safe` then decides
   HOLD_FOR_REVIEW with terminal reason ENGINE_ERROR in a fresh transaction, without running the
   engine: the payment is HELD and a STANDARD case is opened. A finished session is left alone.

@@ -42,6 +42,29 @@ function isFeature(value: unknown): value is Feature {
   );
 }
 
+/** The label on a suggested name and description: model text is never mistaken for a fact. */
+export function descriptionLabel(source: 'LLM' | 'TEMPLATE'): string {
+  return source === 'LLM' ? 'AI-written' : 'Template';
+}
+
+/**
+ * The cluster's name: `LLM_TYPOLOGY_DESCRIPTION`'s suggestion with its description and label
+ * (docs/11 §2, #530), or the run's template name until the job has written one.
+ */
+export function ClusterName({ cluster }: { cluster: ClusterView }) {
+  const described = cluster.typology_description;
+  if (!described) return <>{cluster.suggested_name ?? 'Unnamed cluster'}</>;
+  return (
+    <div className="max-w-[360px]">
+      <p>{described.name}</p>
+      <p className="mt-1 text-[12px] text-muted">
+        <span className="font-medium">{descriptionLabel(described.source)}</span> ·{' '}
+        {described.description}
+      </p>
+    </div>
+  );
+}
+
 /** The cluster's stored features (`distinguishing_features.features`), checked, not cast. */
 export function clusterFeatures(cluster: ClusterView): Feature[] {
   const raw = (cluster.distinguishing_features as { features?: unknown }).features;
@@ -154,7 +177,9 @@ export function ScoutPage() {
           <tbody>
             {items.map((c) => (
               <tr key={c.id} className="border-t border-line align-top">
-                <td className="py-3 pr-4">{c.suggested_name ?? 'Unnamed cluster'}</td>
+                <td className="py-3 pr-4">
+                  <ClusterName cluster={c} />
+                </td>
                 <td className="figure py-3 pr-4">{c.size}</td>
                 <td className="py-3 pr-4">
                   <ul className="space-y-0.5">

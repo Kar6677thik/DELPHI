@@ -9,7 +9,6 @@ The `demo` seed is the one the story runs on.
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from datetime import UTC, datetime, time, timedelta
 
@@ -38,10 +37,7 @@ DEMO_CREATED_AT = datetime(2026, 11, 1, tzinfo=UTC)  # `demo` ends its history a
 WORKER = "worker-1"
 
 
-@pytest.mark.slow
-@pytest.mark.skipif(
-    os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
-)
+@pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
 def test_kamalas_payee_scores_below_half_on_the_demo_seed(
     create_database: Callable[[], str], kb: KnowledgeBase
 ) -> None:

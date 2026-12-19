@@ -85,9 +85,10 @@ export function summary(items: readonly CaseView[], more: boolean): string {
 /** The case queue (docs/18 §2 `/cases`): soonest SLA, highest expected loss, or newest first. */
 export function CasesPage() {
   const [sort, setSort] = useState<CaseSort>('sla_due_at');
+  const [breachedOnly, setBreachedOnly] = useState(false);
   const [params] = useSearchParams();
   const campaignId = params.get('campaign_id');
-  const cases = useCases(sort, campaignId);
+  const cases = useCases(sort, campaignId, breachedOnly);
   const items = cases.data?.pages.flatMap((page) => page.items) ?? [];
   const more = cases.hasNextPage;
   const now = useNow(TICK_MS);
@@ -116,7 +117,18 @@ export function CasesPage() {
             </p>
           )}
         </div>
-        <label className="ml-auto flex items-center gap-2 text-[13px] text-muted">
+        <label className="ml-auto flex items-center gap-2 py-1.5 text-[13px] text-muted">
+          <input
+            type="checkbox"
+            checked={breachedOnly}
+            onChange={(event) => {
+              setBreachedOnly(event.target.checked);
+            }}
+            className="accent-accent"
+          />
+          Past SLA only
+        </label>
+        <label className="flex items-center gap-2 text-[13px] text-muted">
           Order
           <select
             value={sort}
@@ -145,7 +157,7 @@ export function CasesPage() {
         )}
         {cases.isSuccess && items.length === 0 && (
           <p className="rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
-            No cases yet. Guardian holds open them.
+            {breachedOnly ? 'No case is past its SLA.' : 'No cases yet. Guardian holds open them.'}
           </p>
         )}
         {items.length > 0 && (

@@ -438,3 +438,7 @@ The same definitions computed over live demo data where truth is not available: 
 type, median Guardian session duration, hold resolution time, active probes per session,
 information yield per probe, open cases and SLA breaches, label coverage (observed labels),
 golden-hour ratio of the last chase, DD-pack completeness.
+
+**The last chase (#527)** is the one started last, open or closed, whatever the window. While its
+golden hour is running, the ratio is what has been recovered so far (docs/10 §6), and the Overview
+says so (`golden_hour_running`). With no chase, the ratio is null.

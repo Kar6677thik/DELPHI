@@ -140,7 +140,8 @@ calls with the moves, taint and mule scores it loads. The time-to-80%-out is FIF
 account's money, with the balance it held before the 30-day window leaving first. A credit still
 not 80% out counts with the time it has stayed so far (censored at now, a lower bound). The 80%
 boundary is compared in whole paise (remaining · 5 ≤ amount), so exactly 80% out counts as out. Observed
-times are time-scaled like the fallbacks, as "(all × time_scale)" says. Expected values are
+times are time-scaled like the fallbacks, as "(all × time_scale)" says (the factor is 1 until
+the DEMO time mode is built, TD-15). Expected values are
 rounded to the paisa. Ties in `net` are broken by ERV, then by account id, so the ranking is
 stable. The 30 days, the 80% and the 3-credit minimum are the definition above, not tunables.
 
@@ -293,6 +294,16 @@ today:
   `chase:write`, and only while the operation is OPEN; the checkboxes are disabled while an
   approval is in flight, and a retry of an unanswered approval reuses its idempotency key;
 - the liens, each with its ticket's status.
+
+**Closing and releasing (#519).** With `chase:write`, the screen also offers:
+- **"Close the chase"**, while the operation is OPEN (§5 step 7). It asks for confirmation, saying
+  what stops (tracing and approvals) and what does not (placed liens, tickets already sent);
+- **"Release"** on a PLACED lien, of a closed operation too. It needs a reason, and says the amount
+  that can move again before it sends.
+
+A retry of an unanswered action reuses its idempotency key. A refusal (409) shows its message and
+the operation is read again; the message stays even when the re-read shows the lien already
+released or the chase already closed.
 
 The screen re-reads the operation on `chase.updated` and `chase.lien.updated`.
 

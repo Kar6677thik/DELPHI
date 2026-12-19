@@ -1,4 +1,5 @@
-"""The Navigator's jobs (docs/04 §5.4): ``LLM_NARRATIVE``, the evidence card's narrative.
+"""The Navigator's jobs (docs/04 §5.4): ``LLM_NARRATIVE``, the evidence card's narrative, and
+``LLM_CASE_SUMMARY``, the paragraph at the top of the DD pack (``delphi.navigator.summary``).
 
 The evidence fetch enqueues one per new record (docs/09 §3). The handler builds the docs/15 §7
 payload from the record (the adapter's facts, a pseudonymous subject, the case's ``as_of``),
@@ -27,6 +28,7 @@ from delphi.navigator.ddpack import GuardianTrail, refresh_complete
 from delphi.navigator.evidence import narrative_subject
 from delphi.navigator.reviews import AccountReviewSweepJob, SweepLimits
 from delphi.navigator.store import get_case
+from delphi.navigator.summary import current_records, stored_summary, write_summary
 from delphi.navigator.tables import cases, evidence_records
 from delphi.platform.clock import Clock
 from delphi.platform.events import EventType, publish
@@ -41,6 +43,10 @@ def narrative_payload(session: Session, record_id: UUID) -> dict[str, Any] | Non
     ).one_or_none()
     if row is None or row.narrative is not None:
         return None
+    return _record_payload(session, row)
+
+
+def _record_payload(session: Session, row: Any) -> dict[str, Any]:
     case = get_case(session, row.case_id)
     assert case is not None
     version = get_version(session, case.kb_version_id)
@@ -84,6 +90,61 @@ class NarrativeJob:
                 trail=self.trail,
             )
         return {"written": case_id is not None, "source": generated.source.value}
+
+
+def summary_payload(
+    session: Session, case_id: UUID, record_ids: list[str]
+) -> dict[str, Any] | None:
+    """docs/15 §7: ``{records: [<narrative payload>, …]}``, oldest first; ``None`` when
+    ``record_ids`` are no longer the case's current records (a newer set has its own job), or
+    their summary is already stored."""
+    if [str(r.id) for r in current_records(session, case_id)] != record_ids:
+        return None
+    stored = stored_summary(session, case_id)
+    if stored is not None and list(stored.record_ids) == record_ids:
+        return None
+    rows = {
+        str(r.id): r
+        for r in session.execute(
+            select(evidence_records).where(evidence_records.c.id.in_([UUID(i) for i in record_ids]))
+        )
+    }
+    return {"records": [_record_payload(session, rows[i]) for i in record_ids]}
+
+
+@dataclass(frozen=True, slots=True)
+class CaseSummaryJob:
+    """``LLM_CASE_SUMMARY``: ``params = {"case_id": …, "record_ids": [<current records>]}``,
+    queued by the DD pack request (``navigator.summary.request_summary``)."""
+
+    sessions: sessionmaker[Session]
+    llm: LlmService
+    clock: Clock
+
+    def __call__(self, ctx: JobContext) -> Mapping[str, Any] | None:
+        case_id = UUID(str(ctx.job.params["case_id"]))
+        record_ids = [str(r) for r in ctx.job.params["record_ids"]]
+        with self.sessions() as session:
+            payload = summary_payload(session, case_id, record_ids)
+        if payload is None:
+            return {"written": False}
+        generated = self.llm.generate(Purpose.CASE_SUMMARY, payload)
+        if generated.parsed is None or generated.source is None:
+            return {"written": False, "source": None}
+        source = generated.source.value
+        with self.sessions.begin() as session:
+            if not ctx.owns(session):  # the model call outlived the lease: write nothing
+                return {"written": False, "source": source}
+            written = write_summary(
+                session,
+                case_id,
+                record_ids,
+                text=str(getattr(generated.parsed, "summary", "")),
+                source=source,
+                citations=[str(c) for c in getattr(generated.parsed, "citations", [])],
+                now=self.clock.now(),
+            )
+        return {"written": written, "source": source}
 
 
 def write_narrative(
@@ -136,6 +197,7 @@ def register_navigator_jobs(
     campaign_limits: CampaignLimits,
 ) -> None:
     registry.register(JobType.LLM_NARRATIVE, NarrativeJob(sessions, llm, trail))
+    registry.register(JobType.LLM_CASE_SUMMARY, CaseSummaryJob(sessions, llm, clock))
     # The SLA runs in real time until the DEMO time mode is wired, as the Guardian's does.
     registry.register(
         JobType.ACCOUNT_REVIEW_SWEEP,
