@@ -7,7 +7,6 @@ The dataset is written and its history's labels delivered into `delphi.labels` a
 
 from __future__ import annotations
 
-import os
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -82,9 +81,7 @@ def test_the_test_profile_trains_and_reports(
     assert len(trained.model.contributions(row)) == load_sensing_config().prior.top_contributions
 
 
-@pytest.mark.skipif(
-    os.environ.get("DELPHI_RUN_SLOW") != "1", reason="slow: set DELPHI_RUN_SLOW=1 to run"
-)
+@pytest.mark.slow  # the nightly runs `-m slow`; conftest skips it without DELPHI_RUN_SLOW=1
 def test_the_eval_profile_passes_the_gate(
     create_database: Callable[[], str], kb: KnowledgeBase
 ) -> None:

@@ -23,6 +23,7 @@ from delphi.api.security import Permission, Principal, require
 from delphi.kb.diff import DiffOp, diff_content
 from delphi.kb.export import export_zip
 from delphi.kb.lifecycle import lifecycle_lock, promote, reject, rollback
+from delphi.kb.question_promotion import promote_question_batch
 from delphi.kb.store import (
     KbStatus,
     StoredVersion,
@@ -180,16 +181,18 @@ def promote_kb_version(
     principal: Engineer,
     body: PromoteRequest | None = None,
 ) -> KbVersionView:
-    """SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE
-    (docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no
-    longer ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than
-    its parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)
-    and no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`
-    (`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came
-    from (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any
-    other status (any other CANDIDATE, which can't be shadowed either). 422
-    `KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to
-    more than 0.9 under the sensing models ACTIVE now (docs/06 §11)."""
+    """SHADOW → ACTIVE (docs/07 §1, docs/11 §6), a learning run's CANDIDATE → ACTIVE
+    (docs/12 §2), or a question-bank batch's (docs/07 §9); the previous ACTIVE is retired. 409
+    `KB_STALE_PARENT` when its parent is no longer ACTIVE; `LEARNING_GUARD` when a learning
+    candidate's held-out log loss is worse than its parent's by more than
+    `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored) and no `override_reason` is
+    given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions` (`…_demo` in DEMO);
+    `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came from (or, for any
+    other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any other status (any
+    other CANDIDATE, which can't be shadowed either). 422 `KB_VALIDATION_FAILED` when a
+    question-bank batch's version does more than add approved variants, or when its KB-only
+    typologies' `open_mass_share` values would sum to more than 0.9 under the sensing models
+    ACTIVE now (docs/06 §11)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         # Before the draft lookup: a draft entering shadow meanwhile waits, so its version is
@@ -220,8 +223,16 @@ def promote_kb_version(
                 model_hypotheses=models,
             )
             is None
+            and promote_question_batch(
+                session,
+                platform.clock,
+                version_id,
+                by=principal.user_id,
+                model_hypotheses=models,
+            )
+            is None
         ):
-            # Neither a draft's nor a learning run's: a SHADOW, approved by anyone but its maker.
+            # No draft's, learning run's or batch's: a SHADOW, approved by anyone but its maker.
             version = get_version(session, version_id)
             if version is None:
                 raise NotFoundError("No KB version with this id.")

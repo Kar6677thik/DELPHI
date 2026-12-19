@@ -125,6 +125,16 @@ missing from an item sits at its training mean (z = 0).
   - Each cluster is stored with its size, members and time span (`first_at`/`last_at`, next to
     its features), plus a CANDIDATE `typology_drafts` row. The draft's spec holds the suggested
     name, the draft likelihood rows and the outcome profile.
+  - Each cluster queues `LLM_TYPOLOGY_DESCRIPTION` in the run's transaction, keyed by the
+    cluster, with its template name (#530, `delphi.scout.descriptions`). The worker sends
+    `{record_id: <cluster id>, suggested_name, stats: {cases: <size>, traits}}` (doc 15 §7), one
+    trait per stored distinguishing feature ("<feature>: <cluster mean> in the cluster against
+    <reference mean> in known typologies"). It stores the name, the description and their
+    source (`LLM` or `TEMPLATE`) on the cluster (`described_name`, `description`,
+    `description_source`) and publishes `scout.cluster.updated`. The suggestion changes no
+    draft: the draft keeps the run's name until the FDE edits it. A queueing failure is logged
+    and never fails the run. A job that ends without text leaves the columns NULL, and the
+    Scout screen shows the template name.
 - **F3 stage indicators** (the owner's mapping on #255, `delphi.scout.f3`): the customer's
   events in the `scout.f3_window_h` (24 h, a KB model default) before the item's payment, from
   the event types the simulator emits. Each stage is a 0/1 column of the matrix:

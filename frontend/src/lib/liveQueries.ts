@@ -31,6 +31,8 @@ export const LIVE_QUERIES: Readonly<Record<string, readonly QueryKey[]>> = {
   // A run's new clusters. A page follows the jobs it starts itself (`useFollowJob`), so not
   // every job.updated refetches the Scout.
   'scout.cluster.created': [SCOUT_QUERY_KEY],
+  // A cluster's suggested name and description, written after its run (#530).
+  'scout.cluster.updated': [SCOUT_QUERY_KEY],
 };
 
 export function invalidateFor(client: QueryClient, eventType: string): void {

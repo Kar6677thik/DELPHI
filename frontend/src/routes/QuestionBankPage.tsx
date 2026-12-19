@@ -1,15 +1,19 @@
 import { useState } from 'react';
+import { Link } from 'react-router';
 
 import { isNotFound } from '../api/client';
 import { isFinished } from '../api/demo';
 import { useActiveKbVersionId, useKbContent } from '../api/kb';
 import {
   useApproveBatch,
+  useBatchDecision,
   useFollowDrafting,
   useGenerateVariants,
   useRefreshQuestionBank,
   useReviewVariant,
   useVariants,
+  useWaitingBatches,
+  type WaitingBatch,
 } from '../api/questionBank';
 import type { QuestionVariantView, ReviewRequest } from '../api/types';
 import { JobFollowAlert } from '../components/JobFollowAlert';
@@ -21,8 +25,8 @@ import { keyText } from '../lib/format';
  * The question bank review (docs/18 §2 `/kb/questions`, docs/07 §9, #110): drafted wordings and
  * translations of the questions the phone asks, each beside the English original. An FDE
  * approves (optionally editing the question), or rejects, each one; "Approve batch" puts the
- * approved ones into a CANDIDATE KB version. Nothing here reaches a customer until that version
- * is promoted (FR-KB-05). Everyone else can read the queue.
+ * approved ones into a CANDIDATE KB version, which the FDE then promotes. Nothing here reaches a
+ * customer until that promotion (FR-KB-05). Everyone else can read the queue.
  */
 
 const SELECT =
@@ -73,6 +77,7 @@ export function QuestionBankPage() {
       <Queue />
       <RoleGate permission="fde">
         <Batch />
+        <WaitingBatches />
       </RoleGate>
     </section>
   );
@@ -560,8 +565,7 @@ function Batch() {
             : waiting.length === 1
               ? '1 approved variant is waiting for a KB version.'
               : `${String(waiting.length)} approved variants are waiting for a KB version.`}{' '}
-        The batch becomes a candidate KB version, listed on the KB page; promoting it to the live KB
-        comes with the shadow evaluations.
+        The batch becomes a candidate KB version, promoted below.
       </p>
       {rows.length > 0 && (
         <ul aria-label="Approved, waiting for a batch" className="mt-3 divide-y divide-line">
@@ -635,5 +639,168 @@ function Batch() {
         </p>
       )}
     </div>
+  );
+}
+
+function variantCountText(count: number): string {
+  return count === 1 ? '1 approved variant' : `${String(count)} approved variants`;
+}
+
+/** The batches nobody has promoted or rejected yet (#522), found again after a reload. */
+function WaitingBatches() {
+  const waiting = useWaitingBatches();
+  // Kept here: a promoted batch leaves the list, and its row with it.
+  const [done, setDone] = useState<string | null>(null);
+  const batches = waiting.data?.batches ?? [];
+  return (
+    <>
+      <p role="status" className="mt-3 text-[13px] text-soft">
+        {done}
+      </p>
+      {waiting.isError && (
+        <div className="mt-3">
+          <ProblemAlert error={waiting.error} title="Could not look for batches to promote" />
+          <button
+            type="button"
+            className={`mt-2 ${SECONDARY}`}
+            disabled={waiting.isFetching}
+            onClick={() => {
+              void waiting.refetch();
+            }}
+          >
+            Try again
+          </button>
+        </div>
+      )}
+      {batches.length > 0 && (
+        <section aria-labelledby="promote-title" className="mt-5 rounded-md bg-surface p-6">
+          <h2 id="promote-title" className="text-[16px] text-ink">
+            Promote a batch
+          </h2>
+          <ul className="mt-3 divide-y divide-line">
+            {batches.map((batch) => (
+              <BatchToPromote
+                key={batch.versionId}
+                batch={batch}
+                activeId={waiting.data?.activeId ?? null}
+                onDone={setDone}
+              />
+            ))}
+          </ul>
+        </section>
+      )}
+    </>
+  );
+}
+
+/**
+ * One batch's version: promote it, after a confirmation that says what changes, while the version
+ * it was built on is still in use. Otherwise the API would refuse it (`KB_STALE_PARENT`), so the
+ * way on is to reject it, which sends its variants back to wait for a new batch (docs/07 §9).
+ */
+function BatchToPromote({
+  batch,
+  activeId,
+  onDone,
+}: {
+  batch: WaitingBatch;
+  activeId: number | null;
+  onDone: (text: string) => void;
+}) {
+  const decide = useBatchDecision(batch.versionId);
+  const [confirming, setConfirming] = useState(false);
+  const name = `KB version ${String(batch.versionId)}`;
+  const variants = variantCountText(batch.variantCount);
+  const stale = activeId !== null && batch.parentId !== activeId;
+  const send = (action: 'promote' | 'reject') => {
+    decide
+      .mutateAsync(action)
+      .then(() => {
+        onDone(
+          action === 'promote'
+            ? `${name} is in use: new sessions can ask its ${variants}.`
+            : `${name} is rejected: its ${variants} can go into a new batch.`,
+        );
+      })
+      .catch(() => undefined) // shown from decide.error
+      .finally(() => {
+        setConfirming(false);
+      });
+  };
+  return (
+    <li aria-label={name} className="py-3 first:pt-0 last:pb-0">
+      <p className="text-[13px] text-soft">
+        <Link
+          to={`/kb?v=${String(batch.versionId)}`}
+          className="text-accent underline-offset-2 hover:underline"
+        >
+          {name}
+        </Link>{' '}
+        adds {variants}.
+        {stale &&
+          ` It was built on version ${String(batch.parentId)}, but version ${String(activeId)} is in use now, so it cannot be promoted. Reject it, then approve the batch again.`}
+      </p>
+      {stale ? (
+        <button
+          type="button"
+          className={`mt-2 ${SECONDARY}`}
+          disabled={decide.isPending}
+          onClick={() => {
+            send('reject');
+          }}
+        >
+          Reject version {batch.versionId}
+        </button>
+      ) : confirming ? (
+        <div role="group" aria-label="Confirm" className="mt-2 space-y-2 text-[13px]">
+          <p>
+            {activeId === null ? 'The version in use' : `Version ${String(activeId)}`} is retired,
+            and every later session can ask the new wording.
+          </p>
+          <div className="flex gap-2">
+            <button
+              type="button"
+              className={PRIMARY}
+              disabled={decide.isPending}
+              onClick={() => {
+                send('promote');
+              }}
+            >
+              Yes, promote it
+            </button>
+            <button
+              type="button"
+              className={SECONDARY}
+              disabled={decide.isPending}
+              onClick={() => {
+                setConfirming(false);
+              }}
+            >
+              Cancel
+            </button>
+          </div>
+        </div>
+      ) : (
+        <button
+          type="button"
+          className={`mt-2 ${PRIMARY}`}
+          disabled={decide.isPending}
+          onClick={() => {
+            decide.reset();
+            setConfirming(true);
+          }}
+        >
+          Promote version {batch.versionId}
+        </button>
+      )}
+      {decide.isError && (
+        <div className="mt-3">
+          <ProblemAlert
+            error={decide.error}
+            title={decide.variables === 'reject' ? 'Could not reject it' : 'Could not promote it'}
+          />
+        </div>
+      )}
+    </li>
   );
 }

@@ -964,7 +964,7 @@
           "kb"
         ],
         "summary": "Promote Kb Version",
-        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), or a learning run's CANDIDATE → ACTIVE\n(docs/12 §2); the previous ACTIVE is retired. 409 `KB_STALE_PARENT` when its parent is no\nlonger ACTIVE; `LEARNING_GUARD` when a learning candidate's held-out log loss is worse than\nits parent's by more than `DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored)\nand no `override_reason` is given; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions`\n(`…_demo` in DEMO); `FOUR_EYES_REQUIRED` when the approver edited the typology draft it came\nfrom (or, for any other SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any\nother status (any other CANDIDATE, which can't be shadowed either). 422\n`KB_VALIDATION_FAILED` when its KB-only typologies' `open_mass_share` values would sum to\nmore than 0.9 under the sensing models ACTIVE now (docs/06 §11).",
+        "description": "SHADOW → ACTIVE (docs/07 §1, docs/11 §6), a learning run's CANDIDATE → ACTIVE\n(docs/12 §2), or a question-bank batch's (docs/07 §9); the previous ACTIVE is retired. 409\n`KB_STALE_PARENT` when its parent is no longer ACTIVE; `LEARNING_GUARD` when a learning\ncandidate's held-out log loss is worse than its parent's by more than\n`DELPHI_LEARNING_PROMOTION_MAX_LOSS_INCREASE` (or was not scored) and no `override_reason` is\ngiven; `SHADOW_INSUFFICIENT` below `scout.shadow_min_sessions` (`…_demo` in DEMO);\n`FOUR_EYES_REQUIRED` when the approver edited the typology draft it came from (or, for any\nother SHADOW version, created it); and `INVALID_STATE_TRANSITION` for any other status (any\nother CANDIDATE, which can't be shadowed either). 422 `KB_VALIDATION_FAILED` when a\nquestion-bank batch's version does more than add approved variants, or when its KB-only\ntypologies' `open_mass_share` values would sum to more than 0.9 under the sensing models\nACTIVE now (docs/06 §11).",
         "operationId": "promote_kb_version_api_v1_kb_versions__version_id__promote_post",
         "parameters": [
           {
@@ -1598,7 +1598,7 @@
           "cases"
         ],
         "summary": "Read Cases",
-        "description": "The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first\n(``expected_loss``, #208), or newest first (``opened_at``).",
+        "description": "The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first\n(``expected_loss``, #208), or newest first (``opened_at``). ``sla_breached`` keeps only the\ncases past their SLA now, or only the others (#529).",
         "operationId": "read_cases_api_v1_cases_get",
         "parameters": [
           {
@@ -1664,6 +1664,22 @@
                 }
               ],
               "title": "Campaign Id"
+            }
+          },
+          {
+            "name": "sla_breached",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "boolean"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Sla Breached"
             }
           },
           {
@@ -2039,7 +2055,7 @@
           "cases"
         ],
         "summary": "Read Case Dd Pack",
-        "description": "The case's due-diligence pack (docs/09 §7, FR-NAV-11): JSON, or a printable HTML page.\nComputed on read, so it is authoritative over the stored ``dd_pack_complete``. Reading it\nrecords a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5).",
+        "description": "The case's due-diligence pack (docs/09 §7, FR-NAV-11): JSON, or a printable HTML page.\nComputed on read, so it is authoritative over the stored ``dd_pack_complete``. Reading it\nrecords a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5). A case with evidence\nhas a ``summary`` (READY, PENDING or UNAVAILABLE): reading the pack queues\n``LLM_CASE_SUMMARY`` when the current records have none (docs/15 §1, #530).",
         "operationId": "read_case_dd_pack_api_v1_cases__case_id__dd_pack_get",
         "parameters": [
           {
@@ -2232,6 +2248,82 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ChaseView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      },
+      "get": {
+        "tags": [
+          "chase"
+        ],
+        "summary": "Read Chases",
+        "description": "The chases started, newest first (docs/16, #529).",
+        "operationId": "read_chases_api_v1_chase_operations_get",
+        "parameters": [
+          {
+            "name": "status",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "$ref": "#/components/schemas/ChaseStatus"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Status"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChasePage"
                 }
               }
             }
@@ -4059,6 +4151,66 @@
             }
           }
         }
+      },
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Learning Runs",
+        "description": "The learning runs, newest first, without their reports' rows (docs/16, #520).",
+        "operationId": "read_learning_runs_api_v1_learning_runs_get",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Cursor"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LearningRunPage"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/v1/learning/runs/{run_id}": {
@@ -5433,6 +5585,121 @@
         ],
         "title": "CaseView"
       },
+      "ChasePage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ChaseSummaryView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "ChasePage"
+      },
+      "ChaseStatus": {
+        "type": "string",
+        "enum": [
+          "OPEN",
+          "CLOSED"
+        ],
+        "title": "ChaseStatus"
+      },
+      "ChaseSummaryView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "complaint_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Complaint Id"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ChaseStatus"
+          },
+          "reported_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Reported At"
+          },
+          "reported_loss_paise": {
+            "type": "integer",
+            "title": "Reported Loss Paise"
+          },
+          "golden_hour_ends_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Golden Hour Ends At"
+          },
+          "last_traced_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Last Traced At"
+          },
+          "created_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "complaint_id",
+          "status",
+          "reported_at",
+          "reported_loss_paise",
+          "golden_hour_ends_at",
+          "last_traced_at",
+          "created_by",
+          "created_at",
+          "version"
+        ],
+        "title": "ChaseSummaryView",
+        "description": "docs/16: one chase in the list. `GET /chase/operations/{id}` adds its graph, candidates,\nliens and tickets."
+      },
       "ChaseView": {
         "properties": {
           "id": {
@@ -5706,6 +5973,16 @@
               }
             ],
             "title": "Suggested Name"
+          },
+          "typology_description": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TypologyDescriptionView"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -7608,6 +7885,39 @@
         ],
         "title": "HeatmapCellView"
       },
+      "HeldOutLogLossView": {
+        "properties": {
+          "parent": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Parent"
+          },
+          "candidate": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate"
+          }
+        },
+        "type": "object",
+        "required": [
+          "parent",
+          "candidate"
+        ],
+        "title": "HeldOutLogLossView",
+        "description": "docs/12 §2, in nats, lower is better; null when no held-out subject could be scored."
+      },
       "Ineligible": {
         "type": "string",
         "enum": [
@@ -8050,6 +8360,126 @@
         ],
         "title": "KbVersionView"
       },
+      "LearningRunPage": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/LearningRunSummaryView"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Cursor"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "LearningRunPage"
+      },
+      "LearningRunSummaryView": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "job_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Job Id"
+          },
+          "parent_kb_version_id": {
+            "type": "integer",
+            "title": "Parent Kb Version Id"
+          },
+          "base_kb_version_id": {
+            "type": "integer",
+            "title": "Base Kb Version Id"
+          },
+          "candidate_kb_version_id": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Candidate Kb Version Id"
+          },
+          "candidate_status": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/KbStatus"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "the candidate's status now; null when the run had nothing new to learn"
+          },
+          "subjects": {
+            "type": "integer",
+            "title": "Subjects"
+          },
+          "observations": {
+            "type": "integer",
+            "title": "Observations"
+          },
+          "held_out": {
+            "type": "integer",
+            "title": "Held Out"
+          },
+          "rows_changed": {
+            "type": "integer",
+            "title": "Rows Changed"
+          },
+          "held_out_log_loss": {
+            "$ref": "#/components/schemas/HeldOutLogLossView"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "job_id",
+          "parent_kb_version_id",
+          "base_kb_version_id",
+          "candidate_kb_version_id",
+          "candidate_status",
+          "subjects",
+          "observations",
+          "held_out",
+          "rows_changed",
+          "held_out_log_loss",
+          "created_at"
+        ],
+        "title": "LearningRunSummaryView",
+        "description": "One run in the list. `GET /learning/runs/{id}` adds its report, with every changed row."
+      },
       "LearningRunView": {
         "properties": {
           "id": {
@@ -8363,6 +8793,10 @@
             ],
             "title": "Golden Hour Ratio"
           },
+          "golden_hour_running": {
+            "type": "boolean",
+            "title": "Golden Hour Running"
+          },
           "alerts": {
             "items": {
               "$ref": "#/components/schemas/AlertView"
@@ -8385,6 +8819,7 @@
           "guardian",
           "cases",
           "golden_hour_ratio",
+          "golden_hour_running",
           "alerts",
           "alerts_not_tracked"
         ],
@@ -10445,6 +10880,34 @@
           "DD_PACK_VIEWED"
         ],
         "title": "TraceType"
+      },
+      "TypologyDescriptionView": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "source": {
+            "type": "string",
+            "enum": [
+              "LLM",
+              "TEMPLATE"
+            ],
+            "title": "Source"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "description",
+          "source"
+        ],
+        "title": "TypologyDescriptionView",
+        "description": "``LLM_TYPOLOGY_DESCRIPTION``'s suggestion for a cluster (docs/11 §2, docs/15 §1, #530):\nthe model's text (``LLM``, shown as AI-written) or the template's (``TEMPLATE``)."
       },
       "UncertaintyView": {
         "properties": {

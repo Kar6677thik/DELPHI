@@ -69,6 +69,7 @@ from delphi.navigator.api import (
     request_simulated_outreach,
     sort_value,
     vulnerable_payer,
+    with_case_summary,
 )
 from delphi.navigator.api import (
     OUTREACH as OUTREACH_SOURCE,
@@ -205,14 +206,17 @@ def read_cases(
     type: Annotated[CaseType | None, Query()] = None,
     protocol: Annotated[CaseProtocol | None, Query()] = None,
     campaign_id: Annotated[UUID | None, Query()] = None,
+    sla_breached: Annotated[bool | None, Query()] = None,
     sort: Annotated[CaseSort, Query()] = CaseSort.SLA_DUE_AT,
     limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = DEFAULT_LIMIT,
     cursor: Annotated[str | None, Query()] = None,
 ) -> CasePage:
     """The case queue: soonest SLA first (``sort=sla_due_at``), the largest expected loss first
-    (``expected_loss``, #208), or newest first (``opened_at``)."""
+    (``expected_loss``, #208), or newest first (``opened_at``). ``sla_breached`` keeps only the
+    cases past their SLA now, or only the others (#529)."""
     after = _decode_cursor(cursor, sort) if cursor else None
     platform = _platform(request)
+    now = platform.clock.now()  # one instant for the filter and the items' `sla_breached`
     with platform.sessions() as session:
         records = list_cases(
             session,
@@ -223,10 +227,10 @@ def read_cases(
             case_type=type,
             protocol=protocol,
             campaign_id=campaign_id,
+            sla_breached=None if sla_breached is None else (sla_breached, now),
         )
         page, more = records[:limit], len(records) > limit
         names = _display_names(session, page)
-    now = platform.clock.now()
     return CasePage(
         items=[CaseView.of(r, now, names[r.kb_version_id]) for r in page],
         next_cursor=_encode_cursor(sort, page[-1]) if more and page else None,
@@ -645,7 +649,9 @@ def read_case_dd_pack(
 ) -> Any:
     """The case's due-diligence pack (docs/09 §7, FR-NAV-11): JSON, or a printable HTML page.
     Computed on read, so it is authoritative over the stored ``dd_pack_complete``. Reading it
-    records a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5)."""
+    records a ``DD_PACK_VIEWED`` trace event for the viewer (docs/09 §5). A case with evidence
+    has a ``summary`` (READY, PENDING or UNAVAILABLE): reading the pack queues
+    ``LLM_CASE_SUMMARY`` when the current records have none (docs/15 §1, #530)."""
     platform = _platform(request)
     with platform.sessions.begin() as session:
         record = get_case(session, case_id)
@@ -657,6 +663,8 @@ def read_case_dd_pack(
             else None
         )
         pack = build_case_dd_pack(session, case_id, inherited)
+        # The summary at the top (#530): queued here when missing, never blocking the pack.
+        pack = with_case_summary(session, platform.clock, pack)
         record_trace(
             session,
             case_id=case_id,

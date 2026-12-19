@@ -16,6 +16,7 @@ export const EVENT_TYPES = [
   'chase.lien.updated',
   'job.updated',
   'scout.cluster.created',
+  'scout.cluster.updated',
   'kb.version.changed',
   'sim.transfer',
 ] as const;

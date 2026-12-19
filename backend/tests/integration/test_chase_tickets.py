@@ -396,3 +396,27 @@ def test_closing_skips_an_operation_another_transaction_holds(
             assert close_due_operations(s, env.clock, limit=10) == 0
     with env.sessions.begin() as s:
         assert close_due_operations(s, env.clock, limit=10) == 1
+
+
+def test_the_summary_gives_the_last_chases_golden_hour_ratio(
+    env: Env,  # noqa: F811
+    writer: tuple[TestClient, Principal],  # noqa: F811
+) -> None:
+    """docs/22 §7 (#527): the chase started last, open or closed; null only without one."""
+    client, _ = writer
+
+    def golden_hour() -> tuple[float | None, bool]:
+        body = client.get("/api/v1/metrics/summary", params={"hours": 1}).json()
+        return body["golden_hour_ratio"], body["golden_hour_running"]
+
+    assert golden_hour() == (None, False)
+    view, _external, _ticket = _ticketed(client, env)
+    assert golden_hour() == (0.0, True)  # a chase with nothing recovered yet: 0, not null
+    env.clock.advance(ACK_AFTER)
+    _settle(env, ACK_AFTER)
+    assert golden_hour() == (0.6, True)  # ₹1,20,000 of ₹2,00,000, so far
+    env.clock.advance(timedelta(hours=2))
+    assert _post(client, f"/chase/operations/{view['id']}/close", {}).status_code == 200
+    assert golden_hour() == (0.6, False)  # closed, and outside the 1-hour window
+    _ticketed(client, env)
+    assert golden_hour()[0] == 0.0  # a newer chase takes its place

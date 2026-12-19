@@ -63,10 +63,18 @@ spec:
                   # k3s (kube-router) programs a new pod's NetworkPolicy rules a few seconds after
                   # it starts; until then its connections are refused. Wait up to ~60 s (#181).
                   db="-h delphi-postgres -p 5432 -U ${POSTGRES_USER:-postgres} -d delphi"
+                  # Each run is recorded in delphi.ops_backup_runs, which the Overview's
+                  # backup-age alert reads (docs/20 §4, #528); a failed run as FAILED.
+                  record() {
+                    echo "INSERT INTO delphi.ops_backup_runs (file_name, size_bytes, status) VALUES (NULLIF(:'f', ''), NULLIF(:'n', '')::bigint, :'st');" \
+                      | psql $db -q -v ON_ERROR_STOP=1 -v f="$1" -v n="$2" -v st="$3" >/dev/null
+                  }
+                  trap '[ "$?" -eq 0 ] || record "" "" FAILED || true' EXIT
                   for i in $(seq 1 30); do pg_isready $db -t 2 && break; sleep 2; done
                   pg_isready $db -t 2 || { echo "postgres unreachable after 60s"; exit 1; }
                   pg_dump -h delphi-postgres -U "${POSTGRES_USER:-postgres}" -d delphi -Fc -f "$out.part"
                   mv "$out.part" "$out"
+                  record "$(basename "$out")" "$(stat -c %s "$out")" SUCCEEDED
                   ls -1t /backups/delphi-*.dump | tail -n +8 | xargs -r rm --
                   echo "wrote $out"; ls -lh /backups
               resources:

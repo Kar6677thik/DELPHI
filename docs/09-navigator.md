@@ -358,6 +358,18 @@ is `delphi.platform.ddpack`, shared with the Guardian session's pack. The Naviga
 Guardian, so a case's inherited trail (the session pack's sections 2, 3, 4 and 8) is passed in by
 the api and the worker from `guardian.api.case_trail`.
 
+**The case summary** (docs/15 §1, #530, `delphi.navigator.summary`): above section 1, a paragraph
+about the case's current evidence records, labelled "AI-written summary" or "Template summary"
+like the narratives. Reading the pack (`GET /cases/{id}/dd-pack`, the "DD pack request" of docs/04
+§5.4) shows the stored summary when it covers the current records (`READY`), and otherwise queues
+`LLM_CASE_SUMMARY` for them, once per set of records, and says it is being written (`PENDING`). A
+job of that set that FAILED is queued again; one that ended without text makes it `UNAVAILABLE`.
+The job writes the text through `LlmService` (the model, or the template that joins the records'
+narratives) into `case_summaries`, and publishes `case.updated`, so an open pack refetches. A
+newer record makes the summary `PENDING` again, and an older set's job then writes nothing. The
+summary is not a section: it never makes a pack incomplete, and a pending or failed job never
+blocks the pack. A case without evidence has none.
+
 The case's sections:
 1. Header: the case, its subject, amount, channel, the customer's pseudonym, vulnerability and
    the KB version with its hash.

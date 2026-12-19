@@ -3,12 +3,14 @@ section counts when it has content ("None applied." is content; an empty list is
 
 from __future__ import annotations
 
+from dataclasses import replace
 from typing import Any
 from uuid import uuid4
 
 import pytest
 
 from delphi.guardian.ddpack import NOT_APPLICABLE, DdPack, Section
+from delphi.platform.ddpack import render_html
 
 
 def _pack(*sections: Section) -> DdPack:
@@ -54,3 +56,30 @@ def test_not_applicable_sections_render_as_such() -> None:
     pack = _pack(Section(7, "Liens and tickets", False, None, "No chase for a Guardian session."))
     [rendered] = pack.as_json()["sections"]
     assert rendered["content"] == NOT_APPLICABLE and rendered["required"] is False
+
+
+def test_a_pack_without_a_summary_has_no_summary_key() -> None:
+    """A Guardian session's pack has no summary (#530): its JSON stays as it was."""
+    assert "summary" not in _pack(Section(1, "Header", True, {"a": 1})).as_json()
+
+
+def test_the_summary_is_shown_at_the_top_and_never_decides_completeness() -> None:
+    """docs/09 §7 (#530): the case summary is not a section, so a pending one leaves a complete
+    pack complete; the printable page shows it, labelled, before section 1, escaped."""
+    header = Section(1, "Header", True, {"case_id": "c"})
+    pending = {"status": "PENDING", "label": None, "text": None, "note": "Being written."}
+    assert replace(_pack(header), summary=pending).complete is True
+    ready = {
+        "status": "READY",
+        "source": "TEMPLATE",
+        "label": "Template summary",
+        "text": "2 payers <b>credited</b> it [r1].",
+        "citations": [{"record_id": "r1", "source": "INBOUND_FAN_IN"}],
+        "note": None,
+    }
+    pack = replace(_pack(header), summary=ready)
+    assert pack.as_json()["summary"] == ready
+    page = render_html(pack)
+    assert page.index("<h2>Summary</h2>") < page.index("<h2>1. Header</h2>")
+    assert "<em>Template summary</em>" in page and "&lt;b&gt;credited&lt;/b&gt;" in page
+    assert "<em>Being written.</em>" in render_html(replace(_pack(header), summary=pending))
