@@ -90,6 +90,9 @@ def test_a_batch_on_an_older_active_is_stale(env: Env) -> None:  # noqa: F811
 
 def _tampered(env: Env, version_id: int, case: str) -> int:  # noqa: F811
     """Another CANDIDATE claiming the batch's variants, with something else changed too."""
+    if case == "elsewhere":  # approved after the batch, so it waits for the next one
+        (ta,) = _by_language(env.pending(), "ta")
+        assert env.review(ta["id"], decision="APPROVE").status_code == 200
     with env.platform.sessions.begin() as s:
         stored = get_version(s, version_id)
         assert stored is not None
@@ -109,6 +112,13 @@ def _tampered(env: Env, version_id: int, case: str) -> int:  # noqa: F811
                 "another": [*entry.variants, added.model_copy(update={"variant_id": "PQ-te-9"})],
                 "edited": [*kept, added.model_copy(update={"text": "Something else?"})],
                 "pending": [*kept, added.model_copy(update={"status": "PENDING_REVIEW"})],
+                # The approved words, under other answer options (#551).
+                "options": [*kept, added.model_copy(update={"options": _other_options(added)})],
+                "reordered": [*kept, added.model_copy(update={"options": added.options[::-1]})],
+                # The approved words under an id the question already uses (#551).
+                "duplicate": [*kept, added.model_copy(update={"variant_id": kept[0].variant_id})],
+                # The variant as approved, but its approval names another version (#551).
+                "elsewhere": list(entry.variants),
             }[case]
             bank = {
                 **kb.question_bank,
@@ -123,15 +133,42 @@ def _tampered(env: Env, version_id: int, case: str) -> int:  # noqa: F811
             change_summary=case,
             parent_id=stored.parent_id,
         )
-        s.execute(
-            question_variants.update()
-            .where(question_variants.c.included_in_kb_version == version_id)
-            .values(included_in_kb_version=tampered)
-        )
+        q = question_variants.c
+        if case == "elsewhere":  # a batch through the Tamil row; Telugu's names the real batch
+            s.execute(
+                question_variants.update()
+                .where(q.status == "APPROVED", q.included_in_kb_version.is_(None))
+                .values(included_in_kb_version=tampered)
+            )
+        else:
+            s.execute(
+                question_variants.update()
+                .where(q.included_in_kb_version == version_id)
+                .values(included_in_kb_version=tampered)
+            )
     return tampered
 
 
-@pytest.mark.parametrize("case", ["engine", "reworded", "dropped", "another", "edited", "pending"])
+def _other_options(variant: QuestionVariant) -> tuple[Any, ...]:
+    first, *rest = variant.options
+    return (first.model_copy(update={"text": f"{first.text}!"}), *rest)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "engine",
+        "reworded",
+        "dropped",
+        "another",
+        "edited",
+        "pending",
+        "options",
+        "reordered",
+        "duplicate",
+        "elsewhere",
+    ],
+)
 def test_the_guard_refuses_anything_but_the_approved_variants(
     env: Env,  # noqa: F811
     case: str,
@@ -219,7 +256,12 @@ def test_the_promoted_variant_is_served_to_the_next_customer(guardian: GuardianE
 
     with guardian.sessions.begin() as s:
         promoted = promote_question_batch(
-            s, guardian.clock, batch.kb_version_id, by=FDE.user_id, model_hypotheses={}
+            s,
+            guardian.clock,
+            batch.kb_version_id,
+            by=FDE.user_id,
+            model_hypotheses={},
+            classifiers=CLASSIFIER_NAMES,
         )
     assert promoted is not None and promoted.status is KbStatus.ACTIVE
     after = _first_question(guardian, svc).question

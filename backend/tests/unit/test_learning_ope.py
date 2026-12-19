@@ -19,6 +19,7 @@ from delphi.learning.ope import (
     OpeStatus,
     RebuildMismatchError,
     RoundRow,
+    _bootstrap,
     collect_rounds,
     effective_sample_size,
     evaluate,
@@ -31,7 +32,6 @@ from delphi.learning.ope import (
     uniform,
     weights,
 )
-from delphi.learning.ope import _bootstrap as _bootstrap
 
 LOOSE = OpeConfig(bootstrap_resamples=1_000, min_ess=1.0, min_support_coverage=0.5)
 EPS = 0.2  # the logging policy's ε in the example

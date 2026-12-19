@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable, Collection
+from uuid import UUID
+
 from sqlalchemy.orm import Session, sessionmaker
 
 from delphi.chase.operations import CandidateSource
@@ -19,6 +22,7 @@ def register_chase_jobs(
     retrace_batch: int,
     retrace_max_per_run: int,
     candidates: CandidateSource,
+    on_changed: Callable[[Collection[UUID]], None],
 ) -> None:
     # The latencies run in real time until the DEMO time mode is wired, as the Guardian's do.
     registry.register(
@@ -32,5 +36,6 @@ def register_chase_jobs(
             retrace_max_per_run=retrace_max_per_run,
             # The api's own source (#112): a re-trace keeps the candidates scored.
             candidates=candidates,
+            on_changed=on_changed,
         ),
     )

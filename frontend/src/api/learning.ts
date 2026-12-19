@@ -47,6 +47,16 @@ export function useOpe() {
   });
 }
 
+/** `GET /learning/probe-yield`: the daily yields and their drift alerts (docs/12 §5, #356). */
+export type ProbeYield = Schemas['ProbeYieldView'];
+
+export function useProbeYield() {
+  return useQuery({
+    queryKey: [...LEARNING_QUERY_KEY, 'probe-yield'],
+    queryFn: () => getJson<ProbeYield>('/learning/probe-yield'),
+  });
+}
+
 // ---------------------------------------------------------------- learning runs (docs/12 §2)
 
 /** A row of `GET /learning/runs`: a run without its report's rows (#520). */

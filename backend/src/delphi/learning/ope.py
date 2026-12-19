@@ -305,7 +305,7 @@ def logged_probe(
     stored = run.get("exploration_set")
     if stored is not None:
         pool, logged_greedy = _stored_pool(session_id, run, epsilon)
-        return _logged(session_id, run, label, candidates, pool, logged_greedy)
+        return _logged(session_id, run, label, candidates, pool, logged_greedy=logged_greedy)
     pool = exploration_set(candidates)
     greedy = greedy_action_of(candidates)
     if run.get("selected_by") == "GREEDY" and action != greedy:
@@ -353,6 +353,7 @@ def _logged(
     label: str,
     candidates: tuple[LoggedCandidate, ...],
     pool: tuple[str, ...],
+    *,
     logged_greedy: str | None = None,
 ) -> LoggedProbe:
     return LoggedProbe(

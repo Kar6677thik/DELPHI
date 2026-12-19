@@ -172,6 +172,7 @@ def test_a_retrace_takes_at_most_its_limit_and_skips_while_busy(
         retrace_batch=1,
         retrace_max_per_run=5,
         candidates=TracedOnly(),
+        on_changed=lambda _ids: None,
     )
     ctx: Any = JobContext.__new__(JobContext)
     env.clock.advance(timedelta(minutes=10))

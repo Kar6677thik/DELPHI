@@ -4,7 +4,13 @@ import { describe, expect, it } from 'vitest';
 
 import { expectedLoss, slaLabel, summary } from '../src/routes/CasesPage';
 import { FakeEventSource } from './fakeEventSource';
-import { mockCase, problem, setMockSession } from './mocks/handlers';
+import {
+  MOCK_KB_CONTENT,
+  mockCase,
+  mockCaseDetail,
+  problem,
+  setMockSession,
+} from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
 
@@ -101,6 +107,83 @@ describe('queue order (docs/18 §2)', () => {
     await user.selectOptions(screen.getByRole('combobox', { name: 'Order' }), 'Newest');
     expect(await screen.findByRole('table', { name: 'Cases, newest first' })).toBeInTheDocument();
     expect(sorts).toEqual(['sla_due_at', 'expected_loss', 'opened_at']);
+  });
+});
+
+describe('opening an account review by hand (docs/09 §1, #518)', () => {
+  const ACCOUNT = '01930000-0000-7000-8000-00000000acc1';
+
+  it('opens the review and goes to its console', async () => {
+    setMockSession('investigator');
+    const opened = mockCaseDetail({
+      id: '01930000-0000-7000-8000-00000000ca5e',
+      type: 'ACCOUNT_REVIEW',
+    });
+    const sent: { body: unknown; key: string | null }[] = [];
+    server.use(
+      http.post('/api/v1/cases', async ({ request }) => {
+        sent.push({ body: await request.json(), key: request.headers.get('Idempotency-Key') });
+        if (sent.length === 1) return HttpResponse.error(); // an answer lost on the way
+        return HttpResponse.json(opened, { status: 201, headers: { ETag: '"1"' } });
+      }),
+      http.get(`/api/v1/cases/${opened.id}`, () =>
+        HttpResponse.json(opened, { headers: { ETag: '"1"' } }),
+      ),
+      http.get('/api/v1/kb/versions/1', () => HttpResponse.json({ content: MOCK_KB_CONTENT })),
+    );
+    const { user, router } = renderApp('/cases');
+    await user.click(await screen.findByRole('button', { name: 'Open an account review' }));
+    const form = within(screen.getByRole('form', { name: 'Open an account review' }));
+    const submit = form.getByRole('button', { name: 'Open the review' });
+    const account = form.getByLabelText(/Account id/);
+    await user.type(account, ACCOUNT.slice(0, 8));
+    await user.type(form.getByLabelText('Why does it need a review?'), ' Many new payers. ');
+    expect(form.getByText(/not a whole account id/)).toBeVisible();
+    expect(submit).toBeDisabled();
+    await user.clear(account);
+    await user.type(account, ` ${ACCOUNT}`);
+    await user.click(submit);
+    expect(await form.findByText('Could not open the review')).toBeVisible();
+    await user.type(form.getByLabelText('Why does it need a review?'), ' ');
+    await user.click(submit); // a retry: the same request once trimmed, so the same key
+    expect(
+      await screen.findByRole('heading', { name: 'Navigator console' }, { timeout: 5_000 }),
+    ).toBeVisible();
+    expect(router.state.location.pathname).toBe(`/cases/${opened.id}`);
+    expect(sent).toHaveLength(2);
+    expect(sent[0]?.body).toEqual({ account_id: ACCOUNT, reason: 'Many new payers.' });
+    expect(sent[1]).toEqual(sent[0]);
+  });
+
+  it('shows why a review was refused, and keeps what was typed', async () => {
+    setMockSession('investigator');
+    server.use(
+      http.post('/api/v1/cases', ({ request }) =>
+        problem(
+          409,
+          'Conflict',
+          'INVALID_STATE_TRANSITION',
+          'This account already has an open review.',
+          request.url,
+        ),
+      ),
+    );
+    const { user } = renderApp('/cases');
+    await user.click(await screen.findByRole('button', { name: 'Open an account review' }));
+    await user.type(screen.getByLabelText(/Account id/), ACCOUNT);
+    await user.type(screen.getByLabelText('Why does it need a review?'), 'Many new payers.');
+    await user.click(screen.getByRole('button', { name: 'Open the review' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('already has an open review');
+    expect(screen.getByLabelText(/Account id/)).toHaveValue(ACCOUNT);
+    await user.type(screen.getByLabelText(/Account id/), '{Backspace}2');
+    expect(screen.queryByRole('alert')).toBeNull(); // it was about the account before
+  });
+
+  it('is not offered without case:write', async () => {
+    setMockSession('viewer');
+    renderApp('/cases');
+    expect(await screen.findByRole('table')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Open an account review' })).toBeNull();
   });
 });
 

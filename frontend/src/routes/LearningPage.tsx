@@ -1,4 +1,4 @@
-import { type ReactNode, useState } from 'react';
+import { lazy, type ReactNode, Suspense, useState } from 'react';
 import { Link } from 'react-router';
 
 import {
@@ -12,7 +12,13 @@ import {
 import { LearningRuns } from '../components/LearningRuns';
 import { OpeTable } from '../components/OpeTable';
 import { ProblemAlert } from '../components/ProblemAlert';
+import { SectionBoundary } from '../components/SectionBoundary';
 import { humanise, keyText } from '../lib/format';
+
+// Its own chunk: the rest of the page need not wait for the chart library.
+const ProbeYieldCharts = lazy(() =>
+  import('../components/ProbeYieldCharts').then((m) => ({ default: m.ProbeYieldCharts })),
+);
 
 const PERCENT = 100;
 // The heatmap's one hue (the accent, --color-accent), stronger for more requests. The strongest
@@ -342,6 +348,13 @@ export function LearningPage() {
         What the outcomes and the investigators’ work teach DELPHI.
       </p>
       <LearningRuns />
+      <SectionBoundary title="Could not load the probe yield charts">
+        <Suspense
+          fallback={<p className="mt-10 text-[14px] text-muted">Loading the probe yields…</p>}
+        >
+          <ProbeYieldCharts />
+        </Suspense>
+      </SectionBoundary>
       <section aria-labelledby="traces-title" className="mt-10 space-y-4">
         <div className="flex flex-wrap items-end gap-x-6 gap-y-3">
           <h2 id="traces-title" className="text-[20px] font-semibold">
@@ -367,9 +380,6 @@ export function LearningPage() {
         <TraceSection days={days} />
       </section>
       <OpeTable />
-      <p className="mt-10 rounded-md border border-dashed border-control px-4 py-3 text-[13px] text-muted">
-        Still being built on this page: the probe yield chart.
-      </p>
     </section>
   );
 }

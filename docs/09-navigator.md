@@ -93,6 +93,16 @@ the mule-scorer prior alone.
 - `mule_credit_window_h` is a KB model default (24), left out of KB v1's canonical content so its
   hash stays the same.
 
+**The manual trigger (#518).** `POST /cases {account_id, reason}` (`case:write`) opens an
+ACCOUNT_REVIEW under the ACTIVE KB (`delphi.navigator.reviews.open_manual_review`), with the
+mule-scorer prior, as the mule-scorer trigger, and the same fallback for an account with no
+stored score. A complaint that is waiting for the sweep is taken over: reported within the lookback,
+with no review opened since, backing off or not. Its `LINKED_COMPLAINTS` is recorded as the first
+evidence, as the complaints trigger does, because the sweep opens nothing for it afterwards. The score threshold and the credit window don't apply: the investigator decides. The
+`case.opened` audit entry names them and their reason, which the published event leaves out, and
+`CASE_OPENED` is traced for them (§5). An unknown account is 404, one of another bank 422, and one
+with an open review 409. So is any open while a demo reset is queued or running (doc 14 §10).
+
 **The stored recommendation (#208).** The case row keeps `recommended_decision` and
 `risk_by_decision` current from the start, not only at disposition. Opening stores them for the
 initial posterior. Each evidence record stores them for the new posterior, in the same
@@ -234,7 +244,8 @@ time since opened), `DD_PACK_VIEWED`. The frontend sends view events through
 
 **Implementation** (#108): `delphi.navigator.traces`, table `trace_events` (migration 0015). The
 server writes the actions in the action's own transaction:
-- `CASE_OPENED` (`open_case`; no user, `{protocol, decision}`);
+- `CASE_OPENED` (`open_case`; no user, `{protocol, decision}`; and a manual review, for the
+  investigator, `{protocol}`, #518);
 - `EVIDENCE_REQUESTED` (`request_evidence`, a new record only, not an idempotent replay;
   `{source_key, evidence_record_id, rank_shown, net_value_shown_paise, settle_pct_shown,
   refresh}`, ranked as the console showed it);
@@ -385,17 +396,33 @@ The case's sections:
    summary", with its citations resolved to the cited records' sources. It is empty while any
    narrative is still being written. A case decided without evidence says "No evidence was
    fetched for this case."
-7. Liens and tickets: not applicable until the chase (M6).
+7. Liens and tickets (#512): the subject's chases, read through `delphi.chase.api`, each with its
+   liens (account, bank, amount, status, recorded reasons, approval and release) and their
+   CFCFRMS tickets. A chase exists for the subject when the case's payment is one of its source
+   payments, or, for an account review, when the reviewed account has a lien in it (only that
+   account's liens are then shown). Without one the section is not applicable. While a chase
+   is open and none of the subject's chases has a lien, the section stays empty. Once one has a
+   lien they are all shown, so a new chase doesn't hide what an earlier one recorded. Chases that
+   all closed without a lien are shown with none.
 8. Audit: the case's chain check, plus the session's.
 9. Method note.
 
 `cases.dd_pack_complete` is recomputed after a disposition (in its transaction) and whenever a
-narrative is written, which can complete section 6 after the decision. Both recomputations take the case row lock first (the narrative job before it writes, in the
-fetch's order: case, then evidence), so a disposition racing the last narrative is serialised
+narrative is written, which can complete section 6 after the decision. Both recomputations take
+the case row lock first (the narrative job before it writes, in the fetch's order: case, then
+evidence), so a disposition racing the last narrative is serialised
 with it and the later of the two stores the complete flag (#229). The recomputation runs in
 a savepoint: a failure is logged, leaves the flag as it was and never blocks the change. The flag
 is derived, so it does not bump the case's version. Reading it records `DD_PACK_VIEWED`
 (§5).
+
+It is also recomputed when the subject's chase changes (started, a lien approved or released, a
+ticket settled, closed), once that change has committed and in a transaction of its own: inside the
+chase's it could deadlock with a disposition, which locks the case before the audit chain. Only a
+disposed case is recomputed, since an open one is never complete. When that changes the flag, it
+publishes `case.updated`: the chase's own event went out before it. If the process stops between
+the two transactions, the flag stays as it was until the next change; the pack itself is computed
+on read, so it is right.
 
 ## 8. Campaigns
 
