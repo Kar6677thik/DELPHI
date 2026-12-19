@@ -7,6 +7,7 @@ import type {
   ClusterPage,
   DraftPatch,
   DraftView,
+  QueueItem,
   RunRequested,
   ScoutQueue,
 } from './types';
@@ -83,6 +84,22 @@ function useScoutMutation<I, O>(run: (input: I) => Promise<O>) {
     onSettled: () => {
       void client.invalidateQueries({ queryKey: SCOUT_QUERY_KEY });
     },
+  });
+}
+
+/**
+ * `POST /scout/queue/{item_id}/dismiss` (docs/11 §1, #525): an FDE engineer takes an item out of
+ * the queue, with a reason (audited). 404 once it has left the queue; 409 when a concurrent
+ * dismissal of it won.
+ */
+export function useDismissItem() {
+  return useScoutMutation(async ({ itemId, reason }: { itemId: string; reason: string }) => {
+    const response = await apiFetch(`/scout/queue/${encodeURIComponent(itemId)}/dismiss`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'Idempotency-Key': crypto.randomUUID() },
+      body: JSON.stringify({ reason }),
+    });
+    return (await response.json()) as QueueItem;
   });
 }
 
