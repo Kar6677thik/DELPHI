@@ -176,8 +176,10 @@ run's report (`ope`), so the bootstrap never runs inside a request; `GET /learni
 newest run's table. It reads the labelled, decided sessions' first active probes, newest first, at
 most `DELPHI_LEARNING_MAX_SUBJECTS` of them. A session whose first active probe has no propensity,
 hasn't ended COMPLETED or TIMED_OUT, or whose label the stored posterior lacks (or gives zero) is
-counted as `left_out`. The bootstrap is seeded from the run's id, so a run's interval can be
-recomputed. The table has the logged policy and three targets: "myopic VoI greedy", "OTP-first
+counted as `left_out`, as is any other row that can't be evaluated (say, no eligible candidate
+stored): one bad old row never fails the run's KB learning. The bootstrap is seeded from the
+run's id, so a run's interval can be recomputed, and it resamples 50 at a time, so its memory is
+50 × n whatever `DELPHI_OPE_BOOTSTRAP_RESAMPLES` says (the interval is the same as one draw's). The table has the logged policy and three targets: "myopic VoI greedy", "OTP-first
 (if eligible) else greedy" and "uniform over E". "Greedy under candidate KB" re-plans each context
 with the run's candidate KB, so it comes in a later PR; until then the report names it in
 `pending_targets`.

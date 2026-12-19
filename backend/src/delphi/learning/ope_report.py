@@ -74,7 +74,7 @@ def ope_report(
             left_out += 1
         else:
             rows.append(row)
-    rounds = collect_rounds(rows)
+    rounds = collect_rounds(rows, skip_invalid=True)
     rng = np.random.default_rng(seed)
     estimates = [evaluate(LOGGED, rounds.probes, None, config, rng)] + [
         evaluate(name, rounds.probes, policy, config, rng) for name, policy in TARGETS
@@ -82,7 +82,7 @@ def ope_report(
     return {
         "sessions": len(found),
         "rounds": len(rounds.probes),
-        "left_out": left_out,
+        "left_out": left_out + rounds.invalid,
         "rebuild_mismatch": rounds.rebuild_mismatch,
         "known_by": known_by.isoformat(),
         "estimates": [{**asdict(e), "status": e.status.value} for e in estimates],
