@@ -2269,7 +2269,7 @@
           "chase"
         ],
         "summary": "Start Chase",
-        "description": "docs/10 §1: trace a complaint's (or the payments') money; 422 if nothing executed.",
+        "description": "docs/10 §1: trace a complaint's (or the payments', or a released case's payment's)\nmoney; 422 if nothing executed, 409 for a case that can't start a chase.",
         "operationId": "start_chase_api_v1_chase_operations_post",
         "parameters": [
           {
@@ -5258,6 +5258,17 @@
                 "type": "null"
               }
             ]
+          },
+          "subject_payment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Payment Status"
           }
         },
         "type": "object",
@@ -5289,7 +5300,8 @@
           "evidence_sufficient",
           "what_would_change_my_mind",
           "evidence_records",
-          "police_alert"
+          "police_alert",
+          "subject_payment_status"
         ],
         "title": "CaseDetail",
         "description": "One case with the console's decision support (docs/09 §2, docs/16)."
@@ -10612,6 +10624,18 @@
             "type": "array",
             "maxItems": 50,
             "title": "Payment Ids"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
           }
         },
         "additionalProperties": false,

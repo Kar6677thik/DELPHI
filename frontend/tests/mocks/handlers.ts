@@ -185,6 +185,7 @@ export function mockCaseDetail(overrides: Partial<CaseDetail> = {}): CaseDetail 
     what_would_change_my_mind: null,
     evidence_records: [],
     police_alert: null,
+    subject_payment_status: 'HELD',
     ...overrides,
   };
 }
