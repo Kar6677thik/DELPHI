@@ -434,7 +434,7 @@ detail lists the cases and the shared infrastructure entities.
 highest `rank_score` first, with keyset paging. `GET /campaigns/{id}` adds the cases and the
 entities shared by two or more of them, most shared first. A merged campaign still resolves, with
 `merged_into`. `GET /cases?campaign_id=` filters the queue, and `CaseView` carries `campaign_id`.
-The pages come in a later PR.
+The pages are `/campaigns` and `/campaigns/:id` (doc 18 §2).
 
 **Implementation (#107 PR 1).** The merge rule and the stable ids are pure functions in
 `delphi.navigator.campaigns`, and the window is the KB's `navigator.campaign_window_days`.

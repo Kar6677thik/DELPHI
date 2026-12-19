@@ -1,6 +1,6 @@
 # ADR-0018: The Scout clusters on how a session unfolded, not on the payment's features
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Date:** 2026-12-14
 
 ## Context

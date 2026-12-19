@@ -173,7 +173,8 @@ police_alert_drafts(id, case_id, status (DRAFT|SENT_SIMULATED|DISCARDED), payloa
        -- migration 0014 (#106); unique case_id; acted_by and acted_at set iff not DRAFT
 campaigns(id, leading_hypothesis, case_count, f3_stage_max, expected_loss_paise,
           vulnerable_victims, rank_score, merged_into null, created_at, updated_at)
-       -- migration 0022 (#107); idx (rank_score desc, id desc)
+       -- migration 0022 (#107); idx (rank_score desc, id desc); f3_stage_max is always null
+       -- in the PoC (doc 05 §5, TD-18)
        -- WHERE merged_into IS NULL AND case_count > 0 (the list's filter and order);
        -- cases.campaign_id gets its foreign key here (NOT VALID, then VALIDATE), with an index
 case_summaries(case_id pk → cases ON DELETE CASCADE, record_ids jsonb, summary, source
@@ -256,7 +257,8 @@ question_variants(id, probe_key, language, text, options jsonb, status, generate
        -- llm_call_id ⇔ LLM; text 1–300 chars; idx (status, created_at, id), (job_id),
        -- (included_in_kb_version); reviewed_by has no FK (the audit chain names the reviewer);
        -- source_sha256 (0032, #376): the canonical question drafted from, null before 0032
-variant_exposures(customer_id, variant_id, last_shown_at, primary key(customer_id, variant_id))
+       -- No `variant_exposures` table: rotation (doc 07 §9) reads when the payer was last shown
+       -- each variant from `probe_runs.variant_id` and `started_at` over their earlier sessions
 
 model_artifacts(id, kind (PRIOR|ANOMALY|MULE), version, status (ACTIVE|RETIRED|FAILED_GATE),
                 gate_passed bool, dataset_id null, job_id null, trained_at, training_cutoff,

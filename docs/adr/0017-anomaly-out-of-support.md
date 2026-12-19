@@ -1,6 +1,6 @@
 # ADR-0017: A value the anomaly forest never saw in training gets q = 1
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-19)
 - **Date:** 2026-12-14
 
 ## Context
