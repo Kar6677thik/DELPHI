@@ -12,7 +12,10 @@ Research §9.6. Module `delphi.chase`. Maths decision: ADR-0012.
   disposes it (doc 05 §3), and a disposed case never changes (doc 05 §4). The server checks it:
   a start from any other case is `409 INVALID_STATE_TRANSITION`, and an unknown case a 404. The
   case console offers "Start chase" (§7) only when `GET /cases/{id}` shows the case disposed
-  `RELEASE` with `subject_payment_status` `EXECUTED`, and opens the new chase.
+  `RELEASE` with `subject_payment_status` `EXECUTED`, and opens the new chase. Right after the
+  release, the payment can still be inside Chase's visibility lag (§2): a start then gets the
+  422 "None of these payments was executed" until the lag has passed, though the button shows.
+  The audit entry `chase.operation.created` records the `case_id`.
 
 `POST /api/v1/chase/operations {complaint_id | payment_ids[] | case_id}` (exactly one) creates
 the operation with `reported_at` = the complaint time (or now), and returns the traced view. A

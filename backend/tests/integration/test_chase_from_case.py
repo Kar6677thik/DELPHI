@@ -58,6 +58,10 @@ def test_a_released_case_whose_payment_executed_starts_a_chase(
     assert _dispose(client, case, body).status_code == 200
     released = client.get(f"/api/v1/cases/{case.id}").json()
     assert released["subject_payment_status"] == "EXECUTED"
+    # docs/10 §1–2: right after the release the payment is not visible to Chase yet, so a start
+    # is a 422 for now, though the button shows (#554 review).
+    now = _start(client, {"case_id": str(case.id)})
+    assert (now.status_code, now.json()["code"]) == (422, "VALIDATION_FAILED")
     env.clock.advance(timedelta(minutes=1))  # docs/10 §2: Chase sees what executed before now
 
     started = _start(client, {"case_id": str(case.id)})
@@ -65,6 +69,15 @@ def test_a_released_case_whose_payment_executed_starts_a_chase(
     chase = started.json()
     assert chase["source_payment_ids"] == [str(case.subject_payment_id)]
     assert chase["complaint_id"] is None and chase["status"] == "OPEN"
+    with env.owner.begin() as conn:  # the audit entry names the case it came from
+        payload = conn.execute(
+            text(
+                "SELECT payload FROM delphi.audit_log"
+                " WHERE action = 'chase.operation.created' AND entity_id = :id"
+            ),
+            {"id": chase["id"]},
+        ).scalar_one()
+    assert payload == {"complaint_id": None, "case_id": str(case.id)}
 
 
 def test_a_confirmed_case_cannot_start_a_chase(

@@ -325,6 +325,7 @@ def start_chase(
             created_by=principal.user_id,
             source=source,
             lock_timeout_ms=platform.settings.chase_start_lock_timeout_ms,
+            case_id=body.case_id,
         )
         return HTTPStatus.CREATED, _stored(session, op_id)
 
