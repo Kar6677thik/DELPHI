@@ -4,7 +4,9 @@ import { Link, useSearchParams } from 'react-router';
 import { useCases } from '../api/cases';
 import type { CaseSort, CaseView } from '../api/types';
 import { MoneyText } from '../components/MoneyText';
+import { OpenReviewForm } from '../components/OpenReviewForm';
 import { ProblemAlert } from '../components/ProblemAlert';
+import { RoleGate } from '../components/RoleGate';
 import { humanise, loadedText } from '../lib/format';
 
 const MINUTE_MS = 60_000;
@@ -143,6 +145,9 @@ export function CasesPage() {
           </select>
         </label>
       </div>
+      <RoleGate permission="case:write">
+        <OpenReviewForm />
+      </RoleGate>
       <div className="mt-6">
         {cases.isPending && <p className="text-[14px] text-muted">Loading cases…</p>}
         {/* A failed "Load more" keeps the loaded pages: the error replaces the table only when
