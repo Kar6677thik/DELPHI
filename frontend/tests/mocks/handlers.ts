@@ -1,7 +1,7 @@
 import { http, HttpResponse } from 'msw';
 
 import { CSRF_HEADER } from '../../src/api/client';
-import type { TraceAnalytics } from '../../src/api/learning';
+import type { ProbeYield, TraceAnalytics } from '../../src/api/learning';
 import type {
   CaseDetail,
   CasePage,
@@ -252,6 +252,15 @@ export const MOCK_TRACE_ANALYTICS: TraceAnalytics = {
   uncertainty: { records: 0, entropy_reduced_bits: 0, evidence_minutes: 0, bits_per_minute: null },
 };
 
+/** `GET /learning/probe-yield` before the first daily run; tests replace it with `server.use`. */
+export const MOCK_PROBE_YIELD: ProbeYield = {
+  as_of: '2026-11-22T10:00:00Z',
+  first_day: '2026-10-19',
+  today: '2026-11-22',
+  days: [],
+  alerts: [],
+};
+
 export const MOCK_STATUS: StatusView = {
   dataset_ready: true,
   models_ready: true,
@@ -271,6 +280,7 @@ export const handlers = [
   http.get('/api/v1/guardian/sessions', () => HttpResponse.json({ items: [], next_cursor: null })),
   http.get('/api/v1/learning/trace-analytics', () => HttpResponse.json(MOCK_TRACE_ANALYTICS)),
   http.get('/api/v1/learning/runs', () => HttpResponse.json({ items: [], next_cursor: null })),
+  http.get('/api/v1/learning/probe-yield', () => HttpResponse.json(MOCK_PROBE_YIELD)),
   http.post('/api/v1/auth/login', async ({ request }) => {
     if (request.headers.get(CSRF_HEADER) !== '1') {
       return problem(403, 'Forbidden', 'CSRF_REJECTED', 'Missing CSRF header.', request.url);
