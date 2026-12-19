@@ -2269,7 +2269,7 @@
           "chase"
         ],
         "summary": "Start Chase",
-        "description": "docs/10 §1: trace a complaint's (or the payments') money; 422 if nothing executed.",
+        "description": "docs/10 §1: trace a complaint's (or the payments', or a released case's payment's)\nmoney; 422 if nothing executed, 409 for a case that can't start a chase.",
         "operationId": "start_chase_api_v1_chase_operations_post",
         "parameters": [
           {
@@ -4392,6 +4392,38 @@
         }
       }
     },
+    "/api/v1/learning/ope": {
+      "get": {
+        "tags": [
+          "learning"
+        ],
+        "summary": "Read Ope",
+        "description": "docs/12 §3 (FR-LRN-03, #521): off-policy evaluation of the first active probe, for the\nlogged policy and each target, as the newest ``RUN_LEARNING`` computed it. The worker runs the\nbootstrap; this only reads the stored table.",
+        "operationId": "read_ope_api_v1_learning_ope_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OpeView"
+                }
+              }
+            }
+          },
+          "default": {
+            "description": "An RFC 9457 problem (docs/16 §1)",
+            "content": {
+              "application/problem+json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Problem"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v1/metrics/summary": {
       "get": {
         "tags": [
@@ -5258,6 +5290,17 @@
                 "type": "null"
               }
             ]
+          },
+          "subject_payment_status": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Subject Payment Status"
           }
         },
         "type": "object",
@@ -5289,7 +5332,8 @@
           "evidence_sufficient",
           "what_would_change_my_mind",
           "evidence_records",
-          "police_alert"
+          "police_alert",
+          "subject_payment_status"
         ],
         "title": "CaseDetail",
         "description": "One case with the console's decision support (docs/09 §2, docs/16)."
@@ -8918,6 +8962,195 @@
         "title": "NewPayeeIn",
         "description": "A payee the customer typed in: the bank resolves the VPA to its account."
       },
+      "OpeConfigView": {
+        "properties": {
+          "bootstrap_resamples": {
+            "type": "integer",
+            "title": "Bootstrap Resamples"
+          },
+          "min_ess": {
+            "type": "number",
+            "title": "Min Ess"
+          },
+          "min_support_coverage": {
+            "type": "number",
+            "title": "Min Support Coverage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "bootstrap_resamples",
+          "min_ess",
+          "min_support_coverage"
+        ],
+        "title": "OpeConfigView"
+      },
+      "OpeEstimateView": {
+        "properties": {
+          "policy": {
+            "type": "string",
+            "title": "Policy"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "OK",
+              "INSUFFICIENT_DATA",
+              "UNSUPPORTED"
+            ],
+            "title": "Status"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Value"
+          },
+          "ci_low": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci Low"
+          },
+          "ci_high": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ci High"
+          },
+          "ess": {
+            "type": "number",
+            "title": "Ess"
+          },
+          "n": {
+            "type": "integer",
+            "title": "N"
+          },
+          "support_gap": {
+            "type": "integer",
+            "title": "Support Gap"
+          },
+          "support_coverage": {
+            "type": "number",
+            "title": "Support Coverage"
+          }
+        },
+        "type": "object",
+        "required": [
+          "policy",
+          "status",
+          "value",
+          "ci_low",
+          "ci_high",
+          "ess",
+          "n",
+          "support_gap",
+          "support_coverage"
+        ],
+        "title": "OpeEstimateView",
+        "description": "One policy's row (docs/12 §3). ``value`` and its CI are null unless ``status`` is OK:\nUNSUPPORTED reads \"Unsupported by logged data\" (support coverage below the minimum, or\nΣw = 0), INSUFFICIENT_DATA \"insufficient data\" (ESS below the minimum)."
+      },
+      "OpeView": {
+        "properties": {
+          "learning_run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Learning Run Id"
+          },
+          "computed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Computed At"
+          },
+          "sessions": {
+            "type": "integer",
+            "title": "Sessions",
+            "description": "labelled sessions read, newest first"
+          },
+          "rounds": {
+            "type": "integer",
+            "title": "Rounds",
+            "description": "first active probes evaluated"
+          },
+          "left_out": {
+            "type": "integer",
+            "title": "Left Out",
+            "description": "no propensity, not ended, or a label the posterior lacks"
+          },
+          "rebuild_mismatch": {
+            "type": "integer",
+            "title": "Rebuild Mismatch"
+          },
+          "estimates": {
+            "items": {
+              "$ref": "#/components/schemas/OpeEstimateView"
+            },
+            "type": "array",
+            "title": "Estimates"
+          },
+          "pending_targets": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Pending Targets",
+            "description": "targets this table does not have yet"
+          },
+          "config": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OpeConfigView"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "learning_run_id",
+          "computed_at",
+          "sessions",
+          "rounds",
+          "left_out",
+          "rebuild_mismatch",
+          "estimates",
+          "pending_targets",
+          "config"
+        ],
+        "title": "OpeView",
+        "description": "docs/16 ``GET /learning/ope``: the newest learning run's table. Before any run built one,\n``learning_run_id`` is null and there are no estimates."
+      },
       "OpenReview": {
         "properties": {
           "account_id": {
@@ -10612,6 +10845,18 @@
             "type": "array",
             "maxItems": 50,
             "title": "Payment Ids"
+          },
+          "case_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Case Id"
           }
         },
         "additionalProperties": false,

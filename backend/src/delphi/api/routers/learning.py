@@ -40,7 +40,7 @@ from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
@@ -65,6 +65,7 @@ from delphi.learning.api import (
     DriftConfig,
     LearningRunSummary,
     get_learning_run,
+    latest_ope,
     list_learning_runs,
     probe_yield,
     request_learning_run,
@@ -576,4 +577,65 @@ def read_probe_yield(request: Request, _viewer: Viewer) -> ProbeYieldView:
             )
             for a in found.alerts
         ],
+    )
+
+
+class OpeEstimateView(BaseModel):
+    """One policy's row (docs/12 §3). ``value`` and its CI are null unless ``status`` is OK:
+    UNSUPPORTED reads "Unsupported by logged data" (support coverage below the minimum, or
+    Σw = 0), INSUFFICIENT_DATA "insufficient data" (ESS below the minimum)."""
+
+    policy: str
+    status: Literal["OK", "INSUFFICIENT_DATA", "UNSUPPORTED"]
+    value: float | None
+    ci_low: float | None
+    ci_high: float | None
+    ess: float
+    n: int
+    support_gap: int
+    support_coverage: float
+
+
+class OpeConfigView(BaseModel):
+    bootstrap_resamples: int
+    min_ess: float
+    min_support_coverage: float
+
+
+class OpeView(BaseModel):
+    """docs/16 ``GET /learning/ope``: the newest learning run's table. Before any run built one,
+    ``learning_run_id`` is null and there are no estimates."""
+
+    learning_run_id: UUID | None
+    computed_at: datetime | None
+    sessions: int = Field(description="labelled sessions read, newest first")
+    rounds: int = Field(description="first active probes evaluated")
+    left_out: int = Field(description="no propensity, not ended, or a label the posterior lacks")
+    rebuild_mismatch: int
+    estimates: list[OpeEstimateView]
+    pending_targets: list[str] = Field(description="targets this table does not have yet")
+    config: OpeConfigView | None
+
+
+@router.get("/learning/ope")
+def read_ope(request: Request, _viewer: Viewer) -> OpeView:
+    """docs/12 §3 (FR-LRN-03, #521): off-policy evaluation of the first active probe, for the
+    logged policy and each target, as the newest ``RUN_LEARNING`` computed it. The worker runs the
+    bootstrap; this only reads the stored table."""
+    with _platform(request).sessions() as session:
+        found = latest_ope(session)
+    if found is None:
+        return OpeView(
+            learning_run_id=None,
+            computed_at=None,
+            sessions=0,
+            rounds=0,
+            left_out=0,
+            rebuild_mismatch=0,
+            estimates=[],
+            pending_targets=[],
+            config=None,
+        )
+    return OpeView(
+        learning_run_id=found.learning_run_id, computed_at=found.created_at, **found.table
     )

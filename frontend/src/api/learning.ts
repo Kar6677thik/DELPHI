@@ -30,6 +30,23 @@ export function useTraceAnalytics(days: TraceWindow) {
   });
 }
 
+// ------------------------------------------------------- off-policy evaluation (docs/12 §3)
+
+/** `GET /learning/ope`: the newest learning run's OPE table (#521). */
+export type OpeView = Schemas['OpeView'];
+export type OpeEstimate = Schemas['OpeEstimateView'];
+
+/**
+ * The table a learning run built. It sits under the runs' key, so a run that ends (which builds
+ * a new table) refreshes it too.
+ */
+export function useOpe() {
+  return useQuery({
+    queryKey: [...LEARNING_QUERY_KEY, 'runs', 'ope'],
+    queryFn: () => getJson<OpeView>('/learning/ope'),
+  });
+}
+
 /** `GET /learning/probe-yield`: the daily yields and their drift alerts (docs/12 §5, #356). */
 export type ProbeYield = Schemas['ProbeYieldView'];
 

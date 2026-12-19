@@ -15,6 +15,7 @@ import { decisionText, humanise } from '../lib/format';
 import { useSeen } from '../lib/useSeen';
 import { DispositionPanel } from './DispositionPanel';
 import { PoliceAlertPanel } from './PoliceAlertPanel';
+import { StartChasePanel } from './StartChasePanel';
 
 /** The outreach call is recorded by the investigator, not fetched (docs/09 §3). */
 export const OUTREACH = 'CUSTOMER_OUTREACH_CALL';
@@ -163,6 +164,8 @@ function Console({
         </section>
 
         <DispositionPanel detail={detail} etag={etag} styles={styles} reload={reload} />
+
+        <StartChasePanel detail={detail} reload={reload} />
       </div>
     </TraceContext.Provider>
   );
