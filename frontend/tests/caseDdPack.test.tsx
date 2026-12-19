@@ -3,6 +3,7 @@ import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
 import { parseDdPack } from '../src/api/cases';
+import { invalidateFor } from '../src/lib/liveQueries';
 import { problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
 import { renderApp } from './renderApp';
@@ -76,6 +77,17 @@ describe('the case DD pack page (docs/18 §2, docs/09 §7)', () => {
       'href',
       `${URL}?format=html`,
     );
+  });
+
+  it.each(['chase.updated', 'chase.lien.updated'])('is read again on %s (#512)', async (event) => {
+    setMockSession('viewer');
+    let complete = true;
+    server.use(http.get(URL, () => HttpResponse.json(pack(complete))));
+    const { queryClient } = renderApp(`/cases/${CASE_ID}/dd-pack`);
+    expect(await screen.findByText(packStatus(`Case ${CASE_ID} · Complete`))).toBeVisible();
+    complete = false; // someone else started a chase of its payment
+    invalidateFor(queryClient, event);
+    expect(await screen.findByText(packStatus(`Case ${CASE_ID} · Incomplete`))).toBeVisible();
   });
 
   it('marks an incomplete pack and the required section that is missing', async () => {

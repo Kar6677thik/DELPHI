@@ -60,7 +60,7 @@ from delphi.learning.jobs import register_learning_jobs, restore_probe_yield_gau
 from delphi.llm.evaluation import CASES_FILE, load_cases, render_report, run_eval
 from delphi.llm.service import LlmService, primary_provider
 from delphi.navigator.api import OUTREACH as OUTREACH_SOURCE
-from delphi.navigator.api import request_evidence, sample_case_gauges
+from delphi.navigator.api import refresh_chased_cases, request_evidence, sample_case_gauges
 from delphi.navigator.campaign_store import Limits as CampaignLimits
 from delphi.navigator.jobs import register_navigator_jobs
 from delphi.navigator.reviews import SweepLimits
@@ -437,6 +437,8 @@ def worker_registry(
         retrace_batch=settings.chase_retrace_batch,
         retrace_max_per_run=settings.chase_retrace_max_per_run,
         candidates=chase_candidates_for(),
+        # docs/09 §7 (#512): a settled ticket or a closed chase changes its cases' DD packs.
+        on_changed=lambda ids: refresh_chased_cases(platform.sessions, ids, case_trail),
     )
     register_evaluation_jobs(
         registry,
