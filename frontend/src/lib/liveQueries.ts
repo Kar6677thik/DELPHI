@@ -21,9 +21,10 @@ export const LIVE_QUERIES: Readonly<Record<string, readonly QueryKey[]>> = {
   // A recompute (#107) changes a campaign and the campaign column of its cases.
   'campaign.updated': [CAMPAIGNS_ROOT_KEY, CASES_ROOT_KEY],
   'evidence.narrative_ready': [CASES_ROOT_KEY],
-  // A chase started anywhere also changes Admin's S-3 row ("Open the chase", #405 review).
-  'chase.updated': [CHASE_ROOT_KEY, STORY_STATE_KEY],
-  'chase.lien.updated': [CHASE_ROOT_KEY],
+  // A chase started anywhere also changes Admin's S-3 row ("Open the chase", #405 review), and
+  // section 7 of its cases' DD packs shows its liens and tickets (docs/09 §7, #512).
+  'chase.updated': [CHASE_ROOT_KEY, STORY_STATE_KEY, CASES_ROOT_KEY],
+  'chase.lien.updated': [CHASE_ROOT_KEY, CASES_ROOT_KEY],
   'guardian.session.updated': [GUARDIAN_QUERY_KEY],
   'guardian.session.decided': [GUARDIAN_QUERY_KEY, OVERVIEW_QUERY_KEY],
   'job.updated': [OVERVIEW_QUERY_KEY, ADMIN_QUERY_KEY, EVALUATION_QUERY_KEY],

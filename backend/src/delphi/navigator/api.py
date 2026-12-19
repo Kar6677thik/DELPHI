@@ -24,7 +24,7 @@ from delphi.navigator.console import (
     console,
     recommend,
 )
-from delphi.navigator.ddpack import GuardianTrail, InheritedTrail
+from delphi.navigator.ddpack import GuardianTrail, InheritedTrail, refresh_chased_cases
 from delphi.navigator.ddpack import build as build_case_dd_pack
 from delphi.navigator.ddpack import refresh_complete as refresh_dd_pack_complete
 from delphi.navigator.disposition import Disposition, dispose, vulnerable_payer
@@ -46,6 +46,7 @@ from delphi.navigator.police_alert import (
     act_on_alert,
     get_alert,
 )
+from delphi.navigator.reviews import open_manual_review
 from delphi.navigator.store import (
     HOLD_DECISIONS,
     CaseCursor,
@@ -125,9 +126,11 @@ __all__ = [
     "observed_sources",
     "open_case",
     "open_case_for_payment",
+    "open_manual_review",
     "recommend",
     "record_client_traces",
     "record_trace",
+    "refresh_chased_cases",
     "refresh_dd_pack_complete",
     "request_evidence",
     "request_simulated_outreach",

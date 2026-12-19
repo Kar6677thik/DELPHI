@@ -107,8 +107,8 @@ window's dates in IST:
 - the longest stalls, each linking to its case, and the median time to disposition by case type.
 
 A window with no investigator activity says so instead of showing empty tables. The api caches
-each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table and the probe
-yield chart are added as their endpoints land.
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table is
+added as its endpoint lands.
 
 **Learning runs (#520):** above the traces, `/learning` lists `GET /learning/runs`, newest first,
 20 at a time with "Load more runs". Each row has the date (IST), the version the run built on, its
@@ -126,6 +126,16 @@ candidate with its status now.
   decides whether a promotion needs an override reason (doc 12 §2): a `409 LEARNING_GUARD` shows
   its message and opens the reason field. Any other refusal shows its message, and the runs are
   read again.
+
+**Probe yield (#520):** below the runs, `/learning` draws `GET /learning/probe-yield` (doc 12 §5):
+one small line chart per source, its daily mean yield in bits over the window's UTC days. Sources
+degraded today come first, then those with an earlier alert. Each chart has its own scale from
+zero, since a source drifts against its own baseline. A day without completed runs is a gap. Each
+degraded day has a warning-coloured diamond (on the axis when the day had no runs), and a line of
+text says how many days were degraded
+and the last one's two means, so no alert is shown by colour alone. "Show the figures" lists every
+day's runs and yield. The charts take no keyboard focus; each is one `role="img"` with a summary.
+They load as their own chunk; if it can't load, only this section says so, with "Reload the page".
 
 **Typology Scout (#118 PR 3):**
 - `/scout` shows the unexplained items waiting (`GET /scout/queue`, counted up to one small page
@@ -199,7 +209,8 @@ countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_
 the leading hypothesis's display name (linking to `/cases/:id`, still a placeholder), type,
 protocol (a Coercion badge), the amount at stake (`MoneyText`) and status, with loading, empty
 and error states. `case.opened` and `case.updated` invalidate the `['cases']` queries
-(`lib/liveQueries.ts`, the first SSE → query-key map). Sorting controls, expected loss and
+(`lib/liveQueries.ts`, the first SSE → query-key map), and so do the chase's events, for the DD
+pack's liens and tickets (doc 09 §7). Sorting controls, expected loss and
 campaign arrive with the console and campaigns (#103, M5).
 
 **Campaigns (#107):** `/campaigns` lists the live campaigns from `GET /campaigns`, highest
@@ -224,7 +235,10 @@ the case's `recommended_decision` in its `risk_by_decision`, which the backend s
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and
 `/cases?campaign_id=` lists one campaign's cases (#107). The queue loads 50 at a time with
-"Load more", so every case of a large campaign can be reached. On both lists a failed "Load
+"Load more", so every case of a large campaign can be reached. With `case:write`,
+"Open an account review" opens a form (#518, `POST /cases`): the account's id and why it needs a
+review. Opening it goes to the new case's console. A refusal (an unknown or another bank's
+account, a review already open) shows its message and keeps what was typed. On both lists a failed "Load
 more" keeps the rows already loaded and shows the error beside the button, which stays to
 retry; only a failed first page replaces the list with the error. A polite live region
 announces the loaded count ("51 cases loaded, more to load.") without moving focus (#299).
