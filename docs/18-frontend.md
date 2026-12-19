@@ -209,7 +209,8 @@ countdown (it ticks, rounds up, and takes "SLA breached" from the server's `sla_
 the leading hypothesis's display name (linking to `/cases/:id`, still a placeholder), type,
 protocol (a Coercion badge), the amount at stake (`MoneyText`) and status, with loading, empty
 and error states. `case.opened` and `case.updated` invalidate the `['cases']` queries
-(`lib/liveQueries.ts`, the first SSE → query-key map). Sorting controls, expected loss and
+(`lib/liveQueries.ts`, the first SSE → query-key map), and so do the chase's events, for the DD
+pack's liens and tickets (doc 09 §7). Sorting controls, expected loss and
 campaign arrive with the console and campaigns (#103, M5).
 
 **Campaigns (#107):** `/campaigns` lists the live campaigns from `GET /campaigns`, highest
@@ -234,7 +235,10 @@ the case's `recommended_decision` in its `risk_by_decision`, which the backend s
 moment a case opens (#208), and "—" for a row without one. The "Campaign" column links a case
 to its campaign ("—" for none; the link's accessible name names the case), and
 `/cases?campaign_id=` lists one campaign's cases (#107). The queue loads 50 at a time with
-"Load more", so every case of a large campaign can be reached. On both lists a failed "Load
+"Load more", so every case of a large campaign can be reached. With `case:write`,
+"Open an account review" opens a form (#518, `POST /cases`): the account's id and why it needs a
+review. Opening it goes to the new case's console. A refusal (an unknown or another bank's
+account, a review already open) shows its message and keeps what was typed. On both lists a failed "Load
 more" keeps the rows already loaded and shows the error beside the button, which stays to
 retry; only a failed first page replaces the list with the error. A polite live region
 announces the loaded count ("51 cases loaded, more to load.") without moving focus (#299).
