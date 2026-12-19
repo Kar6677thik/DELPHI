@@ -2,7 +2,7 @@ import { screen, within } from '@testing-library/react';
 import { http, HttpResponse } from 'msw';
 import { describe, expect, it } from 'vitest';
 
-import type { TraceAnalytics } from '../src/api/learning';
+import type { OpeEstimate, OpeView, TraceAnalytics } from '../src/api/learning';
 import { heatmapGrid } from '../src/routes/LearningPage';
 import { MOCK_TRACE_ANALYTICS, problem, setMockSession } from './mocks/handlers';
 import { server } from './mocks/node';
@@ -198,5 +198,100 @@ describe('the Learning page (docs/18 §2, docs/12 §6)', () => {
     );
     renderApp('/learning');
     expect(await screen.findByText('Could not load the trace analytics')).toBeInTheDocument();
+  });
+});
+
+describe('off-policy evaluation (docs/12 §3, FR-LRN-03, #521)', () => {
+  const CONFIG = { bootstrap_resamples: 1000, min_ess: 30, min_support_coverage: 0.5 };
+  const row = (policy: string, extra: Partial<OpeEstimate>): OpeEstimate => ({
+    policy,
+    status: 'OK',
+    value: 0.678,
+    ci_low: 0.5,
+    ci_high: 0.81,
+    ess: 40,
+    n: 40,
+    support_gap: 0,
+    support_coverage: 1,
+    ...extra,
+  });
+  const TABLE: OpeView = {
+    learning_run_id: '01930000-0000-7000-8000-0000000000e1',
+    computed_at: '2026-12-01T06:30:00Z',
+    sessions: 43,
+    rounds: 40,
+    left_out: 2,
+    rebuild_mismatch: 1,
+    estimates: [
+      row('logged', {}),
+      row('myopic VoI greedy', { value: -0.25, ci_low: -0.4, ci_high: -0.1, ess: 36 }),
+      row('OTP-first (if eligible) else greedy', {
+        status: 'UNSUPPORTED',
+        value: null,
+        ci_low: null,
+        ci_high: null,
+        ess: 4,
+        support_gap: 36,
+        support_coverage: 0.1,
+      }),
+      row('uniform over E', {
+        status: 'INSUFFICIENT_DATA',
+        value: null,
+        ci_low: null,
+        ci_high: null,
+        ess: 5.3,
+      }),
+    ],
+    pending_targets: ['greedy under candidate KB'],
+    config: CONFIG,
+  };
+
+  it('shows each policy, with unsupported and insufficient rows saying so', async () => {
+    server.use(http.get('/api/v1/learning/ope', () => HttpResponse.json(TABLE)));
+    setMockSession('viewer');
+    renderApp('/learning');
+    const table = await screen.findByRole('table', {
+      name: 'Off-policy evaluation of the first active probe',
+    });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows.map((r) => within(r).getByRole('rowheader').textContent)).toEqual([
+      'Logged policy (what ran)',
+      'myopic VoI greedy',
+      'OTP-first (if eligible) else greedy',
+      'uniform over E',
+    ]);
+    expect(rows[0]).toHaveTextContent('+0.678 bits+0.500 bits to +0.810 bits40.0100%');
+    expect(rows[1]).toHaveTextContent('−0.250 bits');
+    expect(rows[2]).toHaveTextContent('Unsupported by logged data—4.010%');
+    expect(rows[3]).toHaveTextContent('Insufficient data (ESS 5.3, needs 30)—');
+    expect(screen.getByText(/from 40 labelled sessions’ first active probes/)).toHaveTextContent(
+      '2 left out',
+    );
+    expect(screen.getByText(/1 whose rebuilt exploration set disagreed/)).toBeInTheDocument();
+    expect(
+      screen.getByText('Not in this table yet: greedy under candidate KB.'),
+    ).toBeInTheDocument();
+  });
+
+  it('says when no learning run has built the table yet', async () => {
+    setMockSession('viewer');
+    renderApp('/learning');
+    expect(
+      await screen.findByText('No learning run has built this table yet. Each run builds it.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('table', { name: 'Off-policy evaluation of the first active probe' }),
+    ).not.toBeInTheDocument();
+  });
+
+  it('shows the problem when the table cannot load', async () => {
+    server.use(
+      http.get('/api/v1/learning/ope', ({ request }) =>
+        problem(404, 'Not Found', 'NOT_FOUND', 'No such route.', request.url),
+      ),
+    );
+    setMockSession('viewer');
+    renderApp('/learning');
+    expect(await screen.findByText('Could not load the off-policy evaluation')).toBeInTheDocument();
   });
 });

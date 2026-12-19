@@ -107,8 +107,16 @@ window's dates in IST:
 - the longest stalls, each linking to its case, and the median time to disposition by case type.
 
 A window with no investigator activity says so instead of showing empty tables. The api caches
-each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The OPE table and the probe
-yield chart are added as their endpoints land.
+each window for 60 s (doc 12 §6), so the page doesn't refetch sooner. The probe yield chart is
+added as its endpoint lands.
+
+**Off-policy evaluation (#521):** below the runs, `/learning` shows `GET /learning/ope`: one row
+per policy (the logged one first, as "Logged policy (what ran)"), with the estimated gain in bits,
+its 95% interval, the ESS and the support coverage. An UNSUPPORTED row reads "Unsupported by
+logged data" and an INSUFFICIENT_DATA row "Insufficient data (ESS x, needs the minimum)", with no
+interval (doc 12 §3). Under the table: which run built it (IST), how many rounds it read and left
+out, the rebuild mismatches, and the targets not in it yet. Before any run built one, the section
+says so. The query sits under the runs' key, so a run that ends refreshes it.
 
 **Learning runs (#520):** above the traces, `/learning` lists `GET /learning/runs`, newest first,
 20 at a time with "Load more runs". Each row has the date (IST), the version the run built on, its

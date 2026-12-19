@@ -73,6 +73,8 @@ from delphi.learning.dirichlet import (
     split_holdout,
     update,
 )
+from delphi.learning.ope import OpeConfig
+from delphi.learning.ope_report import ope_report
 from delphi.navigator.api import case_profile, current_outcomes_by_case, learnable_cases
 from delphi.platform.audit import ActorType, record
 from delphi.platform.clock import Clock
@@ -269,6 +271,28 @@ def list_learning_runs(
         )
         for r in rows
     ]
+
+
+@dataclass(frozen=True, slots=True)
+class OpeTable:
+    """The newest learning run's off-policy evaluation (docs/12 §3)."""
+
+    learning_run_id: UUID
+    created_at: datetime
+    table: dict[str, Any]
+
+
+def latest_ope(session: Session) -> OpeTable | None:
+    """The OPE table of the newest run that built one, reading only that part of its report;
+    None before any has."""
+    lr = learning_runs.c
+    row = session.execute(
+        select(lr.id, lr.created_at, lr.report["ope"].label("ope"))
+        .where(lr.report.has_key("ope"))
+        .order_by(lr.created_at.desc(), lr.id.desc())
+        .limit(1)
+    ).one_or_none()
+    return None if row is None else OpeTable(row.id, row.created_at, dict(row.ope))
 
 
 def lineage(session: Session, active: StoredVersion) -> list[int]:
@@ -508,6 +532,23 @@ def _scorer(
     return profile_for
 
 
+def _ope(
+    session: Session, config: OpeConfig, now: datetime, max_subjects: int, run_id: UUID
+) -> dict[str, Any]:
+    def labels_of(payment_ids: Sequence[UUID]) -> dict[UUID, str]:
+        found = _labels(session, [(PAYMENT, p) for p in payment_ids], known_by=now)
+        return {subject_id: hypothesis for (_t, subject_id), (hypothesis, _s) in found.items()}
+
+    return ope_report(
+        session,
+        config=config,
+        labels_of=labels_of,
+        known_by=now,
+        max_sessions=max_subjects,
+        seed=run_id.int % 2**32,  # the run's own: its CI can be recomputed
+    )
+
+
 def run_learning(
     session: Session,
     clock: Clock,
@@ -515,6 +556,7 @@ def run_learning(
     job_id: UUID | None,
     params: LearningParams,
     max_subjects: int,
+    ope: OpeConfig | None = None,
 ) -> dict[str, Any]:
     """docs/12 §2 in the caller's transaction, one run at a time (``LEARNING_RUN_LOCK_KEY``).
     Returns the ``learning_runs`` row's id and its report; stores a CANDIDATE version only if
@@ -549,6 +591,8 @@ def run_learning(
     candidate_loss = log_loss(held, _scorer(learned.kb, profile_key))
     run_id = uuid7(unix_ms=int(clock.now().timestamp() * 1000))
     report: dict[str, Any] = {
+        # docs/12 §3 (#521): built here, in the worker, so no request runs the bootstrap.
+        **({"ope": _ope(session, ope, now, max_subjects, run_id)} if ope is not None else {}),
         "subjects": learned.subjects,
         "observations": learned.observations,
         "held_out": len(held),

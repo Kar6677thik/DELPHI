@@ -254,11 +254,14 @@ def logged_probe(
     """A ``probe_runs`` row (as a mapping of its columns) and the session's label, as one OPE
     round. ``tier_rank`` and ``epsilon`` come from the session's pinned KB profile.
 
-    The stored nets are rounded to the paise, so the E_i and a* rebuilt from them can differ from
-    the planner's (a net of −0.4 is stored as 0; 100.6 and 99.5 become a tie). The row is checked
-    against its own log: a GREEDY row's action must be the rebuilt a*, and the logged propensity
-    must be ``(1 − ε)·[a = a*] + ε / |E|``. A row that disagrees raises
-    ``RebuildMismatchError``; ``collect_rounds`` leaves it out and counts it."""
+    A run since migration 0036 stores the planner's own E (``exploration_set``, #319), which is
+    used as it is: its logged propensity must be ``ε / |E|`` or ``1 − ε + ε / |E|`` (the greedy
+    choice). An older run's E is rebuilt from its candidates, whose stored nets are rounded to
+    the paise, so the E_i and a* rebuilt from them can differ from the planner's (a net of −0.4 is
+    stored as 0; 100.6 and 99.5 become a tie). Such a row is checked against its own log: a
+    GREEDY row's action must be the rebuilt a*, and the logged propensity must be
+    ``(1 − ε)·[a = a*] + ε / |E|``. A row that disagrees raises ``RebuildMismatchError``;
+    ``collect_rounds`` leaves it out and counts it."""
     if run.get("propensity") is None:
         raise OpeInputError(f"session {session_id}: the first active probe has no propensity")
     status = run.get("status")
@@ -278,6 +281,9 @@ def logged_probe(
         for c in run["candidates"]
     )
     action, propensity = str(run["probe_key"]), float(run["propensity"])
+    stored = run.get("exploration_set")
+    if stored is not None:
+        return _logged(session_id, run, label, candidates, _stored_pool(session_id, run, epsilon))
     pool = exploration_set(candidates)
     greedy = greedy_action_of(candidates)
     if run.get("selected_by") == "GREEDY" and action != greedy:
@@ -294,10 +300,36 @@ def logged_probe(
             f"session {session_id}: logged propensity {propensity}, rebuilt {expected}"
             f" over E = {pool}"
         )
+    return _logged(session_id, run, label, candidates, pool)
+
+
+def _stored_pool(session_id: UUID, run: Mapping[str, Any], epsilon: float) -> tuple[str, ...]:
+    """The planner's E as the run stored it, checked against the run's own propensity."""
+    pool = tuple(sorted(str(k) for k in run["exploration_set"]))
+    action, propensity = str(run["probe_key"]), float(run["propensity"])
+    if not pool or action not in pool:
+        raise RebuildMismatchError(f"session {session_id}: {action} is not in the stored E {pool}")
+    explored = epsilon / len(pool)
+    if all(
+        abs(propensity - p) > PROPENSITY_TOLERANCE for p in (explored, 1.0 - epsilon + explored)
+    ):
+        raise RebuildMismatchError(
+            f"session {session_id}: logged propensity {propensity} over the stored E = {pool}"
+        )
+    return pool
+
+
+def _logged(
+    session_id: UUID,
+    run: Mapping[str, Any],
+    label: str,
+    candidates: tuple[LoggedCandidate, ...],
+    pool: tuple[str, ...],
+) -> LoggedProbe:
     return LoggedProbe(
         session_id=session_id,
-        action=action,
-        propensity=propensity,
+        action=str(run["probe_key"]),
+        propensity=float(run["propensity"]),
         exploration_set=pool,
         candidates=candidates,
         reward=true_gain(run["posterior_before"], run["posterior_after"], label),

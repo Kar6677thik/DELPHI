@@ -21,8 +21,10 @@ from delphi.learning.probe_yield import ProbeYield, degraded_alert, probe_yield,
 from delphi.learning.promotion import promote_learning_candidate
 from delphi.learning.run import (
     LearningRunSummary,
+    OpeTable,
     StoredLearningRun,
     get_learning_run,
+    latest_ope,
     list_learning_runs,
     request_learning_run,
 )
@@ -39,6 +41,7 @@ __all__ = [
     "OpeEstimate",
     "OpeInputError",
     "OpeStatus",
+    "OpeTable",
     "Policy",
     "ProbeYield",
     "StoredLearningRun",
@@ -46,6 +49,7 @@ __all__ = [
     "evaluate",
     "first_choice",
     "get_learning_run",
+    "latest_ope",
     "list_learning_runs",
     "logged_probe",
     "myopic_greedy",
