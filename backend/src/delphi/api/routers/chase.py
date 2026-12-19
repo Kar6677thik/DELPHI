@@ -60,7 +60,8 @@ from delphi.chase.api import (
     release_lien,
 )
 from delphi.kb.store import StoredVersion, get_version
-from delphi.platform.errors import NotFoundError
+from delphi.navigator.api import chase_source
+from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
 from delphi.platform.wiring import Platform
 from delphi.sim.api import hold_off_reset, refuse_during_reset
 
@@ -75,6 +76,9 @@ class StartChase(BaseModel):
 
     complaint_id: UUID | None = None
     payment_ids: list[UUID] = Field(default_factory=list, max_length=50)
+    # docs/10 §1 "Manual" (#519): a disposed RELEASE case whose payment was executed. Its payment
+    # is chased; any other case is a 409. Give one of the three.
+    case_id: UUID | None = None
 
 
 class ApproveLiens(BaseModel):
@@ -286,18 +290,27 @@ def start_chase(
     key: IdempotencyKey,
     request: Request,
 ) -> JSONResponse:
-    """docs/10 §1: trace a complaint's (or the payments') money; 422 if nothing executed."""
+    """docs/10 §1: trace a complaint's (or the payments', or a released case's payment's)
+    money; 422 if nothing executed, 409 for a case that can't start a chase."""
     platform = _platform(request)
     source = _source(request)
+    if body.case_id is not None and (body.complaint_id is not None or body.payment_ids):
+        raise DelphiError(
+            "Give a case_id, a complaint_id or payment_ids, only one.",
+            code=ProblemCode.VALIDATION_FAILED,
+        )
 
     def run(session: Session) -> tuple[int, Any]:
         hold_off_reset(session)  # first: a reset and a chase write would deadlock (#393)
         refuse_during_reset(session)
+        payment_ids = (
+            [chase_source(session, body.case_id)] if body.case_id is not None else body.payment_ids
+        )
         op_id = create_operation(
             session,
             platform.clock,
             complaint_id=body.complaint_id,
-            payment_ids=body.payment_ids,
+            payment_ids=payment_ids,
             created_by=principal.user_id,
             source=source,
             lock_timeout_ms=platform.settings.chase_start_lock_timeout_ms,

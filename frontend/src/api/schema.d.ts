@@ -793,7 +793,8 @@ export interface paths {
         put?: never;
         /**
          * Start Chase
-         * @description docs/10 §1: trace a complaint's (or the payments') money; 422 if nothing executed.
+         * @description docs/10 §1: trace a complaint's (or the payments', or a released case's payment's)
+         *     money; 422 if nothing executed, 409 for a case that can't start a chase.
          */
         post: operations["start_chase_api_v1_chase_operations_post"];
         delete?: never;
@@ -1807,6 +1808,8 @@ export interface components {
             /** Evidence Records */
             evidence_records: components["schemas"]["EvidenceRecordView"][];
             police_alert: components["schemas"]["PoliceAlertView"] | null;
+            /** Subject Payment Status */
+            subject_payment_status: string | null;
         };
         /** CasePage */
         CasePage: {
@@ -3708,6 +3711,8 @@ export interface components {
             complaint_id?: string | null;
             /** Payment Ids */
             payment_ids?: string[];
+            /** Case Id */
+            case_id?: string | null;
         };
         /**
          * StartSessionRequest

@@ -246,6 +246,11 @@ announces the loaded count ("51 cases loaded, more to load.") without moving foc
   a typology (the case's fraud hypotheses, most likely first, then FRAUD_OTHER). Confidence is
   1–5, and an override needs a rationale of at least 20 characters.
 
+**Start chase (#519).** A disposed `RELEASE` case whose `subject_payment_status` is `EXECUTED`
+shows "Start chase" to a user with `chase:write` (doc 10 §1 "Manual"). It asks for confirmation,
+then posts `POST /chase/operations {case_id}` and opens `/chase/:id`. A 409 shows its message and
+reloads the case. No other case shows the button.
+
 Without `case:write`, the fetch buttons are disabled and the disposition form is replaced by a
 note. Every POST sends a fresh `Idempotency-Key`; the disposition sends the ETag the console was
 showing as `If-Match`. On 412 the panel shows "This case changed — reload" with the fields that
