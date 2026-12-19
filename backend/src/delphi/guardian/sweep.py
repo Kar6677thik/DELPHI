@@ -30,6 +30,7 @@ from uuid import UUID
 from sqlalchemy import DateTime, and_, cast, exists, func, literal, or_, select
 from sqlalchemy.orm import Session, sessionmaker
 
+from delphi.guardian.counting import count_ended
 from delphi.guardian.service import COOLING_OFF_KEY, DONE, GuardianService
 from delphi.guardian.store import ProbeRunStatus, SessionStatus
 from delphi.guardian.tables import guardian_sessions, probe_runs
@@ -152,7 +153,9 @@ class SessionTimeoutSweepJob:
                 grace=config.grace,
                 statement_timeout_ms=config.statement_timeout_ms,
             )
-            ended += record is not None
+            if record is not None:  # it decided the session: no runner will count it (#550)
+                count_ended(self.sessions, record)
+                ended += 1
         return {"found": len(found), "ended": ended}
 
 

@@ -32,7 +32,9 @@ scraper the owner runs. If none runs, the in-app metrics pages cover the busines
   inside a step, since a step may run in a pool process that nobody scrapes (ADR-0016); the
   planner's time comes back with the step's result. A session is counted when it ends, with
   decision `NONE` if the customer cancelled it, and its probe runs are counted then, by their
-  final status.
+  final status. A session that `SESSION_TIMEOUT_SWEEP` ends (doc 08 §2) is counted by the worker
+  that ran the sweep; a runner that later finds it ended so leaves it uncounted, so no session is
+  counted twice (#550).
 - **Sampled by the worker (#526):** `delphi_cases_open`, `delphi_case_sla_breached` and
   `delphi_kb_active_version`, every `DELPHI_METRICS_SAMPLE_INTERVAL_S` (15), each statement cut
   off after `DELPHI_METRICS_SAMPLE_STATEMENT_TIMEOUT_MS` (2000). They are sampled on a thread of
