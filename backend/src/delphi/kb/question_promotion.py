@@ -3,7 +3,8 @@
 A batch may skip shadow because it changes no belief: it only adds wordings, each one approved by
 an FDE. The guard checks exactly that, against the stored versions rather than how the batch
 was made: the version differs from its parent only in variants added to existing questions, and
-each added variant is one a review approved, word for word.
+each added variant is one a review approved, word for word, and the version passes every KB rule
+(``validate_kb``), as ``approve_batch`` checked when it made the version (#551).
 
 The stale-parent rule is checked first, under the lifecycle lock. Sessions pin the ACTIVE
 version when they start (docs/08 §2), so the next session can serve the new variants; a running
@@ -34,6 +35,7 @@ from delphi.kb.question_variants import (
     question_variants,
 )
 from delphi.kb.store import KbStatus, StoredVersion, get_version
+from delphi.kb.validate import validate_kb
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, ProblemCode
 
@@ -78,11 +80,12 @@ def promote_question_batch(
     *,
     by: UUID,
     model_hypotheses: ModelHypotheses,
+    classifiers: frozenset[str],
 ) -> StoredVersion | None:
     """CANDIDATE → ACTIVE for a question-bank batch's version: 409 ``KB_STALE_PARENT`` once its
     parent is no longer ACTIVE, then 422 ``KB_VALIDATION_FAILED`` unless it only adds variants a
-    review approved. None when no batch made the version, or when it is no longer CANDIDATE: the
-    caller promotes it the usual way."""
+    review approved and passes every KB rule. None when no batch made the version, or when it is
+    no longer CANDIDATE: the caller promotes it the usual way."""
     lifecycle_lock(session)
     version = get_version(session, version_id)
     if version is None or version.status is not KbStatus.CANDIDATE or version.parent_id is None:
@@ -115,6 +118,9 @@ def promote_question_batch(
     )
     if in_version != approved or in_version.total() != len(added):
         raise _refused(version_id, "its added variants are not exactly the ones approved for it")
+    issues = validate_kb(version.kb, classifiers)
+    if issues:  # such as a variant_id used twice (QUESTION_VARIANT_DUPLICATE_ID)
+        raise _refused(version_id, "it breaks a KB rule: " + "; ".join(map(str, issues[:5])))
     return activate_candidate(
         session,
         clock,

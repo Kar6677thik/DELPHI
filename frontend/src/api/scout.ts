@@ -10,6 +10,7 @@ import type {
   QueueItem,
   RunRequested,
   ScoutQueue,
+  ShadowReport,
 } from './types';
 
 /** The Scout pages' queries share this key, so runs, edits and backtests refresh them. */
@@ -57,6 +58,21 @@ export function useDraft(id: string) {
     queryFn: () => getJson<DraftView>(`/typology-drafts/${encodeURIComponent(id)}`),
     refetchInterval: (query) =>
       query.state.data && LIVE_DRAFT.has(query.state.data.status) ? DRAFT_POLL_MS : false,
+  });
+}
+
+/**
+ * `GET /typology-drafts/{id}/shadow-report` (docs/11 §5, #525): how the draft's shadow version
+ * compares with ACTIVE so far, and the sessions a promotion needs. Read while the draft has a
+ * shadow version, on the draft's own poll.
+ */
+export function useShadowReport(id: string, shadowVersionId: number | null) {
+  return useQuery({
+    queryKey: [...SCOUT_QUERY_KEY, 'draft', id, 'shadow-report', shadowVersionId],
+    enabled: shadowVersionId !== null,
+    queryFn: () =>
+      getJson<ShadowReport>(`/typology-drafts/${encodeURIComponent(id)}/shadow-report`),
+    refetchInterval: DRAFT_POLL_MS,
   });
 }
 

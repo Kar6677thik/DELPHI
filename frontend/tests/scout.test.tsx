@@ -105,6 +105,29 @@ const QUEUE_ITEMS = [1, 2, 3].map((n) => ({
 }));
 const FIRST_ITEM = '01930000-0000-7000-8000-00000000a001';
 
+/** docs/11 §5: KB version 7's shadow so far, 12 of the 200 sessions a promotion needs. */
+const SHADOW_REPORT = {
+  kb_version_id: 7,
+  status: 'SHADOW',
+  evaluations: 15,
+  evaluations_by_subject: { GUARDIAN_SESSION: 12, CASE: 3 },
+  agreeing: 13,
+  agreement_rate: 13 / 15,
+  new_hypotheses: ['APP_COLLECT_NEW_PAYEE'],
+  attributed_to_new: 4,
+  disagreements: [
+    {
+      subject_type: 'GUARDIAN_SESSION',
+      subject_id: '01930000-0000-7000-8000-0000000000f1',
+      shadow_decision: 'HOLD_FOR_REVIEW',
+      would_select_first: 'COLLECT_INTENT_CHECK',
+      at: '2026-11-26T10:00:00Z',
+    },
+  ],
+  shadow_only_sources: [] as string[],
+  minimum_sessions: 200 as number | null,
+};
+
 interface Seen {
   patches: { ifMatch: string | null; body: unknown }[];
   runs: number;
@@ -125,6 +148,7 @@ function serve(current: DraftView = draft()): Seen {
       return HttpResponse.json({ job_id: crypto.randomUUID(), created: true }, { status: 202 });
     }),
     http.get('/api/v1/typology-drafts/:id', () => HttpResponse.json(current)),
+    http.get('/api/v1/typology-drafts/:id/shadow-report', () => HttpResponse.json(SHADOW_REPORT)),
     http.patch('/api/v1/typology-drafts/:id', async ({ request }) => {
       const body = await request.json();
       seen.patches.push({ ifMatch: request.headers.get('If-Match'), body });
@@ -178,7 +202,10 @@ function serve(current: DraftView = draft()): Seen {
         activated_at: null,
         content_sha256: 'abc',
         content: {
-          hypotheses: {},
+          hypotheses: {
+            GENUINE: { likelihoods: { COLLECT_INTENT_CHECK: { probs: [0.02, 0.98], ess: 20 } } },
+            ATO: { likelihoods: { COLLECT_INTENT_CHECK: { probs: [0.02, 0.98], ess: 20 } } },
+          },
           sources: {
             CALL_STATUS: {
               kind: 'PROBE',
@@ -187,9 +214,19 @@ function serve(current: DraftView = draft()): Seen {
               outcomes: ['NO_CALL', 'ON_CALL_UNKNOWN_NUMBER'],
               description: '',
               question: false,
+              enabled: true,
+            },
+            COLLECT_INTENT_CHECK: {
+              kind: 'PROBE',
+              mode: 'ACTIVE',
+              friction_tier: 'LOW',
+              outcomes: ['EXPECTS_TO_RECEIVE', 'UNDERSTANDS_PAYING'],
+              description: '',
+              question: true,
+              enabled: false,
             },
           },
-          source_order: ['CALL_STATUS'],
+          source_order: ['CALL_STATUS', 'COLLECT_INTENT_CHECK'],
           config: {
             elicitation: { default_ess: 20, confidence_ess: { LOW: 12, MEDIUM: 24, HIGH: 60 } },
             scout: { lookback_days: 21 },
@@ -1032,6 +1069,166 @@ describe('the typology draft editor', () => {
     );
     renderApp(`/scout/drafts/${DRAFT_ID}`);
     expect(await screen.findByRole('alert')).toHaveTextContent('No typology draft.');
+  });
+
+  it("enables a disabled source with a row of its own, and saves every hypothesis's row (#525)", async () => {
+    const seen = serve();
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const enable = await screen.findByRole('checkbox', {
+      name: 'Enable Collect intent check in this draft',
+    });
+    expect(screen.queryByRole('group', { name: 'Collect intent check' })).toBeNull();
+    await user.click(enable);
+    // Its row joins the likelihood rows, from even odds, worth what the KB's rows are.
+    const row = await screen.findByRole('group', { name: 'Collect intent check' });
+    const receive = within(row).getByLabelText('Expects to receive');
+    await user.clear(receive);
+    await user.type(receive, '9');
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText('Saved as revision 3.')).toBeVisible();
+    expect(seen.patches[0]?.body).toMatchObject({
+      likelihoods: { COLLECT_INTENT_CHECK: { probs: [0.9, 0.1], ess: 20 } },
+      enabled_sources: {
+        COLLECT_INTENT_CHECK: {
+          GENUINE: { probs: [0.02, 0.98], ess: 20 },
+          ATO: { probs: [0.02, 0.98], ess: 20 },
+          APP_COLLECT_NEW_PAYEE: { probs: [0.9, 0.1], ess: 20 },
+        },
+      },
+    });
+  });
+
+  it('keeps a source switched on through a 412, until the reload discards it (#525)', async () => {
+    serve();
+    server.use(
+      http.patch('/api/v1/typology-drafts/:id', ({ request }) =>
+        problem(412, 'Precondition Failed', 'VERSION_CONFLICT', 'Stale ETag.', request.url),
+      ),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const enable = await screen.findByRole('checkbox', {
+      name: 'Enable Collect intent check in this draft',
+    });
+    await user.click(enable);
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText(/Someone saved this draft after you started/)).toBeVisible();
+    expect(enable).toBeChecked();
+    expect(screen.getByRole('group', { name: 'Collect intent check' })).toBeVisible();
+    await user.click(
+      screen.getByRole('button', { name: 'Reload the draft (discards your edits)' }),
+    );
+    expect(enable).not.toBeChecked();
+    expect(screen.queryByRole('group', { name: 'Collect intent check' })).toBeNull();
+  });
+
+  it('shows a stored enabled source checked, with its own row, and switches it off (#525)', async () => {
+    const own = { probs: [0.7, 0.3], ess: 24 };
+    const seen = serve(
+      draft({
+        spec: {
+          ...draft().spec,
+          // The enabled source's row wins over the cluster's (docs/11 §3).
+          likelihoods: {
+            CALL_STATUS: { probs: [0.25, 0.75], ess: 16 },
+            COLLECT_INTENT_CHECK: { probs: [0.5, 0.5], ess: 3 },
+          },
+          enabled_sources: {
+            COLLECT_INTENT_CHECK: {
+              GENUINE: { probs: [0.02, 0.98], ess: 20 },
+              ATO: { probs: [0.02, 0.98], ess: 20 },
+              APP_COLLECT_NEW_PAYEE: own,
+            },
+          },
+        },
+      }),
+    );
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const enable = await screen.findByRole('checkbox', {
+      name: 'Enable Collect intent check in this draft',
+    });
+    expect(enable).toBeChecked();
+    const row = screen.getByRole('group', { name: 'Collect intent check' });
+    expect(within(row).getByText('70%')).toBeVisible();
+    await user.click(enable);
+    await user.click(screen.getByRole('button', { name: 'Save as revision 3' }));
+    expect(await screen.findByText('Saved as revision 3.')).toBeVisible();
+    expect(seen.patches[0]?.body).toMatchObject({ enabled_sources: {} });
+  });
+
+  it('shows how far the shadow has got against the promotion minimum (#525)', async () => {
+    serve(shadowed());
+    const { user } = renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const progress = await screen.findByRole('group', { name: 'Shadow progress' });
+    expect(progress).toHaveTextContent(
+      "12 of 200 Guardian sessions evaluated in shadow (and 3 case updates, which don't count). 188 more before it can be promoted.",
+    );
+    const bar = within(progress).getByRole('progressbar', {
+      name: 'Shadow sessions against the minimum',
+    });
+    expect(bar).toHaveAttribute('value', '12');
+    expect(bar).toHaveAttribute('max', '200');
+    expect(within(progress).getByText('87%')).toBeVisible(); // 13 of 15 agree
+    expect(within(progress).getByText('4')).toBeVisible(); // explained by the new typology
+    expect(within(progress).getByText('2')).toBeVisible(); // decided differently
+    await user.click(within(progress).getByText('The latest 1 decided differently'));
+    expect(
+      within(progress).getByText(
+        /the shadow would hold for review, asking Collect intent check first/,
+      ),
+    ).toBeVisible();
+  });
+
+  it('says when the shadow has enough, and names sources never asked yet (#525)', async () => {
+    serve(shadowed());
+    server.use(
+      http.get('/api/v1/typology-drafts/:id/shadow-report', () =>
+        HttpResponse.json({
+          ...SHADOW_REPORT,
+          evaluations_by_subject: { GUARDIAN_SESSION: 10 },
+          minimum_sessions: 10, // DEMO mode's minimum
+          disagreements: [],
+          shadow_only_sources: ['COLLECT_INTENT_CHECK'],
+        }),
+      ),
+    );
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const progress = await screen.findByRole('group', { name: 'Shadow progress' });
+    expect(progress).toHaveTextContent(
+      '10 of 10 Guardian sessions evaluated in shadow. Enough to promote.',
+    );
+    expect(progress).toHaveTextContent(
+      'Enabled only in the shadow, so never asked yet: Collect intent check.',
+    );
+    expect(within(progress).queryByText(/decided differently$/)).toBeNull();
+  });
+
+  it("says when the shadow report can't be read (#525)", async () => {
+    serve(shadowed());
+    server.use(
+      http.get('/api/v1/typology-drafts/:id/shadow-report', ({ request }) =>
+        problem(404, 'Not Found', 'NOT_FOUND', 'No such draft.', request.url),
+      ),
+    );
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    const section = await screen.findByRole('region', { name: 'Shadow and promotion' });
+    expect(await within(section).findByRole('alert')).toHaveTextContent(
+      'Could not load the shadow report',
+    );
+  });
+
+  it('reads no shadow report for a draft never in shadow (#525)', async () => {
+    serve();
+    let asked = 0;
+    server.use(
+      http.get('/api/v1/typology-drafts/:id/shadow-report', () => {
+        asked += 1;
+        return HttpResponse.json(SHADOW_REPORT);
+      }),
+    );
+    renderApp(`/scout/drafts/${DRAFT_ID}`);
+    await screen.findByRole('region', { name: 'Shadow and promotion' });
+    expect(screen.queryByRole('group', { name: 'Shadow progress' })).toBeNull();
+    expect(asked).toBe(0);
   });
 });
 
