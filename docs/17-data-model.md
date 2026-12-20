@@ -339,7 +339,10 @@ dataset writes, 47 loading KB v1, 48 storing a sensing model artifact, 49 label 
 `RUN_EVALUATION` (doc 22); 59 the KB lifecycle: entering shadow, promotion and rollback (doc 07
 §1, #119); 60 queuing `RUN_LEARNING` and 61 a learning run (doc 12 §2, #120); 62 a `SIM_TICK`'s
 transfers (doc 10 §5, #323); 66 the chase API writes, taken shared, against the demo reset,
-which takes it exclusively (doc 14 §10, #393). Verifying a
+which takes it exclusively (doc 14 §10, #393); class 65 for a chase start's lock on its complaint
+`(65, hashtext(complaint_id))` (doc 10 §1, #408) and class 69 for its locks on its payments
+`(69, hashtext(payment_id))` (#559), taken after 66, the complaint's first, then the payments' in id
+order. Verifying a
 window checks that its first entry links to the entry just before the window (or to the genesis
 hash), so a deleted or edited earlier entry is caught too. `GET
 /admin/audit/verify?from=&to=` recomputes the chain. The DD pack verifies the entries for its

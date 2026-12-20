@@ -32,7 +32,20 @@ looks, so two starts at once make one chase. It waits for that lock at most
 `Retry-After`: the start it waited for is still tracing, and a retry finds its chase. So starts
 queued behind a slow trace don't hold the pool's connections (#442 review). The start reads the
 clock after the lock, so one that waited for a start that rolled back traces the visibility
-window as it is then. A start from payment ids has no such limit.
+window as it is then.
+
+A payment is in at most one OPEN chase (#559). A start from payment ids, from a case or from a
+complaint is refused with `409 INVALID_STATE_TRANSITION` when any payment it would chase is
+already in an OPEN chase's `source_payment_ids`, naming that operation and the payment. A start
+with several payments of which only some are already chased is refused whole, not narrowed to the
+rest: the investigator sees the overlap and decides, and one money trail is never split across two
+chases by a partial start. Once that chase is CLOSED, the payment can be chased again. After the
+complaint's lock, the start takes a lock on each payment it names (`PAYMENT_CHASE_LOCK_CLASS`), in
+payment id order so two starts over overlapping payments can't deadlock, then looks: two starts
+over one payment make one chase. Each of these locks is waited for under the same
+`DELPHI_CHASE_START_LOCK_TIMEOUT_MS`, with the same retryable 409. Unlike the complaint rule, the
+database does not hold this one: an exclusion constraint on overlapping `uuid[]` arrays needs an
+extension, so the lock and the check are the rule.
 
 The database holds the rule too (#449): the partial unique `chase_operations_one_open_idx` on
 `complaint_id` where `status = 'OPEN'` (migration 0033). So it holds across api versions: an api

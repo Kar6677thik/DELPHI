@@ -49,7 +49,11 @@ from delphi.platform.errors import (
 )
 from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
-from delphi.platform.locks import COMPLAINT_CHASE_LOCK_CLASS, LIEN_ACCOUNT_LOCK_CLASS
+from delphi.platform.locks import (
+    COMPLAINT_CHASE_LOCK_CLASS,
+    LIEN_ACCOUNT_LOCK_CLASS,
+    PAYMENT_CHASE_LOCK_CLASS,
+)
 from delphi.sim import api as bank
 
 PAISE_PER_INR = 100
@@ -282,37 +286,72 @@ def visibility_lag(session: Session, kb: KnowledgeBase) -> float:
     return lags.eval if dataset is not None and dataset.profile == EVAL_PROFILE else lags.demo
 
 
+def _lock_starts(
+    session: Session, lock_class: int, ids: Sequence[UUID], what: str, lock_timeout_ms: int | None
+) -> None:
+    """Take a start's two-key lock on each id, in id order so two starts locking overlapping ids
+    cannot deadlock; held until the transaction ends. Each lock is waited for at most
+    ``lock_timeout_ms`` (None: no bound), then the start answers 409 with Retry-After: the start
+    it waited for is still tracing, and a retry then finds its chase. The bound covers only these
+    locks: the setting goes back to its default once they are held."""
+    if lock_timeout_ms is not None:
+        session.execute(text(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"))
+    for held in sorted(set(ids), key=str):
+        try:
+            session.execute(
+                select(
+                    func.pg_advisory_xact_lock(lock_class, func.hashtext(cast(literal(held), Text)))
+                )
+            )
+        except OperationalError as e:
+            if getattr(e.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
+                raise
+            assert lock_timeout_ms is not None  # only a lock_timeout raises it here
+            raise InvalidStateTransitionError(
+                f"Another start for {what} {held} is still running: try again shortly.",
+                headers={"Retry-After": str(math.ceil(lock_timeout_ms / _MS_PER_S))},
+            ) from e
+    if lock_timeout_ms is not None:
+        session.execute(text("SET LOCAL lock_timeout TO DEFAULT"))
+
+
 def _refuse_a_second_open_chase(
     session: Session, complaint_id: UUID, lock_timeout_ms: int | None
 ) -> None:
     """409 when the complaint already has an OPEN chase (#408, docs/10 §1). Under the
-    complaint's lock, held until the transaction ends: two starts at once see each other. A
-    start waits at most ``lock_timeout_ms`` for it (None: no bound), then answers 409 with
-    Retry-After: the start it waited for is still tracing, and a retry then finds its chase.
-    The bound covers only this lock: the setting goes back to its default once it is held."""
-    if lock_timeout_ms is not None:
-        session.execute(text(f"SET LOCAL lock_timeout = {int(lock_timeout_ms)}"))
-    try:
-        session.execute(
-            select(
-                func.pg_advisory_xact_lock(
-                    COMPLAINT_CHASE_LOCK_CLASS, func.hashtext(cast(literal(complaint_id), Text))
-                )
-            )
-        )
-    except OperationalError as e:
-        if getattr(e.orig, "sqlstate", None) != LOCK_NOT_AVAILABLE:
-            raise
-        assert lock_timeout_ms is not None  # only a lock_timeout raises it here
-        raise InvalidStateTransitionError(
-            f"Another start for complaint {complaint_id} is still running: try again shortly.",
-            headers={"Retry-After": str(math.ceil(lock_timeout_ms / _MS_PER_S))},
-        ) from e
-    if lock_timeout_ms is not None:
-        session.execute(text("SET LOCAL lock_timeout TO DEFAULT"))
+    complaint's lock (``_lock_starts``): two starts at once see each other."""
+    _lock_starts(session, COMPLAINT_CHASE_LOCK_CLASS, [complaint_id], "complaint", lock_timeout_ms)
     found = _open_chase(session, complaint_id)
     if found is not None:
         raise _already_open(complaint_id, found)
+
+
+def _refuse_a_payment_already_chased(
+    session: Session, payment_ids: Sequence[UUID], lock_timeout_ms: int | None
+) -> None:
+    """409 when any of the payments is in an OPEN chase's ``source_payment_ids`` (#559, docs/10
+    §1): the whole start is refused, even if only some of them are. Under each payment's lock
+    (``_lock_starts``), taken after the complaint's: two starts over one payment see each other.
+    The database has no backstop here, unlike the complaint rule's partial unique (#449): an
+    exclusion constraint on overlapping arrays needs an extension (btree_gist and intarray do not
+    cover uuid[]), so the lock and this check are the rule."""
+    _lock_starts(session, PAYMENT_CHASE_LOCK_CLASS, payment_ids, "payment", lock_timeout_ms)
+    o = chase_operations.c
+    rows = session.execute(
+        select(o.id, o.source_payment_ids)
+        .where(o.status == "OPEN", o.source_payment_ids.overlap(list(payment_ids)))
+        .order_by(o.created_at, o.id)
+    ).all()
+    if not rows:
+        return
+    asked = set(payment_ids)
+    chased = sorted({p for r in rows for p in r.source_payment_ids if p in asked}, key=str)
+    payments = ", ".join(str(p) for p in chased)
+    operations = ", ".join(str(r.id) for r in rows)
+    raise InvalidStateTransitionError(
+        f"Already in an open chase: payment {payments} (operation {operations}). Close it before"
+        " starting another; a start is refused whole when any of its payments is in one."
+    )
 
 
 def _open_chase(session: Session, complaint_id: UUID) -> UUID | None:
@@ -353,9 +392,11 @@ def create_operation(
 ) -> UUID:
     """docs/10 §1: an operation from a complaint (its payments) or from payment ids, traced and
     with its candidates stored. Only executed payments carry money; none is a 422. A start from
-    a complaint waits at most ``lock_timeout_ms`` behind another start for it (the api passes
-    ``chase_start_lock_timeout_ms``; None waits as long as it takes). ``case_id`` is the case a
-    manual start came from (its payment is ``payment_ids``), recorded in the audit entry."""
+    a complaint, or over a payment, waits at most ``lock_timeout_ms`` behind another start for
+    it (the api passes ``chase_start_lock_timeout_ms``; None waits as long as it takes). A
+    complaint, and each payment, has at most one OPEN chase (#408, #559): a start that would make
+    a second is a 409. ``case_id`` is the case a manual start came from (its payment is
+    ``payment_ids``), recorded in the audit entry."""
     if (complaint_id is None) == (not payment_ids):
         raise DelphiError(
             "Give a complaint_id or payment_ids, not both.", code=ProblemCode.VALIDATION_FAILED
@@ -366,10 +407,11 @@ def create_operation(
     kb = version.kb
     if complaint_id is not None:
         _refuse_a_second_open_chase(session, complaint_id, lock_timeout_ms)
-    # After the lock (#408): a start that waited for one that rolled back traces the
+    ids, complained_at = _sources(session, complaint_id, payment_ids)
+    _refuse_a_payment_already_chased(session, ids, lock_timeout_ms)
+    # After the locks (#408, #559): a start that waited for one that rolled back traces the
     # visibility window as it is now, not as it was when it began waiting.
     now = clock.now()
-    ids, complained_at = _sources(session, complaint_id, payment_ids)
     bound_trace(session)
     sources, moves = load_trace_inputs(
         session.connection(),
