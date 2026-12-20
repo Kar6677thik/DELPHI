@@ -28,6 +28,9 @@ LIEN_ACCOUNT_LOCK_CLASS = 52
 # One per complaint while a chase is started from it, so two starts can't both find it without
 # an open chase (#408).
 COMPLAINT_CHASE_LOCK_CLASS = 65
+# One per payment while a chase is started over it, so two starts can't both find it in no open
+# chase (#559). Taken after the complaint's, in payment id order.
+PAYMENT_CHASE_LOCK_CLASS = 69
 SCOUT_RUN_LOCK_KEY = 55  # one RUN_SCOUT at a time (docs/11 §2)
 CHASE_RETRACE_LOCK_KEY = 56  # one CHASE_RETRACE re-trace batch at a time (docs/10 §5 step 5)
 BACKTEST_LOCK_KEY = 57  # one RUN_BACKTEST replay at a time (docs/11 §4)
@@ -44,6 +47,7 @@ PROBE_YIELD_LOCK_KEY = 64  # PROBE_YIELD_DAILY: one refresh of probe_yield_daily
 CHASE_WRITE_LOCK_KEY = 66
 BACKGROUND_PRUNE_LOCK_KEY = 67  # BACKGROUND_PRUNE: one prune of old background sessions at a time
 STORY_S4_LOCK_KEY = 68  # DEMO_STORY S4: one step at a time; the victims once per seed (docs/14 §10)
+# 69 is the payment-chase class (#559).
 
 ALL_LOCK_KEYS: dict[str, int] = {
     "audit": AUDIT_LOCK_KEY,

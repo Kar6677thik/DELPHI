@@ -117,7 +117,8 @@ def test_money_already_under_a_lien_is_not_counted_again(
 ) -> None:
     """docs/10 §4: lien_amount = min(T_now, headroom). Once a first operation's lien holds the
     mule's whole balance, a second operation over the same money has nothing left to recover:
-    ERV 0, only the wrongful cost, so the candidate is not recommended."""
+    ERV 0, only the wrongful cost, so the candidate is not recommended. The first is closed
+    before (a payment is in one OPEN chase at most, #559); its lien stays PLACED."""
     client, _ = writer
     mule = _account(env, "DLPH", 0)
     source = _pay(env, _account(env, "DLPH", 100_000, customer=True), mule, 40_000, minutes=50)
@@ -129,6 +130,7 @@ def test_money_already_under_a_lien_is_not_counted_again(
         client, f"/chase/operations/{first['id']}/liens", {"candidate_ids": [candidate["id"]]}
     )
     assert approved.status_code == 200, approved.text
+    assert _post(client, f"/chase/operations/{first['id']}/close", {}).status_code == 200
 
     second = _post(client, "/chase/operations", {"payment_ids": [str(source)]}).json()
     [again] = second["candidates"]

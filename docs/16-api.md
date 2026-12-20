@@ -126,7 +126,11 @@ it changed. The Chase actions take no `If-Match`: lien approval is guarded by `I
 and release and close by the lien's or the operation's state. A start from a complaint that
 already has an OPEN chase answers 409 `INVALID_STATE_TRANSITION` (#408, doc 10 §1); so does one
 that waits longer than `DELPHI_CHASE_START_LOCK_TIMEOUT_MS` (2000) behind another start for the
-same complaint, with `Retry-After`. While a demo reset is queued or
+same complaint, with `Retry-After`. So does any start (`complaint_id`, `payment_ids` or `case_id`)
+when a payment it would chase is already in an OPEN chase, naming that operation and the payment:
+the whole start is refused, even when only some of its `payment_ids` are (#559, doc 10 §1); and
+one that waits longer than that timeout behind another start over the same payment, with
+`Retry-After`. While a demo reset is queued or
 running, the four writes answer 409 `INVALID_STATE_TRANSITION` to a new request (#393, doc 14
 §10). One that arrives while the reset holds its locks waits for it first (lock 66, doc 17 §4),
 then checks: 409 if the job is still marked running, or it runs as usual if the job has

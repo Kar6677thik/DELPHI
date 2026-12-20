@@ -305,9 +305,10 @@ def test_liens_from_two_operations_stay_within_the_balance(
     writer: tuple[TestClient, Principal],  # noqa: F811
 ) -> None:
     """FR-CHS-05 across operations (#250 review): two operations trace the same ₹40,000 to a
-    mule holding ₹40,000 (a complaint and a payment-id operation over one payment, say). Each
-    alone would lien min(taint, balance) = ₹40,000, ₹80,000 in all; the second gets only what
-    the first left, nothing here."""
+    mule holding ₹40,000 (one closed with its lien still PLACED, then a new one over the same
+    payment: a payment is in one OPEN chase at most, #559). Each alone would lien
+    min(taint, balance) = ₹40,000, ₹80,000 in all; the second gets only what the first left,
+    nothing here."""
     client, _ = writer
     mule = _account(env, "DLPH", 0)
     source = _pay(env, _account(env, "DLPH", 100_000, customer=True), mule, 40_000, minutes=50)
@@ -322,6 +323,7 @@ def test_liens_from_two_operations_stay_within_the_balance(
         assert view.headers["ETag"] == f'"{view.json()["version"]}"'
         [lien] = view.json()["liens"]
         placed.append((lien["status"], lien["amount_paise"]))
+        assert _post(client, f"/chase/operations/{op['id']}/close", {}).status_code == 200
     assert placed == [("PLACED", 40_000 * INR), ("FAILED_FUNDS_MOVED", 0)]
 
 
