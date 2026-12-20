@@ -533,7 +533,13 @@ def _scorer(
 
 
 def _ope(
-    session: Session, config: OpeConfig, now: datetime, max_subjects: int, run_id: UUID
+    session: Session,
+    config: OpeConfig,
+    now: datetime,
+    max_subjects: int,
+    run_id: UUID,
+    *,
+    candidate: KnowledgeBase,
 ) -> dict[str, Any]:
     def labels_of(payment_ids: Sequence[UUID]) -> dict[UUID, str]:
         found = _labels(session, [(PAYMENT, p) for p in payment_ids], known_by=now)
@@ -546,6 +552,7 @@ def _ope(
         known_by=now,
         max_sessions=max_subjects,
         seed=run_id.int % 2**32,  # the run's own: its CI can be recomputed
+        candidate=candidate,  # docs/12 §3: "greedy under candidate KB" re-plans with it
     )
 
 
@@ -592,7 +599,11 @@ def run_learning(
     run_id = uuid7(unix_ms=int(clock.now().timestamp() * 1000))
     report: dict[str, Any] = {
         # docs/12 §3 (#521): built here, in the worker, so no request runs the bootstrap.
-        **({"ope": _ope(session, ope, now, max_subjects, run_id)} if ope is not None else {}),
+        **(
+            {"ope": _ope(session, ope, now, max_subjects, run_id, candidate=learned.kb)}
+            if ope is not None
+            else {}
+        ),
         "subjects": learned.subjects,
         "observations": learned.observations,
         "held_out": len(held),

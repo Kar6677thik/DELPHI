@@ -354,6 +354,10 @@ class FirstActiveProbe:
     kb_version_id: int
     payment_id: UUID
     run: Mapping[str, Any]
+    # What the planner's losses read (docs/06 §5), so a learning run can re-plan the context
+    # with its candidate KB (#521). The payer's vulnerability is read as it is now.
+    amount_paise: int | None = None
+    vulnerable: bool | None = None
 
 
 #: The ``probe_runs`` columns ``delphi.learning.ope.logged_probe`` reads.
@@ -377,6 +381,7 @@ def first_active_probes(
     A session that ran no active probe is left out; the run's status and propensity are the
     caller's to check (docs/12 §3)."""
     g, pr, lb = guardian_sessions.c, probe_runs.c, labels.c
+    p, a, c = bank.payments.c, bank.accounts.c, bank.customers.c
     first = (
         select(pr.session_id, func.min(pr.seq).label("seq"))
         .where(pr.mode == "ACTIVE")
@@ -388,10 +393,15 @@ def first_active_probes(
             g.id,
             g.kb_version_id,
             g.payment_id,
-            *(pr[c] for c in OPE_RUN_COLUMNS),
+            p.amount_paise,
+            c.is_vulnerable,
+            *(pr[col] for col in OPE_RUN_COLUMNS),
         )
         .join(first, first.c.session_id == g.id)
         .join(probe_runs, and_(pr.session_id == g.id, pr.seq == first.c.seq))
+        .outerjoin(bank.payments, p.id == g.payment_id)
+        .outerjoin(bank.accounts, a.id == p.payer_account_id)
+        .outerjoin(bank.customers, c.id == a.customer_id)
         .where(
             g.status == SessionStatus.DECIDED.value,
             g.decided_at.is_not(None),
@@ -407,7 +417,12 @@ def first_active_probes(
     )
     return [
         FirstActiveProbe(
-            r.id, r.kb_version_id, r.payment_id, {c: r._mapping[c] for c in OPE_RUN_COLUMNS}
+            r.id,
+            r.kb_version_id,
+            r.payment_id,
+            {col: r._mapping[col] for col in OPE_RUN_COLUMNS},
+            amount_paise=r.amount_paise,
+            vulnerable=r.is_vulnerable,
         )
         for r in conn.execute(query)
     ]
