@@ -55,7 +55,7 @@ fails → `TemplateLlm`. The stored record says which provider produced the text
 | max_tokens | 1,024 (narratives, descriptions), 4,096 (question variants) |
 | Budget guard | `DELPHI_LLM_DAILY_TOKEN_BUDGET` (default 2,000,000 input+output tokens per UTC day), tracked in `llm_calls`. Above it → BUDGET_EXCEEDED → template. Every purpose draws on this one allowance: question-variant drafting (`POST /question-bank/generate`) too, so once enough drafting in a day reaches the budget, the calls whose budget check comes after that use their templates, evidence narratives and case summaries included (#372). What the model wrote before, and a call already past its check, keep the model's text. Once the budget is reached, question-variant drafting makes no drafts (it has no template, §1: the job ends with none drafted), where the other purposes fall back to their templates (#451). Drafting is an FDE's action, a few calls a day, so it has no allowance of its own |
 | Kill switch | `DELPHI_LLM_PROVIDER=template` |
-| Secret | `ANTHROPIC_API_KEY` from the k8s Secret `delphi-app`. Never logged |
+| Secret | `ANTHROPIC_API_KEY` from the k8s Secret `delphi-worker`: only the worker calls the model. Never logged |
 
 The model id is configuration, so a later change to the Sonnet/Haiku tier for cost is a config
 change. The owner decides that.
