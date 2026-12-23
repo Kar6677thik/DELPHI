@@ -22,7 +22,8 @@ with simulated adapters (hexagonal, EFG §5).
 
 ```
                        ┌──────────────────────────┐
-  Judges / guests ───► │                          │ ──► Anthropic Claude API (narratives, translations)
+  Judges / guests ───► │                          │ ──► Claude, through the AICredits gateway
+                       │                          │     (narratives, translations; ADR-0021)
   Investigators   ───► │   DELPHI (web app)       │
   FDE engineers   ───► │                          │ ◄── (simulated, in-process) bank core, behavioural SDK,
   Presenter       ───► │                          │      telco call status, I4C registry, DoT FRI,
