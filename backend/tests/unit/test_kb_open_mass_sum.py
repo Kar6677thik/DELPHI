@@ -57,7 +57,7 @@ def test_a_profile_not_given_or_unknown_is_not_checked(kb: KnowledgeBase) -> Non
 
 def test_classes_of_reads_a_prior_blob_without_its_booster() -> None:
     blob = io.BytesIO()
-    joblib.dump({"format": 2, "booster": "not a model", "classes": ["GENUINE", "ATO"]}, blob)
+    joblib.dump({"format": 3, "booster": "not a model", "classes": ["GENUINE", "ATO"]}, blob)
     assert PriorModel.classes_of(blob.getvalue()) == ("GENUINE", "ATO")
     unknown = io.BytesIO()
     joblib.dump({"format": 99, "classes": []}, unknown)

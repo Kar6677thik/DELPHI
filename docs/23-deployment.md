@@ -53,7 +53,7 @@ deploy/README.md                   # the bootstrap runbook (§6)
 
 - Stage 1 `node:22-alpine` (pinned digest): `pnpm install --frozen-lockfile`, `pnpm build` →
   `frontend/dist`.
-- Stage 2 `python:3.12-slim` (pinned digest): install `libgomp1` (LightGBM), copy `uv`,
+- Stage 2 `python:3.12-slim` (pinned digest): install `libgomp1` (XGBoost), copy `uv`,
   `uv sync --frozen --no-dev` (then remove `uv`), copy `backend/src`, `backend/migrations`, `kb/`
   and `frontend/dist`. The repo layout is kept under `/app` (`/app/backend`, `/app/kb`,
   `/app/frontend/dist`), so the code finds migrations, the KB and the built SPA at the same
@@ -444,7 +444,7 @@ and the run summary shows its digest.
 |---|---|
 | Deploy run fails at migrate | The run prints the Job's logs. Nothing was rolled out. Fix forward with a new PR, or redeploy the previous digest |
 | Rollout timed out | The run already undid it. Check pod events (image pull, probes, OOM) as the operator |
-| Bad release that passed | Actions → Deploy with **action = rollback** (back to the previous release), or **redeploy** a known-good digest from an earlier run's summary. Migrations are expand/contract, so rolling the code back is safe |
+| Bad release that passed | Actions → Deploy with **action = rollback** (back to the previous release), or **redeploy** a known-good digest from an earlier run's summary. Migrations are expand/contract, so rolling the code back is safe. Rolling back past ADR-0020 also needs a retrain (`POST /admin/sensing/train`): the older code can't read XGBoost models |
 | verify timed out, pods healthy | The tunnel or DNS: ask the operator to check the host tunnel service and its rule for the name |
 | Server rebooted | Pods restart on their own. Startup probes allow a cold start; the worker reclaims expired job leases |
 | Jobs stuck | Admin → Jobs; jobs whose `locked_until` has passed are reclaimed automatically; retry failed ones |

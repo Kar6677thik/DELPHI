@@ -9,7 +9,8 @@ one, and decides what becomes ACTIVE:
   previous one stays ACTIVE;
 - the gate failed and none exists (the first training): it is activated anyway with
   ``gate_passed = false``, because the demo must always have a model; ``/status`` reports it so
-  the Overview page shows "sensing below quality gate".
+  the Overview page shows "sensing below quality gate". An ACTIVE artifact in an obsolete format
+  (``obsolete_artifacts``) counts as none: nothing can score with it.
 
 An activation must keep the ACTIVE KB valid: under the sensing models ACTIVE once it lands, the
 KB-only typologies' open_mass_share values must still sum to at most 0.9 (docs/06 §11, #464).
@@ -25,7 +26,7 @@ Reading a blob checks its SHA-256, so an edited row is refused instead of unpick
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Callable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import StrEnum
@@ -60,7 +61,9 @@ from delphi.platform.events import EventType, publish
 from delphi.platform.ids import uuid7
 from delphi.platform.locks import MODEL_ARTIFACT_LOCK_KEY
 from delphi.platform.logging import get_logger
+from delphi.sensing.boosting import ObsoleteArtifactError
 from delphi.sensing.config import load_sensing_config
+from delphi.sensing.mule import MuleModel
 from delphi.sensing.prior import PriorModel
 
 log = get_logger(__name__)
@@ -182,7 +185,7 @@ def store_artifact(
         session.execute(select(func.max(a.version)).where(a.kind == model.kind.value)).scalar_one()
         or 0
     ) + 1
-    activate = model.gate_passed or current is None
+    activate = model.gate_passed or current is None or model.kind in obsolete_artifacts(session)
     if activate:
         _check_open_mass(session, model)
     if activate and current is not None:
@@ -249,6 +252,28 @@ def active_artifact_ids(conn: Connection | Session) -> dict[ArtifactKind, UUID]:
     a = model_artifacts.c
     rows = conn.execute(select(a.kind, a.id).where(a.status == ArtifactStatus.ACTIVE.value)).all()
     return {ArtifactKind(r.kind): r.id for r in rows}
+
+
+_READERS: Mapping[ArtifactKind, Callable[[bytes], object]] = {
+    ArtifactKind.PRIOR: PriorModel.from_bytes,
+    ArtifactKind.MULE: MuleModel.from_bytes,
+}
+
+
+def obsolete_artifacts(conn: Connection | Session) -> dict[ArtifactKind, StoredArtifact]:
+    """The ACTIVE artifacts stored in a format this version no longer scores with (ADR-0020), so
+    their kinds need a retrain. A blob that is damaged instead is not one of them."""
+    found: dict[ArtifactKind, StoredArtifact] = {}
+    for kind, artifact in active_artifacts(conn).items():
+        if (read := _READERS.get(kind)) is None:
+            continue
+        try:
+            read(load_blob(conn, artifact.id))
+        except ObsoleteArtifactError:
+            found[kind] = artifact
+        except Exception as exc:  # a bad checksum, or anything unpickling garbage can raise
+            log.error("sensing.artifact_unreadable", artifact=str(artifact.id), exc_info=exc)
+    return found
 
 
 def artifacts_of_job(

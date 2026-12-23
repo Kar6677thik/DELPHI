@@ -130,7 +130,7 @@ def test_the_sweep_without_a_mule_model_scores_nothing(
         result = sweep_mule_scores(app, FixedClock(T0), EVERY_ACCOUNT)
     finally:
         app.dispose()
-    assert result["scored"] == 0 and result["skipped"] == "no ACTIVE MULE model"
+    assert result["scored"] == 0 and result["skipped"] == "no usable ACTIVE MULE model"
 
 
 # ---------------------------------------------------------------- on demand

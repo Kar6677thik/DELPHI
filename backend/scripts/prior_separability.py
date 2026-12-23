@@ -7,7 +7,7 @@ matured window, docs/13 §4), then reports, on the test split:
 - the prior's macro AUC, per-class AUC and ECE (docs/13 §4's gate: macro AUC ≥ 0.85);
 - each feature's single-feature AUC, fraud class against GENUINE (max(AUC, 1 − AUC)): #166's
   target (docs/14 §1) is none above 0.90 on `eval`; the macro AUC is reported, not gated;
-- LightGBM gain shares;
+- XGBoost gain shares;
 - per-scenario medians of the timing and account-age features (ground truth joined here only,
   for analysis: this script is a development tool, not application code).
 
@@ -36,6 +36,7 @@ from tests.integration._db import engine_as, upgrade
 from delphi.kb.loader import load_and_validate
 from delphi.platform.settings import sqlalchemy_url
 from delphi.probes.registry import CLASSIFIER_NAMES
+from delphi.sensing.boosting import total_gain, tree_contributions
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.features import prior_feature_names, to_us
 from delphi.sensing.offline import OfflineHistories, load_bank_frames
@@ -178,17 +179,16 @@ def analyse(profile: str, leave_out: tuple[str, ...] = ()) -> dict[str, Any]:  #
         if c != "GENUINE"
     }
 
-    gain = model.booster.feature_importance(importance_type="gain")
+    gain = total_gain(model.booster, names)
     gain_share = sorted(
-        ((f, round(float(g / gain.sum()), 3)) for f, g in zip(names, gain, strict=True)),
+        ((f, round(g / sum(gain.values()), 3)) for f, g in gain.items()),
         key=lambda t: -t[1],
     )[:8]
 
     # What the model combines: for each fraud class, the features whose contribution to that
     # class's raw score most separates its rows from GENUINE payments to new payees (the
     # genuine payments that look most like fraud).
-    contrib = model.booster.predict(test_split.features, pred_contrib=True)
-    width = len(names) + 1
+    contrib = tree_contributions(model.booster, test_split.features)
     new_genuine = (test_split.labels == 0) & (
         test_split.features[:, names.index("is_new_payee")] > 0
     )
@@ -197,7 +197,7 @@ def analyse(profile: str, leave_out: tuple[str, ...] = ()) -> dict[str, Any]:  #
         rows = test_split.labels == c_index
         if c == "GENUINE" or not rows.any() or not new_genuine.any():
             continue
-        block = contrib[:, c_index * width : c_index * width + len(names)]
+        block = contrib[:, c_index, : len(names)]
         gap = block[rows].mean(axis=0) - block[new_genuine].mean(axis=0)
         contrib_gap[c] = sorted(
             ((f, round(float(g), 2)) for f, g in zip(names, gap, strict=True)), key=lambda t: -t[1]
