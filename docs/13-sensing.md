@@ -340,7 +340,10 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   nothing. When the worker starts, it queues one `TRAIN_SENSING` for them (key
   `TRAIN_SENSING:obsolete-<artifact ids>`, so a restart does not queue another), with the seed's
   cutoff if the old models used it, else the time it runs. Until that job finishes, PRIOR raises
-  `NOT_INITIALISED`, the mule score is the 0.10 fallback, and the sweep skips. A model that
+  `NOT_INITIALISED`, the mule score is the 0.10 fallback, the sweep skips, and `GET /status` counts
+  the kind as not ready. If the job finishes without replacing them (it failed, or the kind is in
+  its `not_trained`), it is not run again: each worker start logs
+  `sensing.retrain_left_obsolete_models`, and a manual retrain is the fix (doc 23 §9). A model that
   replaces an obsolete one is activated even below its gate, as the first of its kind is.
 - **Retraining with a promoted typology:** if the ACTIVE KB has typologies that are not model
   classes and have ≥ 50 labels, the retrain adds them as classes. The KB does not change: class

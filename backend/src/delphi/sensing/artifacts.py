@@ -49,6 +49,7 @@ from sqlalchemy import (
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from delphi.kb.lifecycle import lifecycle_lock
@@ -260,20 +261,37 @@ _READERS: Mapping[ArtifactKind, Callable[[bytes], object]] = {
 }
 
 
+# Whether an artifact is obsolete, by its id. A stored blob never changes and neither does this
+# version's reader, so each is read once per process: ``/status`` and every feature endpoint ask.
+_obsolete_by_id: dict[UUID, bool] = {}
+
+
 def obsolete_artifacts(conn: Connection | Session) -> dict[ArtifactKind, StoredArtifact]:
     """The ACTIVE artifacts stored in a format this version no longer scores with (ADR-0020), so
     their kinds need a retrain. A blob that is damaged instead is not one of them."""
-    found: dict[ArtifactKind, StoredArtifact] = {}
-    for kind, artifact in active_artifacts(conn).items():
-        if (read := _READERS.get(kind)) is None:
-            continue
-        try:
-            read(load_blob(conn, artifact.id))
-        except ObsoleteArtifactError:
-            found[kind] = artifact
-        except Exception as exc:  # a bad checksum, or anything unpickling garbage can raise
-            log.error("sensing.artifact_unreadable", artifact=str(artifact.id), exc_info=exc)
-    return found
+    return {
+        kind: artifact
+        for kind, artifact in active_artifacts(conn).items()
+        if _is_obsolete(conn, artifact)
+    }
+
+
+def _is_obsolete(conn: Connection | Session, artifact: StoredArtifact) -> bool:
+    if (read := _READERS.get(artifact.kind)) is None:
+        return False
+    if (known := _obsolete_by_id.get(artifact.id)) is not None:
+        return known
+    obsolete = False
+    try:
+        read(load_blob(conn, artifact.id))
+    except ObsoleteArtifactError:
+        obsolete = True
+    except SQLAlchemyError:
+        raise  # the database, not the blob: nothing to remember
+    except Exception as exc:  # a bad checksum, or anything unpickling garbage can raise
+        log.error("sensing.artifact_unreadable", artifact=str(artifact.id), exc_info=exc)
+    _obsolete_by_id[artifact.id] = obsolete
+    return obsolete
 
 
 def artifacts_of_job(

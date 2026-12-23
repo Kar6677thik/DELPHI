@@ -14,13 +14,14 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import IntegrityError
+from structlog.testing import capture_logs
 
 from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
 from delphi.platform.errors import DelphiError, ProblemCode
-from delphi.platform.jobs import JobContext, JobQueue, JobType, enqueue
+from delphi.platform.jobs import JobContext, JobQueue, JobStatus, JobType, enqueue
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs, outbox_events, users
 from delphi.platform.wiring import Platform
@@ -356,6 +357,33 @@ def test_a_worker_retrains_obsolete_models_once(env: Env) -> None:
     assert _start_worker(env)
     assert not _start_worker(env)  # a restart finds the same artifacts and the same job
     assert _training_jobs(env) == [{"dataset_id": str(dataset), "cutoff": "history_end"}]
+
+
+@pytest.mark.parametrize("status", [JobStatus.FAILED, JobStatus.SUCCEEDED])
+def test_a_retrain_that_left_the_old_models_is_reported_at_every_start(
+    env: Env, status: JobStatus
+) -> None:
+    """A FAILED job, or one that finished without a PRIOR (``not_trained``), is not run again:
+    the worker says so instead of claiming it queued a retrain."""
+    env.add_dataset()
+    env.store(_lightgbm(ArtifactKind.PRIOR))
+    with capture_logs() as first:
+        assert _start_worker(env)
+    assert [e["event"] for e in first] == ["sensing.retrain_queued"]
+    with capture_logs() as waiting:
+        assert not _start_worker(env)  # still QUEUED: nothing new to say
+    assert waiting == []
+    with env.platform.sessions.begin() as s:
+        s.execute(
+            update(jobs)
+            .where(jobs.c.type == JobType.TRAIN_SENSING.value)
+            .values(status=status.value, finished_at=T0)
+        )
+    with capture_logs() as after:
+        assert not _start_worker(env)
+    [entry] = after
+    assert (entry["event"], entry["log_level"]) == ("sensing.retrain_left_obsolete_models", "error")
+    assert entry["kinds"] == ["PRIOR"] and entry["status"] == status.value
 
 
 def test_a_model_trained_after_the_history_is_replaced_on_every_label_known(env: Env) -> None:

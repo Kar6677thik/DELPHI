@@ -66,9 +66,12 @@ waiving the advisory.
   and within 0.0002 of the best on `eval`; at 20 the scorer learns nothing on `demo`.
 - Training the prior on `eval` takes about half as long (98 s against 199 s).
 - **Deploying this has a gap.** From the api's rollout until the retrain finishes, a payment that
-  needs a model gets `NOT_INITIALISED` (503) and the mule score is the 0.10 fallback. Deploy it
-  outside a demo.
+  needs a model gets `NOT_INITIALISED` (503), the mule score is the 0.10 fallback, and `GET /status`
+  says the models are not ready. Deploy it outside a demo. If the retrain fails, a manual one is
+  needed (docs/23 §9).
 - **Rolling back past this release needs a retrain too** (docs/23 §9): the older code can't read
   XGBoost blobs.
+- **pip-audit matches by name,** so an advisory filed against `xgboost` would miss `xgboost-cpu`. CI
+  audits `xgboost` at the `xgboost-cpu` version as well.
 - A stored model is still trusted input: the SHA-256 check stays, and blobs are loaded only from
   `model_artifacts`.

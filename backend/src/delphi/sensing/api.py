@@ -18,7 +18,15 @@ from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, InvalidStateTransitionError, ProblemCode
-from delphi.platform.jobs import Enqueued, JobRecord, JobStatus, JobType, enqueue, list_jobs
+from delphi.platform.jobs import (
+    Enqueued,
+    JobRecord,
+    JobStatus,
+    JobType,
+    enqueue,
+    get_job,
+    list_jobs,
+)
 from delphi.platform.logging import get_logger
 from delphi.platform.tables import jobs
 from delphi.sensing.artifacts import (
@@ -109,7 +117,9 @@ def retrain_obsolete(session: Session, clock: Clock) -> Enqueued | None:
 
     Models that learned what the seed's history knew are replaced by models that do too; any
     later cutoff becomes the time the job runs, as for a manual retrain. ``None`` when nothing is
-    obsolete, or when training cannot be queued (a job is already queued, or no dataset)."""
+    obsolete, or when training cannot be queued (a job is already queued, or no dataset). A
+    retrain that finished without replacing them is not run again: it logs an error, because only
+    a manual retrain helps then (docs/23 §9)."""
     obsolete = obsolete_artifacts(session)
     if not obsolete:
         return None
@@ -129,9 +139,16 @@ def retrain_obsolete(session: Session, clock: Clock) -> Enqueued | None:
     except DelphiError as exc:
         log.warning("sensing.retrain_not_queued", reason=exc.detail)
         return None
-    log.warning(
-        "sensing.retrain_queued", kinds=sorted(k.value for k in obsolete), job=str(queued.job_id)
-    )
+    about = {"kinds": sorted(k.value for k in obsolete), "job": str(queued.job_id)}
+    if queued.created:
+        log.warning("sensing.retrain_queued", **about)
+    elif (job := get_job(session, queued.job_id)) is not None and job.status not in _ACTIVE:
+        log.error(
+            "sensing.retrain_left_obsolete_models",
+            **about,
+            status=job.status,
+            fix="POST /admin/sensing/train (docs/23 §9)",
+        )
     return queued
 
 
@@ -143,10 +160,17 @@ class Initialisation:
     dataset_ready: bool
     active: dict[ArtifactKind, StoredArtifact]
     seed_job: JobRecord | None
+    # ACTIVE, but in a format this version cannot score with (ADR-0020): not ready.
+    obsolete: frozenset[ArtifactKind] = frozenset()
+
+    @property
+    def missing_models(self) -> list[ArtifactKind]:
+        """The kinds with no ACTIVE model that can score."""
+        return [k for k in ArtifactKind if k not in self.active or k in self.obsolete]
 
     @property
     def models_ready(self) -> bool:
-        return set(self.active) == set(ArtifactKind)
+        return not self.missing_models
 
     @property
     def below_gate(self) -> list[ArtifactKind]:
@@ -165,6 +189,7 @@ def initialisation(session: Session) -> Initialisation:
         dataset_ready=dataset_ready,
         active=active_artifacts(session),
         seed_job=latest[0] if latest else None,
+        obsolete=frozenset(obsolete_artifacts(session)),
     )
 
 
