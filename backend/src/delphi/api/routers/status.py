@@ -72,7 +72,7 @@ def require_initialised(request: Request) -> None:
         state = initialisation(session)
     if not state.ready:
         missing = [] if state.dataset_ready else ["dataset"]
-        missing += [k.value for k in ArtifactKind if k not in state.active]
+        missing += [k.value for k in state.missing_models]
         raise DelphiError(
             f"DELPHI is still initialising (waiting for: {', '.join(missing)}).",
             code=ProblemCode.NOT_INITIALISED,

@@ -9,7 +9,6 @@ dependencies = [
   "argon2-cffi>=23.1",
   "fastapi>=0.167.0",
   "jinja2>=3.1",
-  "lightgbm>=4.5",
   "numpy>=2.5.5",
   "pandas>=3.1.2",
   "prometheus-client>=0.21",
@@ -21,6 +20,8 @@ dependencies = [
   "sqlalchemy>=2.1.10",
   "structlog>=24.4",
   "uvicorn>=0.56.0",
+  "xgboost>=3.5.0 ; sys_platform == 'darwin'",
+  "xgboost-cpu>=3.5.0 ; sys_platform != 'darwin'",
 ]
 
 [project.scripts]

@@ -3,25 +3,29 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable, Iterator
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
+import joblib
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine, func, select, text, update
 from sqlalchemy.exc import IntegrityError
+from structlog.testing import capture_logs
 
 from delphi.api.app import create_app
 from delphi.api.security import Permission, Principal, current_principal
 from delphi.platform.clock import FixedClock
 from delphi.platform.db import make_session_factory, migration_head
 from delphi.platform.errors import DelphiError, ProblemCode
-from delphi.platform.jobs import JobContext, JobQueue, JobType, enqueue
+from delphi.platform.jobs import JobContext, JobQueue, JobStatus, JobType, enqueue
 from delphi.platform.settings import Settings
 from delphi.platform.tables import jobs, outbox_events, users
 from delphi.platform.wiring import Platform
+from delphi.sensing.api import retrain_obsolete
 from delphi.sensing.artifacts import (
     ArtifactIntegrityError,
     ArtifactKind,
@@ -35,11 +39,13 @@ from delphi.sensing.artifacts import (
 from delphi.sensing.jobs import LeaseLostError, NoDatasetError, TrainingRequest, TrainSensingJob
 from delphi.sensing.trainers import train_prior_artifact
 from delphi.sim.catalog import READY, datasets
+from delphi.sim.generator_config import load_generator_config
 
 from ._db import MIGRATIONS_DIR, engine_as, upgrade
 
 T0 = datetime(2026, 11, 11, 6, 0, tzinfo=UTC)
 CUTOFF = T0 - timedelta(days=60)
+HISTORY_END = load_generator_config().fixed_history_end  # the `test` profile's
 ADMIN = Principal(UUID(int=10), frozenset(Permission))
 BROWSER = {"X-Delphi-Csrf": "1", "Origin": "http://testserver"}
 
@@ -135,6 +141,15 @@ def env(create_database: Callable[[], str]) -> Iterator[Env]:
     app.dependency_overrides[current_principal] = lambda: ADMIN
     yield Env(platform, clock, TestClient(app, headers=BROWSER))
     engine.dispose()
+
+
+def _lightgbm(kind: ArtifactKind) -> TrainedModel:
+    """An artifact stored before XGBoost replaced LightGBM (ADR-0020)."""
+    blob = io.BytesIO()
+    payload = {"format": 2 if kind is ArtifactKind.PRIOR else 1, "classes": ["GENUINE", "ATO"]}
+    joblib.dump(payload, blob)
+    model = _model(kind, passed=True, blob=blob.getvalue())
+    return replace(model, training_cutoff=HISTORY_END)
 
 
 # ------------------------------------------------------------------------------ gate rules
@@ -309,3 +324,85 @@ def test_a_kind_with_nothing_to_train_is_recorded_not_retried(env: Env) -> None:
         ArtifactKind.ANOMALY
     ]
     assert result["cutoff"] == T0.isoformat()  # not the seed's: the clock
+
+
+# --------------------------------------------------------------- obsolete formats (ADR-0020)
+
+
+def _training_jobs(env: Env) -> list[dict[str, object]]:
+    with env.platform.sessions() as s:
+        found = s.execute(select(jobs.c.params).where(jobs.c.type == JobType.TRAIN_SENSING.value))
+        return [dict(p) for p in found.scalars()]
+
+
+def _start_worker(env: Env) -> bool:
+    """What the worker does about old models when it starts; whether it queued a new job."""
+    with env.platform.sessions.begin() as s:
+        queued = retrain_obsolete(s, env.clock)
+    return queued is not None and queued.created
+
+
+@pytest.mark.parametrize("kind", [ArtifactKind.PRIOR, ArtifactKind.MULE])
+def test_a_failed_gate_still_replaces_an_obsolete_model(env: Env, kind: ArtifactKind) -> None:
+    """Nothing can score with the old one, so keeping it would leave the bank with no model."""
+    env.store(_lightgbm(kind))
+    assert env.store(_model(kind, passed=False)) is ArtifactStatus.ACTIVE
+    assert env.statuses(kind) == [(1, "RETIRED", True), (2, "ACTIVE", False)]
+
+
+def test_a_worker_retrains_obsolete_models_once(env: Env) -> None:
+    dataset = env.add_dataset()
+    env.store(_lightgbm(ArtifactKind.PRIOR))
+    env.store(_lightgbm(ArtifactKind.MULE))
+    assert _start_worker(env)
+    assert not _start_worker(env)  # a restart finds the same artifacts and the same job
+    assert _training_jobs(env) == [{"dataset_id": str(dataset), "cutoff": "history_end"}]
+
+
+@pytest.mark.parametrize("status", [JobStatus.FAILED, JobStatus.SUCCEEDED])
+def test_a_retrain_that_left_the_old_models_is_reported_at_every_start(
+    env: Env, status: JobStatus
+) -> None:
+    """A FAILED job, or one that finished without a PRIOR (``not_trained``), is not run again:
+    the worker says so instead of claiming it queued a retrain."""
+    env.add_dataset()
+    env.store(_lightgbm(ArtifactKind.PRIOR))
+    with capture_logs() as first:
+        assert _start_worker(env)
+    assert [e["event"] for e in first] == ["sensing.retrain_queued"]
+    with capture_logs() as waiting:
+        assert not _start_worker(env)  # still QUEUED: nothing new to say
+    assert waiting == []
+    with env.platform.sessions.begin() as s:
+        s.execute(
+            update(jobs)
+            .where(jobs.c.type == JobType.TRAIN_SENSING.value)
+            .values(status=status.value, finished_at=T0)
+        )
+    with capture_logs() as after:
+        assert not _start_worker(env)
+    [entry] = after
+    assert (entry["event"], entry["log_level"]) == ("sensing.retrain_left_obsolete_models", "error")
+    assert entry["kinds"] == ["PRIOR"] and entry["status"] == status.value
+
+
+def test_a_model_trained_after_the_history_is_replaced_on_every_label_known(env: Env) -> None:
+    dataset = env.add_dataset()
+    later = replace(_lightgbm(ArtifactKind.PRIOR), training_cutoff=HISTORY_END + timedelta(days=1))
+    env.store(later)
+    assert _start_worker(env)
+    assert _training_jobs(env) == [{"dataset_id": str(dataset)}]
+
+
+def test_a_worker_leaves_current_damaged_and_missing_models_alone(env: Env) -> None:
+    env.add_dataset()
+    assert not _start_worker(env)  # nothing trained yet: the seed trains it
+    env.store(_model(ArtifactKind.PRIOR, passed=True))  # not a joblib blob at all
+    env.store(_model(ArtifactKind.ANOMALY, passed=True))
+    assert not _start_worker(env)
+    assert _training_jobs(env) == []
+
+
+def test_a_worker_starts_with_obsolete_models_and_no_dataset(env: Env) -> None:
+    env.store(_lightgbm(ArtifactKind.PRIOR))
+    assert not _start_worker(env)

@@ -98,7 +98,7 @@ from delphi.probes.api import (
 )
 from delphi.probes.registry import CLASSIFIER_NAMES
 from delphi.scout.jobs import register_scout_jobs
-from delphi.sensing.api import SensingInference
+from delphi.sensing.api import SensingInference, retrain_obsolete
 from delphi.sensing.config import load_sensing_config
 from delphi.sensing.jobs import register_sensing_jobs
 from delphi.sensing.mule_scores import MuleSweepLimits
@@ -613,6 +613,8 @@ def _worker(settings: Settings) -> int:
         restore_probe_yield_gauge(
             platform.sessions, platform.clock, DriftConfig.of(platform.settings)
         )
+        with platform.sessions.begin() as session:
+            retrain_obsolete(session, platform.clock)  # models an older release stored
         if parts.guardian is not None:
             parts.guardian.start()
             if parts.submit_orphans is not None:

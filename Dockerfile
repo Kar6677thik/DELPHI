@@ -17,7 +17,7 @@ RUN pnpm build
 FROM python:3.12-slim@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b AS runtime
 COPY --from=ghcr.io/astral-sh/uv:0.13.6@sha256:af22a52f5eafef3d78e551599d405c02df61919d18028f0cea8eda93bc9986d0 /uv /usr/local/bin/uv
 
-# libgomp1: LightGBM's OpenMP runtime (sensing, M3). The upgrade takes Debian's security fixes
+# libgomp1: XGBoost's OpenMP runtime (sensing, M3). The upgrade takes Debian's security fixes
 # that the pinned base image predates (the image scan in ci.yml, #127).
 RUN apt-get update \
     && apt-get upgrade -y --no-install-recommends \

@@ -36,6 +36,7 @@ from delphi.platform.locks import MULE_SWEEP_LOCK_KEY
 from delphi.platform.logging import get_logger
 from delphi.platform.settings import Settings
 from delphi.sensing.artifacts import ArtifactKind, StoredArtifact, active_artifacts, load_blob
+from delphi.sensing.boosting import ObsoleteArtifactError
 from delphi.sensing.config import SensingConfig, load_sensing_config
 from delphi.sensing.features import ACCOUNT_FEATURES, build_account_features, to_us
 from delphi.sensing.history import cached_mule_score, load_account_snapshot
@@ -49,11 +50,15 @@ WORK_MEM = "16MB"
 
 
 def active_mule_model(conn: Connection) -> tuple[StoredArtifact, MuleModel] | None:
-    """The ACTIVE ``MULE`` artifact and its model, or ``None`` before one is trained."""
+    """The ACTIVE ``MULE`` artifact and its model, or ``None`` before one is trained, or while
+    the ACTIVE one is in an obsolete format (the worker retrains it at start, ADR-0020)."""
     artifact = active_artifacts(conn).get(ArtifactKind.MULE)
     if artifact is None:
         return None
-    return artifact, MuleModel.from_bytes(load_blob(conn, artifact.id))
+    try:
+        return artifact, MuleModel.from_bytes(load_blob(conn, artifact.id))
+    except ObsoleteArtifactError:
+        return None
 
 
 def upsert_scores(
@@ -176,7 +181,7 @@ def sweep_mule_scores(
             version = active_version(conn)
             active = active_mule_model(conn)
             if version is None or active is None:
-                reason = "no ACTIVE MULE model" if active is None else "no ACTIVE KB version"
+                reason = "no usable ACTIVE MULE model" if active is None else "no ACTIVE KB version"
                 log.warning("sensing.mule_sweep_skipped", reason=reason)
                 return result(skipped=reason)
             artifact, model = active

@@ -5,6 +5,7 @@ the p95 ≤ 20 ms latency (NFR-03)."""
 from __future__ import annotations
 
 import dataclasses
+import io
 import math
 import random
 import time
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from uuid import uuid4
 
+import joblib
 import numpy as np
 import pytest
 from sqlalchemy import Engine, select, update
@@ -230,13 +232,8 @@ def test_without_a_mule_model_the_payer_score_is_left_out(seeded: Bank) -> None:
     assert SensingInference(seeded.app, seeded.clock).prior_inputs(payment).p_mule_payer is None
 
 
-def test_without_active_models_inference_is_not_initialised(
-    create_database: Callable[[], str],
-) -> None:
-    url = create_database()
-    upgrade(url)
-    app = engine_as(url, "delphi_app")
-    payment = bank.PaymentView(
+def _payment_view() -> bank.PaymentView:
+    return bank.PaymentView(
         id=uuid4(),
         payer_account_id=uuid4(),
         payee_account_id=uuid4(),
@@ -247,12 +244,52 @@ def test_without_active_models_inference_is_not_initialised(
         device_id=None,
         status="PENDING_DECISION",
     )
+
+
+def test_without_active_models_inference_is_not_initialised(
+    create_database: Callable[[], str],
+) -> None:
+    url = create_database()
+    upgrade(url)
+    app = engine_as(url, "delphi_app")
     service = SensingInference(app, FixedClock(T0))
     try:
         assert service.refresh() == {}
         with pytest.raises(DelphiError) as raised:
-            service.prior_inputs(payment)
+            service.prior_inputs(_payment_view())
     finally:
         app.dispose()
     assert raised.value.code == ProblemCode.NOT_INITIALISED
     assert "PRIOR" in str(raised.value) and "ANOMALY" in str(raised.value)
+
+
+def test_models_in_an_obsolete_format_count_as_not_initialised(
+    create_database: Callable[[], str],
+) -> None:
+    """ADR-0020: between a deploy and the retrain it queues, no call crashes on the old blobs."""
+    url = create_database()
+    upgrade(url)
+    app = engine_as(url, "delphi_app")
+    clock = FixedClock(T0)
+    with make_session_factory(app).begin() as s:
+        for kind, blob_format in ((ArtifactKind.PRIOR, 2), (ArtifactKind.MULE, 1)):
+            blob = io.BytesIO()
+            joblib.dump({"format": blob_format, "classes": ["GENUINE", "ATO"]}, blob)
+            store_artifact(
+                s,
+                clock,
+                TrainedModel(kind, blob.getvalue(), {}, ("a",), T0, gate_passed=True),
+                dataset_id=None,
+                job_id=None,
+            )
+    service = SensingInference(app, clock)
+    try:
+        assert set(service.refresh()) == {ArtifactKind.PRIOR, ArtifactKind.MULE}
+        with pytest.raises(DelphiError, match="PRIOR, ANOMALY") as refused:
+            service.prior_inputs(_payment_view())
+        assert refused.value.code is ProblemCode.NOT_INITIALISED
+        assert service.p_mule(uuid4()) == SETTINGS.features.mule_score_fallback
+        swept = sweep_mule_scores(app, clock, MuleSweepLimits(batch=10, max_per_run=10))
+        assert swept["skipped"] == "no usable ACTIVE MULE model"
+    finally:
+        app.dispose()
