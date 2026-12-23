@@ -51,5 +51,5 @@ Anthropic's own endpoint if no base URL is set.
   customer data is used.
 - **Negative:** the gateway is one more service that can fail. Then the templates are used (NFR-12).
 - **Negative:** the model id is the gateway's own (`anthropic/claude-haiku-5.5`), not Anthropic's.
-- **Follow-up:** TD-12 closes when a passing evaluation run on these settings, with its answers read
-  by a person, is committed as a report. The model stays off on the live site until then.
+- **Follow-up:** TD-12 closes with #569, which commits the passing run on these settings. A person
+  has read its answers (#568). The model stays off on the live site until that release is deployed.
