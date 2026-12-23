@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import io
+
+import joblib
 import numpy as np
 import pytest
 
+from delphi.sensing.boosting import ObsoleteArtifactError
 from delphi.sensing.config import MuleConfig, MuleGate, load_sensing_config
 from delphi.sensing.features import ACCOUNT_FEATURES
 from delphi.sensing.mule import (
@@ -53,7 +57,7 @@ def trained(config: MuleConfig) -> tuple[MuleModel, MuleGateResult]:
 
 
 def test_config_matches_the_spec(config: MuleConfig) -> None:
-    # docs/13 §6: LightGBM binary (num_leaves 15, n_estimators 300, seed 7); AUC ≥ 0.90 on eval
+    # docs/13 §6: XGBoost binary (num_leaves 15, n_estimators 300, seed 7); AUC ≥ 0.90 on eval
     assert (config.num_leaves, config.n_estimators, config.seed) == (15, 300, 7)
     assert config.gate.min_auc == 0.90
     assert config.gate.enforced_profiles == ("eval",)
@@ -178,3 +182,14 @@ def test_the_report_carries_feature_importance(trained: tuple[MuleModel, MuleGat
     gains = model.report["feature_importance_gain"]
     assert set(gains) == set(FEATURES)
     assert all(g >= 0 for g in gains.values()) and sum(gains.values()) > 0
+
+
+def test_a_lightgbm_blob_is_obsolete_not_unknown() -> None:
+    buffer = io.BytesIO()
+    joblib.dump({"format": 1, "booster": "tree\n"}, buffer)
+    with pytest.raises(ObsoleteArtifactError, match="retrain"):
+        MuleModel.from_bytes(buffer.getvalue())
+    buffer = io.BytesIO()
+    joblib.dump({"format": 99}, buffer)
+    with pytest.raises(ValueError, match="unknown mule artifact format"):
+        MuleModel.from_bytes(buffer.getvalue())

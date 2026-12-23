@@ -7,6 +7,7 @@ import math
 import numpy as np
 import pytest
 
+from delphi.sensing.boosting import ObsoleteArtifactError
 from delphi.sensing.config import SplitParts, load_sensing_config
 from delphi.sensing.prior import (
     OUTSIDE,
@@ -303,19 +304,13 @@ def test_bad_inputs_are_refused() -> None:
         PriorModel.from_bytes(_blob({"format": 0}))
 
 
-def test_a_format_1_blob_loads_with_no_prior_shift() -> None:
-    import io
-
-    import joblib
-
-    model, test = _trained()
-    payload = joblib.load(io.BytesIO(model.to_bytes()))
-    assert payload["format"] == 2 and len(payload["prior_shift"]) == 3
-    del payload["prior_shift"]
-    old = PriorModel.from_bytes(_blob(payload | {"format": 1}))
-    assert old.prior_shift == ()
-    raw = np.asarray(model.booster.predict(test.features, raw_score=True)).reshape(-1, 3)
-    assert np.allclose(old.logits(test.features), raw / model.temperature)
+@pytest.mark.parametrize("old_format", [1, 2])
+def test_a_lightgbm_blob_still_gives_its_classes_but_no_model(old_format: int) -> None:
+    """ADR-0020: a KB promotion still reads the classes of an artifact stored before XGBoost."""
+    blob = _blob({"format": old_format, "booster": "tree\n", "classes": ["GENUINE", "ATO"]})
+    assert PriorModel.classes_of(blob) == ("GENUINE", "ATO")
+    with pytest.raises(ObsoleteArtifactError, match="retrain"):
+        PriorModel.from_bytes(blob)
 
 
 def test_without_validation_or_test_rows_t_is_one_and_the_gate_fails_where_enforced() -> None:

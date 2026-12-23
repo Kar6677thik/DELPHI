@@ -3,11 +3,13 @@
 
 from __future__ import annotations
 
+import io
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
+import joblib
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import Engine
@@ -62,8 +64,8 @@ class Env:
                 )
             )
 
-    def add_model(self, kind: ArtifactKind, *, passed: bool = True) -> None:
-        model = TrainedModel(kind, b"blob", {}, ("a",), T0, gate_passed=passed)
+    def add_model(self, kind: ArtifactKind, *, passed: bool = True, blob: bytes = b"blob") -> None:
+        model = TrainedModel(kind, blob, {}, ("a",), T0, gate_passed=passed)
         with self.platform.sessions.begin() as s:
             store_artifact(s, self.clock, model, dataset_id=None, job_id=None)
 
@@ -143,3 +145,23 @@ def test_feature_endpoints_answer_not_initialised_until_ready(env: Env) -> None:
 def test_ready_does_not_depend_on_the_dataset_or_the_models(env: Env) -> None:
     checks = env.client.get("/api/v1/ready").json()["checks"]
     assert set(checks) == {"database", "migrations", "kb"}
+
+
+@pytest.mark.parametrize(("kind", "old_format"), [(ArtifactKind.PRIOR, 2), (ArtifactKind.MULE, 1)])
+def test_a_model_in_an_obsolete_format_is_not_ready(
+    env: Env, kind: ArtifactKind, old_format: int
+) -> None:
+    """ADR-0020: after the rollout and before the retrain, the ACTIVE model cannot score, so the
+    status must not say it can; the model that replaces it makes the status ready again."""
+    env.add_dataset()
+    for other in set(ArtifactKind) - {kind}:
+        env.add_model(other)
+    blob = io.BytesIO()
+    joblib.dump({"format": old_format, "classes": ["GENUINE", "ATO"]}, blob)
+    env.add_model(kind, blob=blob.getvalue())
+    assert env.status()["models_ready"] is False
+    refused = env.client.get(GUARDED)
+    assert refused.status_code == 503 and kind.value in refused.json()["detail"]
+    env.add_model(kind)  # the retrain's
+    assert env.status()["models_ready"] is True
+    assert env.client.get(GUARDED).status_code == 200
