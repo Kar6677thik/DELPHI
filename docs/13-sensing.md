@@ -123,7 +123,7 @@ does not intersect `PROBE_INPUT_FEATURES`.
   from the Guardian prior. MULE enters from the payer account's mule score instead (doc 06
   §11, `with_payer_mule`).
 - XGBoost multiclass (`objective=multi:softprob`, 4 classes; LightGBM before ADR-0020). Hyperparameters are fixed in
-  `sensing/config.yaml` (num_leaves 31, learning_rate 0.05, n_estimators 400 with early
+  `sensing/config.yaml` (num_leaves 31, learning_rate 0.05, min_child_weight 20, reg_lambda 10, n_estimators 400 with early
   stopping on validation, class weights balanced by inverse frequency, seed 7).
 - **Training labels: only labels the bank has observed as of the training cutoff** (doc 14
   §7), never `sim_truth`. Unlabelled payments are excluded. Observed labels include the
@@ -222,7 +222,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   - `device_shared_accounts_30d` counts other accounts that paid, in the last 30 days, from a
     device fingerprint this account paid from in those 30 days;
   - `complaints_linked` counts complaints that name the account as a counterparty.
-- XGBoost binary (num_leaves 15, n_estimators 300, seed 7); isotonic calibration on validation.
+- XGBoost binary (num_leaves 15, min_child_weight 5, reg_lambda 10, n_estimators 300, seed 7); isotonic
+  calibration on validation.
 - Labels: accounts labelled MULE (registry listing, investigator disposition, complaint) vs
   accounts with ≥ 30 days of activity and no fraud label.
 - Gate: AUC ≥ 0.90 on test (`eval` profile).

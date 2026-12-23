@@ -47,7 +47,24 @@ waiving the advisory.
 
 ## Consequences
 
-- _The comparison with LightGBM on `demo` and `eval` is running; its numbers go here._
+- **Quality.** On `eval` both models are a little better. On `demo` the prior is level, and the
+  mule scorer ranks its 8 test mules worse. Same rows and splits, test split (#567, 23 Dec):
+
+  | | LightGBM | XGBoost |
+  |---|---|---|
+  | Prior on `eval`: log loss / macro AUC / ECE | 0.01326 / 0.9856 / 0.0006 | 0.01251 / 0.9881 / 0.0005 |
+  | Prior on `demo`: log loss / macro AUC / ECE | 0.02294 / 0.9603 / 0.0021 | 0.02237 / 0.9586 / 0.0021 |
+  | Mules on `eval`: AUC / log loss | 0.934 / 0.0363 | 0.950 / 0.0337 |
+  | Mules on `demo`: AUC / log loss (8 test mules) | 0.788 / 0.0532 | 0.625 / 0.0573 |
+
+  The `demo` mule split has 8 mules, so its AUC says little; its gate is not enforced (docs/13
+  §6).
+- **How the two settings were chosen.** `min_child_weight` in {1, 5, 20, 100} (no 100 for mules)
+  and `reg_lambda` in {0, 1, 10}, on validation log loss over both profiles. For the prior, all 12
+  pairs are within 0.0005 of each other, so the choice of 20 and 10 is for stability: on small
+  data a lower `min_child_weight` fits single rows. For the mules, 5 and 10 is the best on `demo`
+  and within 0.0002 of the best on `eval`; at 20 the scorer learns nothing on `demo`.
+- Training the prior on `eval` takes about half as long (98 s against 199 s).
 - **Deploying this has a gap.** From the api's rollout until the retrain finishes, a payment that
   needs a model gets `NOT_INITIALISED` (503) and the mule score is the 0.10 fallback. Deploy it
   outside a demo.
