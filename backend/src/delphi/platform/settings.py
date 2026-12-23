@@ -141,6 +141,8 @@ class Settings(BaseSettings):
     # LLM (docs/15 §3). `template` is the kill switch and the default: no key, no calls.
     llm_provider: Literal["anthropic", "template"] = "template"
     llm_model: str = "claude-opus-5-5"
+    # Off for a model with no fallback models, or an endpoint that does not take `fallbacks` (#568).
+    llm_server_fallback: bool = True
     llm_daily_token_budget: int = Field(default=2_000_000, ge=0, le=1_000_000_000)
     anthropic_api_key: SecretStr | None = Field(default=None, validation_alias="ANTHROPIC_API_KEY")
     # Header carrying the real client IP behind the tunnel (`CF-Connecting-IP` in the home
