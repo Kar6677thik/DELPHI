@@ -92,7 +92,8 @@ Prompts are versioned files in `backend/src/delphi/llm/prompts/<purpose>/v<N>.md
   No check in §5 catches a fact that is quoted right and explained wrong: with `v1`, a model
   reported `departure_share`, a threshold, as what had happened. A new or changed field changes
   the prompts too (a unit test looks for every field). They also ask for ISO dates, amounts in
-  rupees, and no `record_id` in the text.
+  rupees, no `record_id` in the text, no judgement of the facts, and nothing about checks that
+  are not in the evidence.
 - An old version stays in the repository: `llm_calls` names the version that produced each text.
 
 `EVIDENCE_NARRATIVE` output schema:
