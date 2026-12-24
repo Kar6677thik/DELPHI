@@ -450,8 +450,8 @@ API saves no payee.
   with a contact;
 - **the shared screen:** sends both flags, remote access and screen share;
 - **a paste:** pasting (or dropping) the UPI ID or the account number when a beneficiary is added
-  sets `paste_on_account_field` on every payment to them. Emptying the field and typing it clears
-  that;
+  sets `paste_on_account_field` on every payment to them. Emptying the field, or typing over
+  the whole of it, clears that;
 - **the rest of the typing,** which a browser cannot see: natural, or what a story's script says.
 
 The payment carries these as its telemetry (doc 08 §5), with the session's real length from the

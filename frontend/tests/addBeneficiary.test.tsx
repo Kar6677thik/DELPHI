@@ -115,6 +115,37 @@ describe('adding a beneficiary', () => {
     expect(await pay()).toMatchObject({ telemetry: { paste_on_account_field: false } });
   });
 
+  it('forgets a paste once the whole value is typed over', async () => {
+    const { user, phone, add, pay } = await openForm();
+    await user.type(phone.getByLabelText('Beneficiary name'), 'Ravi');
+    const upi = phone.getByLabelText<HTMLInputElement>('UPI ID', { selector: 'input' });
+    await user.click(upi);
+    await user.paste('wrong@dlph');
+    await user.type(upi, 'ravi@dlph', {
+      initialSelectionStart: 0,
+      initialSelectionEnd: upi.value.length,
+    });
+    expect(upi).toHaveValue('ravi@dlph');
+    await add();
+    expect(await pay()).toMatchObject({
+      new_payee: { vpa: 'ravi@dlph' },
+      telemetry: { paste_on_account_field: false },
+    });
+  });
+
+  it('keeps a paste that is typed after, or that replaces what was typed', async () => {
+    const { user, phone, add, pay } = await openForm();
+    await user.type(phone.getByLabelText('Beneficiary name'), 'Ravi');
+    const upi = phone.getByLabelText<HTMLInputElement>('UPI ID', { selector: 'input' });
+    await user.type(upi, 'x');
+    upi.setSelectionRange(0, 1);
+    await user.paste('r');
+    await user.type(upi, 'avi@dlph');
+    expect(upi).toHaveValue('ravi@dlph');
+    await add();
+    expect(await pay()).toMatchObject({ telemetry: { paste_on_account_field: true } });
+  });
+
   it('adds a bank account, paid to the stand-in, and reports its pasted number', async () => {
     const { user, phone, add, pay } = await openForm();
     await user.type(phone.getByLabelText('Beneficiary name'), 'Landlord');

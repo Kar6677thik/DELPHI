@@ -27,6 +27,19 @@ const ACCOUNT_FIELDS: Readonly<Record<Method, readonly Field[]>> = {
 };
 
 /**
+ * True for the first character typed over a full selection, which leaves nothing of the old
+ * value. Phone keyboards may send it as a composition.
+ */
+function startsOver(event: Event, value: string): boolean {
+  return (
+    event instanceof InputEvent &&
+    (event.inputType === 'insertText' || event.inputType === 'insertCompositionText') &&
+    value.length === 1 &&
+    event.data === value
+  );
+}
+
+/**
  * "Add beneficiary" in the bank app (#578): their name, then a UPI ID or a bank account. It
  * notices by itself whether the UPI ID or the account number was pasted.
  */
@@ -55,12 +68,14 @@ export function AddBeneficiary({
       ?.focus({ preventScroll: true });
   }, []);
 
-  const change = (field: Field, raw: string) => {
+  const change = (field: Field, raw: string, event: Event) => {
     const value = tidy(field, raw);
     setForm((f) => ({ ...f, [field]: value }));
     setErrors((e) => ({ ...e, [field]: undefined }));
-    // Emptied and started again: what is typed now was not pasted.
-    if (value === '') setPasted((p) => new Set([...p].filter((f) => f !== field)));
+    // Emptied or typed over: nothing pasted is left in the field.
+    if (value === '' || startsOver(event, raw)) {
+      setPasted((p) => new Set([...p].filter((f) => f !== field)));
+    }
   };
   const markPasted = (field: Field) => {
     setPasted((p) => new Set(p).add(field));
@@ -96,7 +111,7 @@ export function AddBeneficiary({
       value={form[name]}
       error={errors[name]}
       onChange={(e) => {
-        change(name, e.target.value);
+        change(name, e.target.value, e.nativeEvent);
       }}
       onPaste={() => {
         markPasted(name);
