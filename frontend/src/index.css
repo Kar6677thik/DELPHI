@@ -148,6 +148,90 @@
   }
 }
 
+/* An incoming call comes down over the bank app, solid, so the two never show through. */
+@keyframes phone-call-in {
+  from {
+    transform: translateY(-100%);
+  }
+  to {
+    transform: none;
+  }
+}
+
+/* The mock phone's sharing request, call details and status-bar indicators arriving. */
+@keyframes phone-screen-in {
+  from {
+    transform: scale(0.96);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* A phone notification: in, held, and out before its timer removes it (`NOTICE_MS`). */
+@keyframes phone-notice {
+  0%,
+  96%,
+  100% {
+    transform: translateY(-16px);
+    opacity: 0;
+  }
+  8%,
+  88% {
+    transform: none;
+    opacity: 1;
+  }
+}
+
+/* An incoming call: a ring leaving the avatar, and the accept button's phone shaking. */
+@keyframes call-ring {
+  to {
+    transform: scale(1.7);
+    opacity: 0;
+  }
+}
+@keyframes call-shake {
+  0%,
+  40%,
+  100% {
+    transform: none;
+  }
+  10%,
+  30% {
+    transform: rotate(-12deg);
+  }
+  20% {
+    transform: rotate(12deg);
+  }
+}
+
+/* A call in progress: its phone in the status bar breathes. */
+@keyframes call-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+/* Quick Settings slides down from the status bar and back up. */
+.phone-sheet {
+  transition:
+    transform 0.25s ease-out,
+    opacity 0.25s ease-out,
+    display 0.25s allow-discrete;
+}
+.phone-sheet[hidden] {
+  transform: translateY(-100%);
+  opacity: 0;
+}
+@starting-style {
+  .phone-sheet:not([hidden]) {
+    transform: translateY(-100%);
+    opacity: 0;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,

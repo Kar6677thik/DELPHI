@@ -279,29 +279,97 @@ describe('/phone', () => {
     expect(within(phone).queryByText('Checking this payment')).toBeNull();
   });
 
-  it('sends what the presenter set around the customer as the telemetry', async () => {
+  // What happens on the phone is what the payment's telemetry says (#575, docs/18 §2a).
+  it.each([
+    { call: null, share: false, onCall: false, known: null },
+    { call: 'Unknown number', share: false, onCall: true, known: false },
+    { call: 'Saved contact', share: false, onCall: true, known: true },
+    { call: null, share: true, onCall: false, known: null },
+    { call: 'Unknown number', share: true, onCall: true, known: false },
+  ])(
+    'sends the phone’s own call ($call) and shared screen ($share) as the telemetry',
+    async ({ call, share, onCall, known }) => {
+      setMockSession('investigator');
+      const sent = mockApi();
+      const { user } = renderApp('/phone');
+      const phone = within(await screen.findByRole('region', { name: 'Customer’s phone' }));
+      const around = within(screen.getByRole('group', { name: 'Around the customer' }));
+      // Typed before the call: the form is still there, and filled in, after it.
+      await user.type(phone.getByLabelText('Amount'), '480000');
+      if (call) {
+        await user.click(phone.getByRole('button', { name: 'Open Quick Settings' }));
+        await user.click(phone.getByRole('radio', { name: call }));
+        await user.click(phone.getByRole('button', { name: 'Close Quick Settings' }));
+        await user.click(phone.getByRole('button', { name: 'Simulate an incoming call' }));
+        expect(around.getByText('Ringing, not answered')).toBeVisible();
+        await user.click(phone.getByRole('button', { name: 'Accept' }));
+        await user.click(phone.getByRole('button', { name: 'Back to DemoBank' }));
+      }
+      if (share) {
+        await user.click(phone.getByRole('button', { name: 'Open Quick Settings' }));
+        await user.click(phone.getByRole('button', { name: /Screen sharing/ }));
+        await user.click(phone.getByRole('button', { name: 'Start Sharing' }));
+      }
+      await user.click(around.getByRole('button', { name: 'Not their rhythm' }));
+      expect(phone.getByLabelText('Amount')).toHaveValue('480000');
+      await user.click(phone.getByRole('button', { name: /Pay/ }));
+      await phone.findByText('Checking this payment');
+      expect(sent.payment).toMatchObject({
+        payment: {
+          telemetry: {
+            on_call: onCall,
+            call_counterparty_known: known,
+            remote_access_active: share,
+            screen_share_active: share,
+            paste_on_account_field: false,
+            typing_cadence_z: 4.1,
+          },
+        },
+      });
+      // Both outlast the payment form.
+      expect(phone.queryByRole('button', { name: /^Call in progress/ }) !== null).toBe(onCall);
+      expect(phone.queryByRole('button', { name: 'Screen sharing active' }) !== null).toBe(share);
+    },
+  );
+
+  it('reports no call when the customer declines it, or ends it before paying', async () => {
     setMockSession('investigator');
     const sent = mockApi();
     const { user } = renderApp('/phone');
-    const phone = await screen.findByRole('region', { name: 'Customer’s phone' });
-    const around = screen.getByRole('group', { name: 'Around the customer' });
-    await user.click(within(around).getByRole('button', { name: 'On a call, unknown number' }));
-    await user.click(within(around).getByLabelText('Screen shared or remote access'));
-    await user.click(within(around).getByRole('button', { name: 'Not their rhythm' }));
-    await user.type(within(phone).getByLabelText('Amount'), '480000');
-    await user.click(within(phone).getByRole('button', { name: /Pay/ }));
-    await within(phone).findByText('Checking this payment');
+    const phone = within(await screen.findByRole('region', { name: 'Customer’s phone' }));
+    await user.click(phone.getByRole('button', { name: 'Simulate an incoming call' }));
+    await user.click(phone.getByRole('button', { name: 'Decline' }));
+    expect(phone.queryByRole('dialog')).toBeNull();
+    await user.click(phone.getByRole('button', { name: 'Simulate an incoming call' }));
+    await user.click(phone.getByRole('button', { name: 'Accept' }));
+    await user.click(phone.getByRole('button', { name: 'End call' }));
+    await user.type(phone.getByLabelText('Amount'), '500');
+    await user.click(phone.getByRole('button', { name: /Pay/ }));
+    await phone.findByText('Checking this payment');
     expect(sent.payment).toMatchObject({
-      payment: {
-        telemetry: {
-          on_call: true,
-          call_counterparty_known: false,
-          remote_access_active: true,
-          screen_share_active: true,
-          paste_on_account_field: false,
-        },
-      },
+      payment: { telemetry: { on_call: false, call_counterparty_known: null } },
     });
+  });
+
+  it('keeps the call and the shared screen in "Phone only", and closes a sheet first', async () => {
+    setMockSession('investigator');
+    mockApi();
+    const { user } = renderApp('/phone');
+    let phone = within(await screen.findByRole('region', { name: 'Customer’s phone' }));
+    await user.click(phone.getByRole('button', { name: 'Simulate an incoming call' }));
+    await user.click(phone.getByRole('button', { name: 'Accept' }));
+    await user.click(phone.getByRole('button', { name: 'Back to DemoBank' }));
+    await user.click(screen.getByRole('button', { name: 'Phone only' }));
+    phone = within(screen.getByRole('region', { name: 'Customer’s phone' }));
+    expect(phone.getByRole('button', { name: /^Call in progress/ })).toBeVisible();
+    await user.click(phone.getByRole('button', { name: 'Open Quick Settings' }));
+    expect(phone.getByRole('dialog', { name: 'Quick Settings' })).toHaveFocus();
+    // Escape closes Quick Settings; only the next one leaves "Phone only".
+    await user.keyboard('{Escape}');
+    expect(phone.queryByRole('dialog', { name: 'Quick Settings' })).toBeNull();
+    expect(screen.queryByRole('heading', { name: 'Mock phone' })).toBeNull();
+    await user.keyboard('{Escape}');
+    expect(await screen.findByRole('heading', { name: 'Mock phone' })).toBeInTheDocument();
   });
 
   it('puts each typing preset on the intended side of the KB thresholds', () => {
@@ -465,11 +533,16 @@ describe('/phone demo stories', () => {
     expect(runs).toEqual([{ mode: 'interactive' }]);
     expect(router.state.location.search).toBe('');
 
+    // The story's caller rings: nothing is answered for the customer.
     const around = screen.getByRole('group', { name: 'Around the customer' });
-    expect(
-      within(around).getByRole('button', { name: 'On a call, unknown number' }),
-    ).toHaveAttribute('aria-pressed', 'true');
+    expect(within(around).getByText('Ringing, not answered')).toBeVisible();
     const phone = screen.getByRole('region', { name: 'Customer’s phone' });
+    expect(within(phone).getByRole('dialog', { name: 'Incoming call' })).toHaveTextContent(
+      'Unknown Caller',
+    );
+    await user.click(within(phone).getByRole('button', { name: 'Accept' }));
+    expect(within(around).getByText('On a call, unknown number')).toBeVisible();
+    await user.click(within(phone).getByRole('button', { name: 'Back to DemoBank' }));
     expect(within(phone).getByRole('radio', { name: 'New payee' })).toBeChecked();
     expect(within(phone).getByLabelText('Amount')).toHaveValue('480000');
 
@@ -531,10 +604,8 @@ describe('/phone demo stories', () => {
     expect(within(phone).queryByRole('radio', { name: 'New payee' })).toBeNull();
     expect(within(phone).getByLabelText('Amount')).toHaveValue('');
     const around = screen.getByRole('group', { name: 'Around the customer' });
-    expect(within(around).getByRole('button', { name: 'No call' })).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
+    expect(within(around).getByText('No call')).toBeVisible();
+    expect(within(phone).queryByRole('dialog')).toBeNull();
   });
 
   it('says when the story could not be staged', async () => {

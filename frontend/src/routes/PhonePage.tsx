@@ -52,6 +52,7 @@ import { decisionText, humanise } from '../lib/format';
 import { DecisionScreen } from '../phone/DecisionScreen';
 import { BeliefView, hasWebGL } from '../theatre/BeliefView';
 import { PhoneFrame } from '../phone/PhoneFrame';
+import { callSituation, type PhoneSystem, usePhoneSystem } from '../phone/phoneSystem';
 import { ProbeScreen } from '../phone/ProbeScreens';
 import { usePhoneStream } from '../phone/usePhoneStream';
 
@@ -81,7 +82,10 @@ export function PhonePage() {
   const [personaId, setPersonaId] = useState<string | null>(null);
   const [phoneOnly, setPhoneOnly] = useState(false);
   const [flight, setFlight] = useState<Flight | null>(null);
-  const [situation, setSituation] = useState<Situation>(CALM);
+  // The call and the shared screen happen on the phone; only the typing is set beside it.
+  const system = usePhoneSystem();
+  const { dispatch: phoneDo } = system;
+  const [typing, setTyping] = useState<TypingSituation>(CALM.typing);
   const queryClient = useQueryClient();
 
   // An interactive demo story (#101): the job stages the story's payment, then the phone is its
@@ -96,7 +100,8 @@ export function PhonePage() {
     // Once per staged story: switch to its customer, and start where the story starts.
     setAppliedJobId(storyJobId);
     setPersonaId(staged.customerId);
-    setSituation(staged.situation);
+    phoneDo({ type: 'START_FROM', situation: staged.situation });
+    setTyping(staged.situation.typing);
     setFlight(null);
   }
   const { mutate: startStory } = runStory;
@@ -164,7 +169,8 @@ export function PhonePage() {
       key={`${persona.customer_id}:${appliedJobId ?? ''}`}
       persona={persona}
       story={staged?.customerId === persona.customer_id ? staged : null}
-      situation={situation}
+      system={system}
+      typing={typing}
       flight={flight}
       onFlight={setFlight}
     />
@@ -216,7 +222,8 @@ export function PhonePage() {
                   // Free play: a fresh, empty form (the key changes) and a calm situation.
                   setStoryJobId(null);
                   setAppliedJobId(null);
-                  setSituation(CALM);
+                  phoneDo({ type: 'START_FROM', situation: CALM });
+                  setTyping(CALM.typing);
                   setFlight(null);
                 }}
                 className="mt-1 block h-[34px] rounded-full border border-control bg-surface px-4 text-[13px] text-ink"
@@ -235,6 +242,8 @@ export function PhonePage() {
                 value={persona?.customer_id ?? ''}
                 onChange={(e) => {
                   setPersonaId(e.target.value);
+                  // Another customer's phone: the last one's call and shared screen stay there.
+                  phoneDo({ type: 'START_FROM', situation: CALM });
                   setFlight(null);
                   setStoryJobId(null);
                 }}
@@ -276,7 +285,7 @@ export function PhonePage() {
 
       <StoryStatus staging={staging} error={runStory.error} job={storyJob.data} staged={staged} />
 
-      {phone && <SituationControl value={situation} onChange={setSituation} />}
+      {phone && <SituationBar system={system} typing={typing} onTyping={setTyping} />}
 
       {phone && (
         <div className="mt-6 grid items-start gap-8 lg:grid-cols-[372px_minmax(0,1fr)]">
@@ -292,13 +301,15 @@ export function PhonePage() {
 function Phone({
   persona,
   story,
-  situation,
+  system,
+  typing,
   flight,
   onFlight,
 }: {
   persona: Persona;
   story: StagedStory | null;
-  situation: Situation;
+  system: PhoneSystem;
+  typing: TypingSituation;
   flight: Flight | null;
   onFlight: React.Dispatch<React.SetStateAction<Flight | null>>;
 }) {
@@ -346,6 +357,11 @@ function Phone({
         busy={start.isPending}
         error={start.error}
         onPay={(draft, sessionSeconds) => {
+          const situation: Situation = {
+            call: callSituation(system.state.call),
+            screenShared: system.state.screenShared,
+            typing,
+          };
           start.mutate(
             { payment: draft, telemetry: telemetryFor(situation, sessionSeconds) },
             {
@@ -407,7 +423,7 @@ function Phone({
   }
 
   return (
-    <PhoneFrame clock={clockNow()} sms={flight?.sms}>
+    <PhoneFrame clock={clockNow()} sms={flight?.sms} system={system}>
       {screen}
     </PhoneFrame>
   );
@@ -847,11 +863,11 @@ function elapsedSeconds(since: number): number {
   return (Date.now() - since) / 1000;
 }
 
-const CALLS: readonly { value: CallSituation; label: string }[] = [
-  { value: 'NONE', label: 'No call' },
-  { value: 'UNKNOWN_NUMBER', label: 'On a call, unknown number' },
-  { value: 'CONTACT', label: 'On a call, a contact' },
-];
+const CALL_REPORT: Readonly<Record<CallSituation, string>> = {
+  NONE: 'No call',
+  UNKNOWN_NUMBER: 'On a call, unknown number',
+  CONTACT: 'On a call, a contact',
+};
 
 const TYPINGS: readonly { value: TypingSituation; label: string }[] = [
   { value: 'NATURAL', label: 'Natural' },
@@ -860,21 +876,23 @@ const TYPINGS: readonly { value: TypingSituation; label: string }[] = [
 ];
 
 /**
- * The presenter's control for what the bank app's SDK would see around the customer (docs/08 §5):
- * a call, a shared screen, how they type. A browser cannot see these, so the presenter sets them
- * before paying; the payment carries them as its telemetry. Hidden in "Phone only".
+ * What the bank app's SDK sees around the customer (docs/08 §5), which the payment carries as
+ * its telemetry. The call and the shared screen are read from the phone, where they happen
+ * (#575); a browser cannot see how the customer types, so the presenter sets that. Hidden in
+ * "Phone only".
  */
-function SituationControl({
-  value,
-  onChange,
+function SituationBar({
+  system,
+  typing,
+  onTyping,
 }: {
-  value: Situation;
-  onChange: (next: Situation) => void;
+  system: PhoneSystem;
+  typing: TypingSituation;
+  onTyping: (next: TypingSituation) => void;
 }) {
-  const chip = (on: boolean) =>
-    `h-[30px] rounded-full px-3.5 text-[13px] transition-colors ${
-      on ? 'bg-raised text-ink ring-1 ring-soft' : 'text-muted hover:text-ink'
-    }`;
+  const { call, screenShared } = system.state;
+  const ringing = call?.startedAt === null;
+  const report = (on: boolean) => `text-[13px] ${on ? 'text-ink' : 'text-muted'}`;
   return (
     <fieldset className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-3 rounded-md bg-surface px-5 py-3.5">
       <legend className="sr-only">Around the customer</legend>
@@ -882,48 +900,36 @@ function SituationControl({
         Around the customer
         <span className="block text-[11px]">what the bank app’s SDK reports</span>
       </p>
-      <div role="group" aria-label="Call" className="flex flex-wrap gap-1">
-        {CALLS.map((c) => (
-          <button
-            key={c.value}
-            type="button"
-            aria-pressed={value.call === c.value}
-            className={chip(value.call === c.value)}
-            onClick={() => {
-              onChange({ ...value, call: c.value });
-            }}
-          >
-            {c.label}
-          </button>
-        ))}
-      </div>
-      <label className="flex items-center gap-2 text-[13px] text-soft">
-        <input
-          type="checkbox"
-          checked={value.screenShared}
-          onChange={(e) => {
-            onChange({ ...value, screenShared: e.target.checked });
-          }}
-          className="size-4 accent-[var(--color-accent)]"
-        />
-        Screen shared or remote access
-      </label>
+      <p className={report(call !== null)}>
+        {ringing ? 'Ringing, not answered' : CALL_REPORT[callSituation(call)]}
+      </p>
+      <p className={report(screenShared)}>
+        {screenShared ? 'Screen shared or remote access' : 'Screen not shared'}
+      </p>
       <div role="group" aria-label="Typing" className="flex flex-wrap items-center gap-1">
         <span className="mr-1 text-[12px] text-muted">Typing</span>
         {TYPINGS.map((t) => (
           <button
             key={t.value}
             type="button"
-            aria-pressed={value.typing === t.value}
-            className={chip(value.typing === t.value)}
+            aria-pressed={typing === t.value}
+            className={`h-[30px] rounded-full px-3.5 text-[13px] transition-colors ${
+              typing === t.value
+                ? 'bg-raised text-ink ring-1 ring-soft'
+                : 'text-muted hover:text-ink'
+            }`}
             onClick={() => {
-              onChange({ ...value, typing: t.value });
+              onTyping(t.value);
             }}
           >
             {t.label}
           </button>
         ))}
       </div>
+      <p className="text-[12px] text-muted">
+        On the phone: the floating button starts a call; swipe down from the top, or press the
+        battery, for screen sharing.
+      </p>
     </fieldset>
   );
 }
