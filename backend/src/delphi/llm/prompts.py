@@ -9,7 +9,12 @@ from pathlib import Path
 from delphi.llm.port import Purpose
 
 PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
-CURRENT: dict[Purpose, str] = {p: "v1" for p in Purpose}
+CURRENT: dict[Purpose, str] = {
+    Purpose.EVIDENCE_NARRATIVE: "v2",  # v2 says what each fact means (#568)
+    Purpose.CASE_SUMMARY: "v2",
+    Purpose.QUESTION_VARIANTS: "v1",
+    Purpose.TYPOLOGY_DESCRIPTION: "v1",
+}
 
 
 @cache

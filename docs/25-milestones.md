@@ -18,7 +18,7 @@ Estimates are in focused engineering days for one developer, and are for plannin
 | P-1 | Confirm server CPU architecture (A-02), free CPU/RAM (A-01), and that k3s ships the NetworkPolicy controller and `local-path` | M0 |
 | P-2 | Choose the public hostname (`delphi.<domain>`) on Cloudflare (A-03) | M0 |
 | P-3 | ~~Create the GitHub fine-grained PAT (`read:packages`) for cluster pulls~~. Dropped: the repo and its package are public (A-05) | — |
-| P-4 | Anthropic API key with a spend limit set in the Anthropic console | M5 |
+| P-4 | AICredits API key with a rupee budget set on it (ADR-0021) | M5 |
 | P-5 | Native-speaker reviewers for Telugu / Hindi / Tamil variants (A-08) | M4 (Telugu for S-1) |
 
 ## Overview

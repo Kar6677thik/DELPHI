@@ -126,8 +126,9 @@ export interface PaymentDraft {
 
 /**
  * What is happening around the customer while they pay, which the bank app's SDK would report
- * (docs/08 §5). A browser cannot see the phone's call or screen, so the presenter sets it. Each
- * preset sits clearly on one side of the KB's classifier thresholds (`kb/engine.yaml`
+ * (docs/08 §5). The mock phone's own call and shared screen give the first two
+ * (`src/phone/phoneSystem.ts`); a browser cannot see how the customer types, so the presenter
+ * sets that. Each preset sits clearly on one side of the KB's classifier thresholds (`kb/engine.yaml`
  * `classifiers`: a field dwell over 20 s or a paste is HESITANT_OR_PASTED, a typing-cadence z
  * over 3.0 is CADENCE_MISMATCH).
  */
