@@ -435,16 +435,27 @@ they left it underneath.
 - The Theatre's phone has neither. Opening the call's screen is not an app switch: a question's
   `visibility_hidden_count` still counts only the browser's own (doc 08 §4).
 
-**"Around the customer"**, above the phone (hidden in "Phone only"), says what the bank app's SDK
-reports:
-- **the call, read from the phone:** no call (also while it only rings), on a call with an
-  unknown number, or on a call with a contact;
-- **the shared screen, read from the phone:** sends both flags, remote access and screen share;
-- **typing,** which a browser cannot see, so the presenter sets it: natural, pasted and hesitant
-  (a paste and a 34 s field dwell), or not their rhythm (a cadence z of 4.1).
+**Adding a beneficiary (#578).** In free play, "Pay to" starts with "Add beneficiary": what the
+customer calls them, then a UPI ID, or a bank account (the holder's name, the account number twice
+and the IFSC). Each field is checked for its form. The new beneficiary joins "Pay to" under that
+name and is selected, with UPI or IMPS as the channel. The page keeps it until it is reloaded; the
+API saves no payee.
+- **A UPI ID** is sent as `new_payee` (doc 16), which the bank resolves when the customer pays. One
+  that no account has is refused then.
+- **A bank account** is paid to a stand-in, another demo customer's account, and the form says so:
+  the demo bank stores no account numbers or IFSC codes. What was typed stays in the browser.
+
+**What the bank app's SDK reports** comes from the phone itself; nothing beside it sets a signal:
+- **the call:** no call (also while it only rings), on a call with an unknown number, or on a call
+  with a contact;
+- **the shared screen:** sends both flags, remote access and screen share;
+- **a paste:** pasting (or dropping) the UPI ID or the account number when a beneficiary is added
+  sets `paste_on_account_field` on every payment to them. Emptying the field and typing it clears
+  that;
+- **the rest of the typing,** which a browser cannot see: natural, or what a story's script says.
 
 The payment carries these as its telemetry (doc 08 §5), with the session's real length from the
-moment the form opened. Each preset sits clearly on one side of the KB's classifier thresholds
+moment the form opened. Each value sits clearly on one side of the KB's classifier thresholds
 (a 20 s dwell, a cadence z of 3.0), so CALL_STATUS, DEVICE_POSTURE and SESSION_BEHAVIOUR observe
 what happened on the phone. The default is calm: no call, no shared screen, natural typing.
 Choosing another customer, or free play, starts from a calm phone.

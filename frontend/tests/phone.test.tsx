@@ -293,7 +293,6 @@ describe('/phone', () => {
       const sent = mockApi();
       const { user } = renderApp('/phone');
       const phone = within(await screen.findByRole('region', { name: 'Customer’s phone' }));
-      const around = within(screen.getByRole('group', { name: 'Around the customer' }));
       // Typed before the call: the form is still there, and filled in, after it.
       await user.type(phone.getByLabelText('Amount'), '480000');
       if (call) {
@@ -301,7 +300,6 @@ describe('/phone', () => {
         await user.click(phone.getByRole('radio', { name: call }));
         await user.click(phone.getByRole('button', { name: 'Close Quick Settings' }));
         await user.click(phone.getByRole('button', { name: 'Simulate an incoming call' }));
-        expect(around.getByText('Ringing, not answered')).toBeVisible();
         await user.click(phone.getByRole('button', { name: 'Accept' }));
         await user.click(phone.getByRole('button', { name: 'Back to DemoBank' }));
       }
@@ -310,7 +308,6 @@ describe('/phone', () => {
         await user.click(phone.getByRole('button', { name: /Screen sharing/ }));
         await user.click(phone.getByRole('button', { name: 'Start Sharing' }));
       }
-      await user.click(around.getByRole('button', { name: 'Not their rhythm' }));
       expect(phone.getByLabelText('Amount')).toHaveValue('480000');
       await user.click(phone.getByRole('button', { name: /Pay/ }));
       await phone.findByText('Checking this payment');
@@ -322,7 +319,7 @@ describe('/phone', () => {
             remote_access_active: share,
             screen_share_active: share,
             paste_on_account_field: false,
-            typing_cadence_z: 4.1,
+            typing_cadence_z: 0.4,
           },
         },
       });
@@ -534,14 +531,11 @@ describe('/phone demo stories', () => {
     expect(router.state.location.search).toBe('');
 
     // The story's caller rings: nothing is answered for the customer.
-    const around = screen.getByRole('group', { name: 'Around the customer' });
-    expect(within(around).getByText('Ringing, not answered')).toBeVisible();
     const phone = screen.getByRole('region', { name: 'Customer’s phone' });
     expect(within(phone).getByRole('dialog', { name: 'Incoming call' })).toHaveTextContent(
       'Unknown Caller',
     );
     await user.click(within(phone).getByRole('button', { name: 'Accept' }));
-    expect(within(around).getByText('On a call, unknown number')).toBeVisible();
     await user.click(within(phone).getByRole('button', { name: 'Back to DemoBank' }));
     expect(within(phone).getByRole('radio', { name: 'New payee' })).toBeChecked();
     expect(within(phone).getByLabelText('Amount')).toHaveValue('480000');
@@ -603,9 +597,8 @@ describe('/phone demo stories', () => {
     const phone = screen.getByRole('region', { name: 'Customer’s phone' });
     expect(within(phone).queryByRole('radio', { name: 'New payee' })).toBeNull();
     expect(within(phone).getByLabelText('Amount')).toHaveValue('');
-    const around = screen.getByRole('group', { name: 'Around the customer' });
-    expect(within(around).getByText('No call')).toBeVisible();
     expect(within(phone).queryByRole('dialog')).toBeNull();
+    expect(within(phone).queryByRole('button', { name: /^Call in progress/ })).toBeNull();
   });
 
   it('says when the story could not be staged', async () => {
