@@ -19,13 +19,13 @@ import {
 } from '../api/demo';
 import {
   CALM,
-  type CallSituation,
   CHANNELS,
   CHANNEL_LABEL,
+  type PaidTo,
   type PayChannel,
   type PaymentDraft,
   type Persona,
-  type PersonaPayee,
+  type PhonePayment,
   type PhoneEvent,
   type ProbeAnswer,
   type ClientSignals,
@@ -49,6 +49,8 @@ import { MoneyText, formatPaise } from '../components/MoneyText';
 import { ProblemAlert } from '../components/ProblemAlert';
 import { RiskTable } from '../components/RiskTable';
 import { decisionText, humanise } from '../lib/format';
+import { AddBeneficiary } from '../phone/AddBeneficiary';
+import type { Beneficiary } from '../phone/beneficiary';
 import { DecisionScreen } from '../phone/DecisionScreen';
 import { BeliefView, hasWebGL } from '../theatre/BeliefView';
 import { PhoneFrame } from '../phone/PhoneFrame';
@@ -82,10 +84,10 @@ export function PhonePage() {
   const [personaId, setPersonaId] = useState<string | null>(null);
   const [phoneOnly, setPhoneOnly] = useState(false);
   const [flight, setFlight] = useState<Flight | null>(null);
-  // The call and the shared screen happen on the phone; only the typing is set beside it.
+  // The call and the shared screen happen on the phone, and so does adding a beneficiary.
   const system = usePhoneSystem();
   const { dispatch: phoneDo } = system;
-  const [typing, setTyping] = useState<TypingSituation>(CALM.typing);
+  const [added, setAdded] = useState<Readonly<Record<string, readonly Beneficiary[]>>>({});
   const queryClient = useQueryClient();
 
   // An interactive demo story (#101): the job stages the story's payment, then the phone is its
@@ -101,7 +103,6 @@ export function PhonePage() {
     setAppliedJobId(storyJobId);
     setPersonaId(staged.customerId);
     phoneDo({ type: 'START_FROM', situation: staged.situation });
-    setTyping(staged.situation.typing);
     setFlight(null);
   }
   const { mutate: startStory } = runStory;
@@ -170,7 +171,12 @@ export function PhonePage() {
       persona={persona}
       story={staged?.customerId === persona.customer_id ? staged : null}
       system={system}
-      typing={typing}
+      beneficiaries={added[persona.customer_id] ?? []}
+      standInAccountId={standInAccount(personas.data ?? [], persona)}
+      onAddBeneficiary={(b) => {
+        const id = persona.customer_id;
+        setAdded((all) => ({ ...all, [id]: [b, ...(all[id] ?? [])] }));
+      }}
       flight={flight}
       onFlight={setFlight}
     />
@@ -223,7 +229,6 @@ export function PhonePage() {
                   setStoryJobId(null);
                   setAppliedJobId(null);
                   phoneDo({ type: 'START_FROM', situation: CALM });
-                  setTyping(CALM.typing);
                   setFlight(null);
                 }}
                 className="mt-1 block h-[34px] rounded-full border border-control bg-surface px-4 text-[13px] text-ink"
@@ -285,8 +290,6 @@ export function PhonePage() {
 
       <StoryStatus staging={staging} error={runStory.error} job={storyJob.data} staged={staged} />
 
-      {phone && <SituationBar system={system} typing={typing} onTyping={setTyping} />}
-
       {phone && (
         <div className="mt-6 grid items-start gap-8 lg:grid-cols-[372px_minmax(0,1fr)]">
           {phone}
@@ -302,14 +305,19 @@ function Phone({
   persona,
   story,
   system,
-  typing,
+  beneficiaries,
+  standInAccountId,
+  onAddBeneficiary,
   flight,
   onFlight,
 }: {
   persona: Persona;
   story: StagedStory | null;
   system: PhoneSystem;
-  typing: TypingSituation;
+  /** Those this customer added on the phone, newest first. */
+  beneficiaries: readonly Beneficiary[];
+  standInAccountId: string | null;
+  onAddBeneficiary: (beneficiary: Beneficiary) => void;
   flight: Flight | null;
   onFlight: React.Dispatch<React.SetStateAction<Flight | null>>;
 }) {
@@ -353,10 +361,13 @@ function Phone({
     screen = (
       <PayScreen
         persona={persona}
-        story={story?.payment ?? null}
+        story={story}
         busy={start.isPending}
         error={start.error}
-        onPay={(draft, sessionSeconds) => {
+        beneficiaries={beneficiaries}
+        standInAccountId={standInAccountId}
+        onAddBeneficiary={onAddBeneficiary}
+        onPay={(draft, typing, sessionSeconds) => {
           const situation: Situation = {
             call: callSituation(system.state.call),
             screenShared: system.state.screenShared,
@@ -435,58 +446,84 @@ function PayScreen({
   story,
   busy,
   error,
+  beneficiaries,
+  standInAccountId,
+  onAddBeneficiary,
   onPay,
 }: {
   persona: Persona;
   /** A demo story's payment: the form starts filled in with it. */
-  story: PaymentDraft | null;
+  story: StagedStory | null;
   busy: boolean;
   error: Error | null;
-  onPay: (
-    draft: {
-      payer_account_id: string;
-      payee_account_id: string;
-      amount_paise: number;
-      channel: PayChannel;
-      device_id: string;
-      story_local_time?: string;
-      story_job_id?: string;
-    },
-    sessionSeconds: number,
-  ) => void;
+  beneficiaries: readonly Beneficiary[];
+  standInAccountId: string | null;
+  onAddBeneficiary: (beneficiary: Beneficiary) => void;
+  onPay: (draft: PhonePayment, typing: TypingSituation, sessionSeconds: number) => void;
 }) {
   // When the customer opened the payment form: the session's length goes with the telemetry.
   const openedAt = useRef(0);
   useEffect(() => {
     openedAt.current = Date.now();
   }, []);
+  const scripted = story?.payment;
   const account =
-    persona.accounts.find((a) => a.id === story?.payer_account_id) ?? persona.accounts[0];
+    persona.accounts.find((a) => a.id === scripted?.payer_account_id) ?? persona.accounts[0];
   // S-2's "new phone today" is staged by the story, so it is not among the persona's devices.
-  const deviceId = story?.device_id ?? persona.devices[0]?.id;
-  const payees = withStoryPayee(persona.payees, story);
-  const [payee, setPayee] = useState(story?.payee_account_id ?? payees[0]?.account_id ?? '');
-  const [rupees, setRupees] = useState(story ? String(story.amount_paise / PAISE_PER_RUPEE) : '');
-  const [channel, setChannel] = useState<PayChannel>(story?.channel ?? 'UPI_PUSH');
+  const deviceId = scripted?.device_id ?? persona.devices[0]?.id;
+  // Adding a beneficiary is free play's: a story pays the payee it staged.
+  const payees = [
+    ...(story ? [] : beneficiaries.map(addedChoice)),
+    ...savedChoices(persona, scripted),
+  ];
+  const [payeeKey, setPayeeKey] = useState(scripted?.payee_account_id ?? payees[0]?.key ?? '');
+  const payee = payees.find((p) => p.key === payeeKey);
+  const [adding, setAdding] = useState(false);
+  const [rupees, setRupees] = useState(
+    scripted ? String(scripted.amount_paise / PAISE_PER_RUPEE) : '',
+  );
+  const [channel, setChannel] = useState<PayChannel>(scripted?.channel ?? 'UPI_PUSH');
   const amount = Math.round(Number(rupees.replace(/,/g, '')) * PAISE_PER_RUPEE);
   const valid = Boolean(account && deviceId && payee) && Number.isFinite(amount) && amount > 0;
+
+  if (adding) {
+    return (
+      <AddBeneficiary
+        ownUpiIds={persona.accounts.flatMap((a) => a.vpa ?? [])}
+        savedUpiIds={payees.flatMap((p) => p.detail ?? [])}
+        standInAccountId={standInAccountId}
+        onCancel={() => {
+          setAdding(false);
+        }}
+        onAdd={(b) => {
+          onAddBeneficiary(b);
+          setPayeeKey(b.id);
+          setChannel(b.method === 'UPI' ? 'UPI_PUSH' : 'IMPS');
+          setAdding(false);
+        }}
+      />
+    );
+  }
 
   return (
     <form
       className="flex h-full flex-col"
       onSubmit={(event) => {
         event.preventDefault();
-        if (valid && account && deviceId) {
+        if (valid && account && deviceId && payee) {
           onPay(
             {
               payer_account_id: account.id,
-              payee_account_id: payee,
+              ...payee.paidTo,
               amount_paise: amount,
               channel,
               device_id: deviceId,
-              ...(story?.story_local_time ? { story_local_time: story.story_local_time } : {}),
-              ...(story?.story_job_id ? { story_job_id: story.story_job_id } : {}),
+              ...(scripted?.story_local_time
+                ? { story_local_time: scripted.story_local_time }
+                : {}),
+              ...(scripted?.story_job_id ? { story_job_id: scripted.story_job_id } : {}),
             },
+            payee.pasted ? 'PASTED' : (story?.situation.typing ?? CALM.typing),
             elapsedSeconds(openedAt.current),
           );
         }
@@ -500,21 +537,41 @@ function PayScreen({
       )}
       <fieldset className="mt-6">
         <legend className="text-[13px] text-white/70">Pay to</legend>
-        <div className="mt-2 max-h-[208px] space-y-1 overflow-y-auto">
+        {!story && (
+          <button
+            type="button"
+            onClick={() => {
+              setAdding(true);
+            }}
+            className="mt-2 flex w-full items-center gap-3 rounded-xl px-3 py-1.5 text-left text-[14px] transition-colors hover:bg-white/[.06]"
+          >
+            <span
+              aria-hidden="true"
+              className="flex size-9 shrink-0 items-center justify-center rounded-full border border-white/30 text-[18px]"
+            >
+              +
+            </span>
+            Add beneficiary
+          </button>
+        )}
+        <div
+          className={`mt-1 space-y-1 overflow-y-auto ${story ? 'max-h-[208px]' : 'max-h-[164px]'}`}
+        >
           {payees.map((p) => (
             <label
-              key={p.account_id}
+              key={p.key}
               className={`flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 transition-colors ${
-                payee === p.account_id ? 'bg-white/[.12]' : 'hover:bg-white/[.06]'
+                payeeKey === p.key ? 'bg-white/[.12]' : 'hover:bg-white/[.06]'
               }`}
             >
               <input
                 type="radio"
                 name="payee"
-                value={p.account_id}
-                checked={payee === p.account_id}
+                value={p.key}
+                checked={payeeKey === p.key}
                 onChange={() => {
-                  setPayee(p.account_id);
+                  setPayeeKey(p.key);
+                  if (p.channel) setChannel(p.channel);
                 }}
                 className="sr-only"
               />
@@ -526,7 +583,9 @@ function PayScreen({
               </span>
               <span className="min-w-0">
                 <span className="block truncate text-[15px]">{p.label}</span>
-                {p.vpa && <span className="block text-[12px] text-white/55">{p.vpa}</span>}
+                {p.detail && (
+                  <span className="block truncate text-[12px] text-white/55">{p.detail}</span>
+                )}
               </span>
             </label>
           ))}
@@ -803,15 +862,64 @@ function Thinking({ session, styles }: { session: GuardianSessionView; styles: H
   );
 }
 
-/** The persona's saved payees, and the story's payee first when it is a new one. */
-type PayeeChoice = Pick<PersonaPayee, 'account_id' | 'label' | 'vpa'>;
+/** One row of "Pay to". */
+interface PayeeChoice {
+  key: string;
+  label: string;
+  detail: string | null;
+  paidTo: PaidTo;
+  /** Its account details were pasted when it was added. */
+  pasted: boolean;
+  /** How it is paid by default, when that is known. */
+  channel?: PayChannel;
+}
 
-function withStoryPayee(
-  payees: readonly PayeeChoice[],
-  story: PaymentDraft | null,
-): readonly PayeeChoice[] {
-  if (!story || payees.some((p) => p.account_id === story.payee_account_id)) return payees;
-  return [{ account_id: story.payee_account_id, label: 'New payee', vpa: null }, ...payees];
+/** The persona's saved payees, and the story's payee first when it is a new one. */
+function savedChoices(persona: Persona, story: PaymentDraft | undefined): readonly PayeeChoice[] {
+  const saved = persona.payees.map((p) => ({
+    key: p.account_id,
+    label: p.label,
+    detail: p.vpa ?? null,
+    paidTo: { payee_account_id: p.account_id },
+    pasted: false,
+  }));
+  if (!story || saved.some((p) => p.key === story.payee_account_id)) return saved;
+  const payee_account_id = story.payee_account_id;
+  return [
+    {
+      key: payee_account_id,
+      label: 'New payee',
+      detail: null,
+      paidTo: { payee_account_id },
+      pasted: false,
+    },
+    ...saved,
+  ];
+}
+
+function addedChoice(b: Beneficiary): PayeeChoice {
+  return {
+    key: b.id,
+    label: b.name,
+    detail: b.detail,
+    paidTo: b.paidTo,
+    pasted: b.pasted,
+    channel: b.method === 'UPI' ? 'UPI_PUSH' : 'IMPS',
+  };
+}
+
+/**
+ * Where a bank-account beneficiary is paid (#578): the demo bank stores no account numbers, so
+ * another demo customer's account that this one has not saved stands in for it.
+ */
+function standInAccount(personas: readonly Persona[], payer: Persona): string | null {
+  const saved = new Set(payer.payees.map((p) => p.account_id));
+  return (
+    personas
+      .filter((p) => p.customer_id !== payer.customer_id)
+      .flatMap((p) => p.accounts)
+      .find((a) => !saved.has(a.id))?.id ?? null
+  );
 }
 
 /** Where an interactive story is: being staged, failed, or ready to pay. */
@@ -861,75 +969,4 @@ function StoryStatus({
 /** Seconds since `since` (ms since the epoch), read when the customer pays. */
 function elapsedSeconds(since: number): number {
   return (Date.now() - since) / 1000;
-}
-
-const CALL_REPORT: Readonly<Record<CallSituation, string>> = {
-  NONE: 'No call',
-  UNKNOWN_NUMBER: 'On a call, unknown number',
-  CONTACT: 'On a call, a contact',
-};
-
-const TYPINGS: readonly { value: TypingSituation; label: string }[] = [
-  { value: 'NATURAL', label: 'Natural' },
-  { value: 'HESITANT', label: 'Pasted, hesitant' },
-  { value: 'NOT_THEIR_RHYTHM', label: 'Not their rhythm' },
-];
-
-/**
- * What the bank app's SDK sees around the customer (docs/08 §5), which the payment carries as
- * its telemetry. The call and the shared screen are read from the phone, where they happen
- * (#575); a browser cannot see how the customer types, so the presenter sets that. Hidden in
- * "Phone only".
- */
-function SituationBar({
-  system,
-  typing,
-  onTyping,
-}: {
-  system: PhoneSystem;
-  typing: TypingSituation;
-  onTyping: (next: TypingSituation) => void;
-}) {
-  const { call, screenShared } = system.state;
-  const ringing = call?.startedAt === null;
-  const report = (on: boolean) => `text-[13px] ${on ? 'text-ink' : 'text-muted'}`;
-  return (
-    <fieldset className="mt-6 flex flex-wrap items-center gap-x-8 gap-y-3 rounded-md bg-surface px-5 py-3.5">
-      <legend className="sr-only">Around the customer</legend>
-      <p className="text-[12px] text-muted">
-        Around the customer
-        <span className="block text-[11px]">what the bank app’s SDK reports</span>
-      </p>
-      <p className={report(call !== null)}>
-        {ringing ? 'Ringing, not answered' : CALL_REPORT[callSituation(call)]}
-      </p>
-      <p className={report(screenShared)}>
-        {screenShared ? 'Screen shared or remote access' : 'Screen not shared'}
-      </p>
-      <div role="group" aria-label="Typing" className="flex flex-wrap items-center gap-1">
-        <span className="mr-1 text-[12px] text-muted">Typing</span>
-        {TYPINGS.map((t) => (
-          <button
-            key={t.value}
-            type="button"
-            aria-pressed={typing === t.value}
-            className={`h-[30px] rounded-full px-3.5 text-[13px] transition-colors ${
-              typing === t.value
-                ? 'bg-raised text-ink ring-1 ring-soft'
-                : 'text-muted hover:text-ink'
-            }`}
-            onClick={() => {
-              onTyping(t.value);
-            }}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
-      <p className="text-[12px] text-muted">
-        On the phone: the floating button starts a call; swipe down from the top, or press the
-        battery, for screen sharing.
-      </p>
-    </fieldset>
-  );
 }

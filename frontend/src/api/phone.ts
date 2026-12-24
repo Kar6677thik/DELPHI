@@ -112,6 +112,9 @@ export const CHANNEL_LABEL: Readonly<Record<string, string>> = {
   RTGS: 'RTGS',
 };
 
+/** Who is paid: an account the bank knows, or a UPI ID the customer typed, which it resolves. */
+export type PaidTo = { payee_account_id: string } | { new_payee: { vpa: string } };
+
 export interface PaymentDraft {
   payer_account_id: string;
   payee_account_id: string;
@@ -124,16 +127,19 @@ export interface PaymentDraft {
   story_job_id?: string;
 }
 
+/** The payment the phone sends. */
+export type PhonePayment = Omit<PaymentDraft, 'payee_account_id'> & PaidTo;
+
 /**
  * What is happening around the customer while they pay, which the bank app's SDK would report
  * (docs/08 §5). The mock phone's own call and shared screen give the first two
- * (`src/phone/phoneSystem.ts`); a browser cannot see how the customer types, so the presenter
- * sets that. Each preset sits clearly on one side of the KB's classifier thresholds (`kb/engine.yaml`
+ * (`src/phone/phoneSystem.ts`), a beneficiary's pasted details set PASTED (#578), and a story's
+ * script gives the rest. Each preset sits clearly on one side of the KB's classifier thresholds (`kb/engine.yaml`
  * `classifiers`: a field dwell over 20 s or a paste is HESITANT_OR_PASTED, a typing-cadence z
  * over 3.0 is CADENCE_MISMATCH).
  */
 export type CallSituation = 'NONE' | 'UNKNOWN_NUMBER' | 'CONTACT';
-export type TypingSituation = 'NATURAL' | 'HESITANT' | 'NOT_THEIR_RHYTHM';
+export type TypingSituation = 'NATURAL' | 'PASTED' | 'HESITANT' | 'NOT_THEIR_RHYTHM';
 
 export interface Situation {
   call: CallSituation;
@@ -148,6 +154,8 @@ const TYPING: Readonly<
   Record<TypingSituation, { typing_cadence_z: number; paste: boolean; dwell_s: number }>
 > = {
   NATURAL: { typing_cadence_z: 0.4, paste: false, dwell_s: 6 },
+  // Pasted the payee's UPI ID or account number, and nothing else out of the ordinary.
+  PASTED: { typing_cadence_z: 0.4, paste: true, dwell_s: 6 },
   // Pasted the payee's details, and lingered on a field (an instruction being read out).
   HESITANT: { typing_cadence_z: 0.8, paste: true, dwell_s: 34 },
   // Someone else's rhythm: dictated, or typed by another person.
@@ -155,7 +163,7 @@ const TYPING: Readonly<
 };
 
 /**
- * The situation a story's scripted telemetry describes (docs/14 §6), so "Around the customer"
+ * The situation a story's scripted telemetry describes (docs/14 §6), so the phone
  * starts where the story does. The typing is read against the presets above: a cadence as far
  * off as "not their rhythm", or a paste or a dwell as long as "hesitant".
  */
@@ -230,7 +238,7 @@ async function postForJson<T>(path: string, body: unknown): Promise<T> {
 /** Pay: `POST /guardian/sessions` starts the Guardian on the payment (docs/16). */
 export function useStartPayment() {
   return useMutation({
-    mutationFn: (args: { payment: PaymentDraft; telemetry: Schemas['TelemetryIn'] }) => {
+    mutationFn: (args: { payment: PhonePayment; telemetry: Schemas['TelemetryIn'] }) => {
       const body: Schemas['StartSessionRequest'] = {
         payment: { ...args.payment, telemetry: args.telemetry },
       };
