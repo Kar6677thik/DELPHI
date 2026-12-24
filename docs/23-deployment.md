@@ -203,8 +203,9 @@ node address range allowed to reach it, and the optional monitoring scrape rule.
 - Secrets are created by the bootstrap from values generated on the operator's machine, and
   mounted with `envFrom: secretRef`. Manifests never name keys and never inline a value.
   - **Secret `delphi-app`**, for the api: the app's database URL, the bootstrap admin and the
-    server secret `DELPHI_SECRET_KEY` (it keys the OTP digest). Later also the LLM key.
-  - **Secret `delphi-worker`**, for the worker only: the app and sim database URLs.
+    server secret `DELPHI_SECRET_KEY` (it keys the OTP digest).
+  - **Secret `delphi-worker`**, for the worker only: the app and sim database URLs, and the
+    LLM key once the model is turned on (only the worker calls it, doc 15 §3).
   - **Secret `delphi-migrate`**, for the migrate Job: the owner database URL.
   - **Secret `delphi-seed`**, for the seed Job: the app's database URL only.
   - **Secret `delphi-postgres`**, for Postgres and the backup: the superuser and role passwords.
@@ -329,10 +330,11 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_EVAL_WORKERS` | `4` | evaluation run | doc 22 §1: worker processes for one evaluation run. Evaluation does not run in the cluster's worker pod (1536Mi): it runs off-cluster or as its own Job sized for it |
 | `DELPHI_DATASET_PROFILES` | `test,demo,eval` | api, worker | ConfigMap: `test,demo` on the home server (the `eval` dataset needs about 3.8 GiB; §4). `POST /admin/datasets`, `delphi seed` and `GENERATE_DATASET` refuse other profiles |
 | `DELPHI_RATE_LIMIT_PER_S` / `DELPHI_RATE_LIMIT_BURST` | `20` / `40` | api | doc 16 §1 |
-| `DELPHI_LLM_PROVIDER` | `template` | api, worker | `anthropic` or `template` (the kill switch, doc 15 §3). With `template` no model is called |
-| `DELPHI_LLM_MODEL` / `DELPHI_LLM_DAILY_TOKEN_BUDGET` | `claude-opus-5-5` / `2000000` | api, worker | doc 15 §3. Above the budget, calls fall back to the template until 00:00 UTC |
-| `DELPHI_LLM_SERVER_FALLBACK` | `true` | api, worker | doc 15 §3 (#568). `false` sends the request without Anthropic's server-side fallback, for a model or endpoint that does not take it |
-| `ANTHROPIC_API_KEY` | unset | api, worker | Secret `delphi-app` (#3). Never logged |
+| `DELPHI_LLM_PROVIDER` | `template` | worker | `anthropic` or `template` (the kill switch, doc 15 §3). With `template` no model is called |
+| `DELPHI_LLM_MODEL` / `DELPHI_LLM_DAILY_TOKEN_BUDGET` | `claude-opus-5-5` / `2000000` | worker | doc 15 §3. Above the budget, calls fall back to the template until 00:00 UTC |
+| `DELPHI_LLM_SERVER_FALLBACK` | `true` | worker | doc 15 §3 (#568). `false` sends the request without Anthropic's server-side fallback, for a model or endpoint that does not take it |
+| `ANTHROPIC_BASE_URL` | unset (Anthropic's own endpoint) | worker | Read by the Anthropic SDK. `https://api.aicredits.in` for the AICredits gateway, with `DELPHI_LLM_MODEL=anthropic/claude-haiku-5.5` and `DELPHI_LLM_SERVER_FALLBACK=false` (ADR-0021, #572) |
+| `ANTHROPIC_API_KEY` | unset | worker only | The AICredits key (ADR-0021). Secret `delphi-worker` (#3, #571). Never logged |
 | `DELPHI_BOOTSTRAP_ADMIN_USERNAME` / `DELPHI_BOOTSTRAP_ADMIN_PASSWORD` | unset | api | Secret `delphi-app`. Required only while `users` is empty: the api then creates this ADMIN, or exits with code 2 if they are unset (doc 19 §2) |
 
 New settings join this table together with the code that reads them. `DELPHI_TIME_MODE`
@@ -450,7 +452,7 @@ and the run summary shows its digest.
 | Server rebooted | Pods restart on their own. Startup probes allow a cold start; the worker reclaims expired job leases |
 | Payments answer 503 `NOT_INITIALISED` after a release, or the worker logs `sensing.retrain_left_obsolete_models` | The release changed the model format (ADR-0020) and its automatic retrain did not replace the models. Admin → Jobs: read the last `TRAIN_SENSING` (its error, or `not_trained` in its result), fix the cause, then `POST /admin/sensing/train`. If it is still queued or running, wait for it |
 | Jobs stuck | Admin → Jobs; jobs whose `locked_until` has passed are reclaimed automatically; retry failed ones |
-| LLM failing | Overview shows the fallback rate; check `llm_calls`; set `DELPHI_LLM_PROVIDER=template` in `delphi-config` (operator) and restart the api |
+| LLM failing | Overview shows the fallback rate; check `llm_calls`; set `DELPHI_LLM_PROVIDER=template` in `delphi-config` (operator) and restart the worker |
 | Disk filling | Prune old backups; run `RETENTION_SWEEP`; check the node's free disk with the operator |
 
 ## 10. Local development

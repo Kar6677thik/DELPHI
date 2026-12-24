@@ -60,7 +60,7 @@ code implements this spec. If they disagree, the spec wins until a PR changes bo
 | Decisions | Pure Bayesian engine (functional core). The LLM never decides | 0004 |
 | Probe selection | Depth-limited lookahead value of information, run after a passive-first phase | 0005 |
 | Detection-as-code | The knowledge base is an immutable, versioned bundle. KB v1 is seeded from YAML in git | 0006 |
-| LLM | Claude API (`claude-opus-5-5`) behind a provider port, with a deterministic template fallback | 0007 |
+| LLM | Claude (Haiku 5.5, through the AICredits gateway) behind a provider port, with a deterministic template fallback | 0007, 0021 |
 | UI | React + TypeScript SPA (Vite), served by the API process | 0008 |
 | Deploy | Manual, owner-approved `workflow_dispatch`: GitHub Actions builds, attests and deploys by digest over the tailnet with a namespace-scoped account. No bot commits | 0015 (supersedes 0009) |
 | Access | The server's shared Cloudflare Tunnel to `delphi.karthiksurkanti.in`, protected by app login | 0010, 0015 |
