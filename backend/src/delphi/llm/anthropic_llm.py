@@ -14,7 +14,9 @@ One Messages API request per call, configured per docs/15 §3:
   on top of that in ``LlmService``;
 - **refusals**: ``stop_reason == "refusal"`` is checked before the content is read, and the
   server-side fallback is on (``fallbacks="default"``, beta ``server-side-fallback-2026-07-01``):
-  a declined request is re-run on Anthropic's recommended model for that refusal category;
+  a declined request is re-run on Anthropic's recommended model for that refusal category.
+  ``server_fallback=False`` (``DELPHI_LLM_SERVER_FALLBACK``) sends the same request without it,
+  on the stable Messages API (#568);
 - **timeouts and retries**: ``timeout=20`` s, ``max_retries=2`` (the SDK retries
   408/409/429/5xx and connection errors).
 
@@ -32,7 +34,8 @@ from collections.abc import Mapping
 from typing import Any, Literal
 
 import anthropic
-from anthropic.types.beta import BetaOutputConfigParam, BetaUserMessageParam
+from anthropic.types import Message
+from anthropic.types.beta import BetaMessage
 from pydantic import BaseModel, ValidationError
 
 from delphi.llm.port import LlmRequest, LlmResult, LlmStatus, Purpose
@@ -104,9 +107,11 @@ class AnthropicLlm:
         *,
         model: str,
         api_key: str | None = None,
+        server_fallback: bool = True,
         client: anthropic.Anthropic | None = None,
     ) -> None:
         self._model = model
+        self._server_fallback = server_fallback
         self._client = client or anthropic.Anthropic(
             api_key=api_key, timeout=TIMEOUT_S, max_retries=MAX_RETRIES
         )
@@ -114,6 +119,31 @@ class AnthropicLlm:
     @property
     def name(self) -> str:
         return PROVIDER
+
+    def _send(self, request: LlmRequest) -> BetaMessage | Message:
+        content = user_message(request.user_payload)
+        effort = EFFORT[request.purpose]
+        schema = output_schema(request.output_schema)
+        if not self._server_fallback:
+            return self._client.messages.create(
+                model=self._model,
+                max_tokens=request.max_tokens,
+                system=request.system,
+                messages=[{"role": "user", "content": content}],
+                output_config={
+                    "effort": effort,
+                    "format": {"type": "json_schema", "schema": schema},
+                },
+            )
+        return self._client.beta.messages.create(
+            model=self._model,
+            max_tokens=request.max_tokens,
+            system=request.system,
+            messages=[{"role": "user", "content": content}],
+            output_config={"effort": effort, "format": {"type": "json_schema", "schema": schema}},
+            betas=[FALLBACK_BETA],
+            fallbacks="default",
+        )
 
     def generate(self, request: LlmRequest) -> LlmResult:
         started = time.perf_counter()
@@ -129,24 +159,8 @@ class AnthropicLlm:
                 **kw,
             )
 
-        message: BetaUserMessageParam = {
-            "role": "user",
-            "content": user_message(request.user_payload),
-        }
-        config: BetaOutputConfigParam = {
-            "effort": EFFORT[request.purpose],
-            "format": {"type": "json_schema", "schema": output_schema(request.output_schema)},
-        }
         try:
-            response = self._client.beta.messages.create(
-                model=self._model,
-                max_tokens=request.max_tokens,
-                system=request.system,
-                messages=[message],
-                output_config=config,
-                betas=[FALLBACK_BETA],
-                fallbacks="default",
-            )
+            response = self._send(request)
         except anthropic.APITimeoutError:
             return result(LlmStatus.ERROR, error="timeout")
         except anthropic.RateLimitError:

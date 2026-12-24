@@ -6,7 +6,7 @@ minimised, the current prompt, the purpose's schema and token cap. Each output i
 the production validators (docs/15 §5). The run passes on the docs/15 §8 criteria:
 
 - **citation validity** 100%: every model output cites only records in its payload, and cites;
-- **numeric fidelity** 100%: every number written is one of the cited records' facts;
+- **numeric fidelity** 100%: every number, date and time written is one of the cited records';
 - **decision-language violations** 0;
 - **fallback rate** ≤ 10%: the share of cases where the service would have used the template
   (an error, a refusal, a timeout, or an output that failed validation).
@@ -34,7 +34,7 @@ from delphi.llm.validators import validate
 CASES_FILE = Path(__file__).resolve().parents[3] / "tests" / "llm_eval" / "cases.jsonl"
 MAX_FALLBACK_RATE = 0.10  # docs/15 §8
 _CITATION_FAILURES = ("no citation", "cites records not in the payload")
-_NUMBER_FAILURE = "number "
+_NUMBER_FAILURES = ("number ", "date ", "time ")  # docs/15 §5 rule 3
 _DECISION_FAILURE = "decision language"
 _PERCENT = 100
 
@@ -87,7 +87,7 @@ class EvalReport:
 
     @property
     def numeric_fidelity(self) -> float | None:
-        return self._share_without(_NUMBER_FAILURE)
+        return self._share_without(*_NUMBER_FAILURES)
 
     @property
     def decision_violations(self) -> int:

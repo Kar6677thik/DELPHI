@@ -112,6 +112,17 @@ def test_each_failure_kind_is_scored() -> None:
     assert "| linked_complaints-3 | REFUSED | REFUSED |" in text
 
 
+@pytest.mark.parametrize("when", ["2025-01-01", "2026-11-11 09:59"])
+def test_a_wrong_date_or_time_counts_against_numeric_fidelity(when: str) -> None:
+    case = _case("linked_complaints-1")  # as of 2026-11-11 18:10
+    answer = EvidenceNarrative(
+        finding=f"2 complaints name the account, as of {when}.",
+        citations=[case.payload["record_id"]],
+    )
+    report = run_eval(Scripted({case.id: answer}), [case])
+    assert report.numeric_fidelity == 0.0 and not report.passed
+
+
 def test_the_request_is_the_one_the_service_sends() -> None:
     request = request_for(_case("payee_relationship-1"))
     assert request.purpose is Purpose.EVIDENCE_NARRATIVE and request.prompt_version

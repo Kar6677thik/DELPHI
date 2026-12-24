@@ -189,4 +189,8 @@ def primary_provider(settings: Settings) -> LlmPort | None:
     if key is None:
         log.warning("llm.no_api_key", provider="anthropic")  # never the key itself
         return None
-    return AnthropicLlm(model=settings.llm_model, api_key=key.get_secret_value())
+    return AnthropicLlm(
+        model=settings.llm_model,
+        api_key=key.get_secret_value(),
+        server_fallback=settings.llm_server_fallback,
+    )

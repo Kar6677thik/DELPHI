@@ -84,7 +84,7 @@ def test_a_valid_model_answer_is_used_and_recorded(env: Env) -> None:
     out = env.service(FakeLlm(seen=seen)).generate(Purpose.EVIDENCE_NARRATIVE, FAN_IN)
     assert out.source is NarrativeSource.LLM and out.parsed == GOOD
     [call] = env.calls()
-    assert (call["provider"], call["status"], call["prompt_version"]) == ("fake", "OK", "v1")
+    assert (call["provider"], call["status"], call["prompt_version"]) == ("fake", "OK", "v2")
     assert (call["input_tokens"], call["output_tokens"]) == (100, 50)
     assert call["request_redacted"]["facts"] == FAN_IN["facts"]
     assert call["validation"] == {"passed": True, "failures": []}

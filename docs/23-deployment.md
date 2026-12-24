@@ -331,6 +331,7 @@ to start, exit code 2, naming the variable, if one is missing or invalid.
 | `DELPHI_RATE_LIMIT_PER_S` / `DELPHI_RATE_LIMIT_BURST` | `20` / `40` | api | doc 16 §1 |
 | `DELPHI_LLM_PROVIDER` | `template` | api, worker | `anthropic` or `template` (the kill switch, doc 15 §3). With `template` no model is called |
 | `DELPHI_LLM_MODEL` / `DELPHI_LLM_DAILY_TOKEN_BUDGET` | `claude-opus-5-5` / `2000000` | api, worker | doc 15 §3. Above the budget, calls fall back to the template until 00:00 UTC |
+| `DELPHI_LLM_SERVER_FALLBACK` | `true` | api, worker | doc 15 §3 (#568). `false` sends the request without Anthropic's server-side fallback, for a model or endpoint that does not take it |
 | `ANTHROPIC_API_KEY` | unset | api, worker | Secret `delphi-app` (#3). Never logged |
 | `DELPHI_BOOTSTRAP_ADMIN_USERNAME` / `DELPHI_BOOTSTRAP_ADMIN_PASSWORD` | unset | api | Secret `delphi-app`. Required only while `users` is empty: the api then creates this ADMIN, or exits with code 2 if they are unset (doc 19 §2) |
 

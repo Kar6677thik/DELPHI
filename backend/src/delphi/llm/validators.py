@@ -7,7 +7,8 @@ the schema, and the schema is still re-validated here.
 3. **Numeric fidelity**: every number in the text equals a number in the *cited* records,
    after normalisation: rupees ↔ paise / 100, percent ↔ fraction × 100, compared at the
    precision the text shows. Indian digit grouping (``4,80,000``), ``₹`` and ``%`` are read.
-   Citation brackets, dates and clock times are not numbers for this check.
+   Every date and clock time equals one in the cited records too (``moments``, #568). A cited
+   ``record_id`` written in the text is not a number; anything else in brackets is read.
 4. **No decision language**: a case-insensitive blocklist (``DECISION_PATTERNS``).
 5. **Length**: the schema's limits (400 chars for a narrative, 1,200 for a summary).
 6. **Question variants**: option keys equal the source's exactly; no URLs, no phone numbers.
@@ -18,11 +19,13 @@ from __future__ import annotations
 import re
 from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
-from decimal import Decimal, InvalidOperation
+from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from pydantic import BaseModel, ValidationError
 
+from delphi.llm.moments import Moments, take_moments
 from delphi.llm.port import Purpose
 from delphi.llm.schemas import SCHEMAS, QuestionVariants
 
@@ -38,11 +41,6 @@ DECISION_PATTERNS: tuple[re.Pattern[str], ...] = tuple(
         r"\b(definitely|certainly|clearly)\s+(a\s+)?(fraud|mule|scam)",
         r"\bcriminal\b",
     )
-)
-_CITATION = re.compile(r"\[[^\]]*\]")
-_DATE_TIME = re.compile(
-    r"\b\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?\b"
-    r"|\b\d{1,2}:\d{2}(?::\d{2})?\b"
 )
 # A number as written: optional ₹, Indian or Western grouping, optional decimals, optional %.
 _NUMBER = re.compile(r"(₹\s?)?(?<![\w.])(\d{1,3}(?:,\d{2,3})+|\d+)(\.\d+)?(\s?%)?")
@@ -66,8 +64,8 @@ _CLOCK_AM_PM = re.compile(r"\b\d{1,2}[.:]\d{2}\s?(?:[ap]\.?m\b\.?)", re.IGNORECA
 
 # For the phone check (#322, #307 review), the date and time tokens: an ISO date (with an
 # optional time), a clock time, a day/month/year date and a clock time with am/pm, each found
-# where a digit group starts and ends, never inside one. ``_DATE_TIME`` stays as it is for the
-# number checks.
+# where a digit group starts and ends, never inside one. The number checks read dates and times
+# with ``moments`` instead.
 _ISO_DATE_TOKEN = re.compile(
     r"(?<!\d)\d{4}-\d{2}-\d{2}"
     r"(?:[T ]\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?)?(?!\d)"
@@ -189,8 +187,7 @@ def _numbers_in(value: Any) -> Iterator[Decimal]:
     if isinstance(value, int | float):
         yield Decimal(str(value))
     elif isinstance(value, str):
-        cleaned = _DATE_TIME.sub(" ", _CITATION.sub(" ", value))
-        for m in _NUMBER.finditer(cleaned):
+        for m in _NUMBER.finditer(take_moments(value)[1]):
             yield Decimal(m.group(2).replace(",", "") + (m.group(3) or ""))
     elif isinstance(value, Mapping):
         for key, item in value.items():
@@ -207,22 +204,53 @@ def _numbers_in(value: Any) -> Iterator[Decimal]:
             yield from _numbers_in(item)
 
 
-def _allowed_numbers(payload: Mapping[str, Any], cited: set[str]) -> set[Decimal]:
-    allowed: set[Decimal] = set()
+def _strings_in(value: Any) -> Iterator[str]:
+    if isinstance(value, str):
+        yield value
+    elif isinstance(value, Mapping):
+        for key, item in value.items():
+            if key != "record_id":
+                yield from _strings_in(item)
+    elif isinstance(value, list | tuple):
+        for item in value:
+            yield from _strings_in(item)
+
+
+@dataclass(slots=True)
+class _Facts:
+    """What the cited records say: their numbers, dates and clock times."""
+
+    numbers: set[Decimal] = field(default_factory=set)
+    dates: set[date] = field(default_factory=set)
+    times: set[str] = field(default_factory=set)
+
+
+def _facts(payload: Mapping[str, Any], cited: set[str]) -> _Facts:
+    facts = _Facts()
     for record in _records(payload):
-        if str(record["record_id"]) in cited:
-            allowed.update(_numbers_in(record))
-    return allowed
-
-
-def _written_numbers(text: str) -> Iterator[tuple[str, Decimal]]:
-    cleaned = _DATE_TIME.sub(" ", _CITATION.sub(" ", text))
-    for m in _NUMBER.finditer(cleaned):
-        raw = m.group(0).strip()
-        try:
-            yield raw, Decimal(m.group(2).replace(",", "") + (m.group(3) or ""))
-        except InvalidOperation:  # pragma: no cover (the pattern only matches digits)
+        if str(record["record_id"]) not in cited:
             continue
+        facts.numbers.update(_numbers_in(record))
+        for text in _strings_in(record):
+            moments, _ = take_moments(text)
+            facts.dates.update(value for _, value in moments.dates if value is not None)
+            for _, value in moments.times:
+                # "18:10:05" may be written as "18:10"; an offset ("+00:00") only as itself.
+                facts.times.update({value, value if value[0] in "+-" else value[:5]})
+    return facts
+
+
+def _read(text: str, cited: set[str]) -> tuple[Moments, list[tuple[str, Decimal]]]:
+    """The dates and times ``text`` states, and its numbers. The cited ``record_id``s are left
+    out: they are citations wherever they stand, and any other id still counts (#568)."""
+    for record_id in cited:
+        text = re.sub(rf"(?<![\w-]){re.escape(record_id)}(?![\w-])", " ", text)
+    moments, rest = take_moments(text)
+    numbers = [
+        (m.group(0).strip(), Decimal(m.group(2).replace(",", "") + (m.group(3) or "")))
+        for m in _NUMBER.finditer(rest)
+    ]
+    return moments, numbers
 
 
 def _matches(written: Decimal, allowed: set[Decimal]) -> bool:
@@ -244,11 +272,18 @@ def _text_of(parsed: BaseModel) -> list[str]:
 def _check_text(
     texts: Sequence[str], payload: Mapping[str, Any], cited: set[str], failures: list[str]
 ) -> None:
-    allowed = _allowed_numbers(payload, cited)
+    facts = _facts(payload, cited)
     for text in texts:
-        for raw, number in _written_numbers(text):
-            if not _matches(number, allowed):
+        moments, numbers = _read(text, cited)
+        for raw, number in numbers:
+            if not _matches(number, facts.numbers):
                 failures.append(f"number {raw!r} is not in the cited records")
+        for raw, day in moments.dates:
+            if day not in facts.dates:
+                failures.append(f"date {raw!r} is not in the cited records")
+        for raw, clock in moments.times:
+            if clock not in facts.times:
+                failures.append(f"time {raw!r} is not in the cited records")
         for pattern in DECISION_PATTERNS:
             if (m := pattern.search(text)) is not None:
                 failures.append(f"decision language: {m.group(0)!r}")
