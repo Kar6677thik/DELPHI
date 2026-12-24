@@ -6,7 +6,7 @@ For a payment it loads the payer's history snapshot as of the payment's initiati
 (``build_payment_features``, docs/13 §2), so serving cannot drift from training. Then:
 
 - ``p_payment``: the ACTIVE ``PRIOR`` model's calibrated probabilities (docs/13 §4);
-- ``top_features``: its top ``pred_contrib`` entries for the most probable class, each
+- ``top_features``: its top contributions for the most probable class, each
   ``{"feature", "value", "contribution"}`` (docs/13 §1);
 - ``anomaly_percentile``: ``q`` from the ACTIVE ``ANOMALY`` model (docs/13 §5);
 - ``p_mule_payer``: the payer account's mule score as of the initiation (``MuleScores``,
@@ -14,7 +14,8 @@ For a payment it loads the payer's history snapshot as of the payment's initiati
   MULE to the KB's open mass (docs/06 §11).
 
 It reads the `bank` tables through ``delphi.sim.api`` as ``delphi_app``, never ``sim_truth``.
-Without an ACTIVE ``PRIOR`` or ``ANOMALY`` artifact it raises ``NOT_INITIALISED``.
+Without an ACTIVE ``PRIOR`` or ``ANOMALY`` artifact it raises ``NOT_INITIALISED``, and also while
+the ACTIVE one is in an obsolete format: the worker retrains it at start (ADR-0020).
 
 **Reload.** The loaded models are cached by artifact id. Every call reads the ACTIVE ids (one
 small query on ``model_artifacts``) and loads a blob only when an id changed, so an artifact
@@ -36,14 +37,18 @@ from sqlalchemy import Connection, Engine
 
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, NotFoundError, ProblemCode
+from delphi.platform.logging import get_logger
 from delphi.sensing.anomaly import AnomalyModel, FlatForest
 from delphi.sensing.artifacts import ArtifactKind, active_artifact_ids, load_blob
+from delphi.sensing.boosting import ObsoleteArtifactError
 from delphi.sensing.config import SensingConfig, load_sensing_config
 from delphi.sensing.features import build_payment_features
 from delphi.sensing.history import cached_mule_score, load_payment_snapshot
 from delphi.sensing.mule_scores import MuleScores
 from delphi.sensing.prior import PriorModel
 from delphi.sim import api as bank
+
+log = get_logger(__name__)
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -65,6 +70,17 @@ _LOADERS: dict[ArtifactKind, Callable[[bytes], Any]] = {
     ArtifactKind.PRIOR: PriorModel.from_bytes,
     ArtifactKind.ANOMALY: _Anomaly.load,
 }
+
+
+def _load(kind: ArtifactKind, blob: bytes) -> Any | None:
+    """The model, or ``None`` for an artifact this version can no longer score with."""
+    try:
+        return _LOADERS[kind](blob)
+    except ObsoleteArtifactError as exc:
+        log.warning("sensing.artifact_obsolete", kind=kind.value, reason=str(exc))
+        return None
+
+
 _REQUIRED = (ArtifactKind.PRIOR, ArtifactKind.ANOMALY)
 
 
@@ -98,7 +114,7 @@ class SensingInference:
 
     def _sync(self, conn: Connection) -> dict[ArtifactKind, UUID]:
         active = active_artifact_ids(conn)
-        for kind, loader in _LOADERS.items():
+        for kind in _LOADERS:
             artifact_id = active.get(kind)
             cached = self._models.get(kind)
             if artifact_id is None or (cached is not None and cached[0] == artifact_id):
@@ -106,7 +122,7 @@ class SensingInference:
             with self._lock:
                 cached = self._models.get(kind)
                 if cached is None or cached[0] != artifact_id:
-                    self._models[kind] = (artifact_id, loader(load_blob(conn, artifact_id)))
+                    self._models[kind] = (artifact_id, _load(kind, load_blob(conn, artifact_id)))
         return active
 
     def prior_inputs(self, payment: bank.PaymentView) -> PriorInputs:
@@ -114,10 +130,11 @@ class SensingInference:
         config = self._settings.features
         with self._engine.connect() as conn:
             active = self._sync(conn)
-            missing = [k.value for k in _REQUIRED if k not in active]
+            missing = [k.value for k in _REQUIRED if k not in active or self._models[k][1] is None]
             if missing:
                 raise DelphiError(
-                    f"No ACTIVE sensing model of kind {', '.join(missing)}; train one first.",
+                    f"No usable ACTIVE sensing model of kind {', '.join(missing)}; "
+                    "train one first.",
                     code=ProblemCode.NOT_INITIALISED,
                 )
             mule = ArtifactKind.MULE in active

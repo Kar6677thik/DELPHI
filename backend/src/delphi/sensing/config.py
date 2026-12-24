@@ -74,13 +74,15 @@ class PriorGate(BaseModel):
 
 
 class PriorConfig(BaseModel):
-    """The LightGBM multiclass prior model (docs/13 §4)."""
+    """The XGBoost multiclass prior model (docs/13 §4)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     classes: tuple[str, ...] = Field(min_length=2)
     num_leaves: int = Field(gt=1)
     learning_rate: float = Field(gt=0)
+    min_child_weight: float = Field(ge=0)
+    reg_lambda: float = Field(ge=0)
     n_estimators: int = Field(gt=0)
     early_stopping_rounds: int = Field(gt=0)
     seed: int
@@ -111,12 +113,14 @@ class MuleGate(BaseModel):
 
 
 class MuleConfig(BaseModel):
-    """The LightGBM binary mule scorer (docs/13 §6)."""
+    """The XGBoost binary mule scorer (docs/13 §6)."""
 
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     num_leaves: int = Field(gt=1)
     learning_rate: float = Field(gt=0)
+    min_child_weight: float = Field(ge=0)
+    reg_lambda: float = Field(ge=0)
     n_estimators: int = Field(gt=0)
     seed: int
     negative_min_age_days: float = Field(gt=0)

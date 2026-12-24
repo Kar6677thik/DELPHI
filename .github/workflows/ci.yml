@@ -190,6 +190,11 @@ jobs:
         run: |
           uv export --frozen --no-dev --no-hashes --no-emit-project > "$RUNNER_TEMP/requirements.txt"
           uvx pip-audit==2.9.0 --requirement "$RUNNER_TEMP/requirements.txt" --strict --progress-spinner off
+          # Advisories are matched by package name. `xgboost-cpu` is the code of `xgboost`, whose own
+          # line is for macOS only, so audit that name at the version we ship (ADR-0020).
+          sed -nE 's/^xgboost-cpu==([^ ;]+).*/xgboost==\1/p' "$RUNNER_TEMP/requirements.txt" > "$RUNNER_TEMP/aliases.txt"
+          test -s "$RUNNER_TEMP/aliases.txt"
+          uvx pip-audit==2.9.0 --requirement "$RUNNER_TEMP/aliases.txt" --no-deps --disable-pip --strict --progress-spinner off
       - name: Python code (bandit 1.8.6, settings in pyproject.toml)
         working-directory: backend
         run: uvx bandit[toml]==1.8.6 --configfile pyproject.toml --recursive src --quiet

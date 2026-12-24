@@ -2,7 +2,8 @@
 (`POST /admin/sensing/train`, docs/13 §7), reading the ACTIVE artifacts, and whether the
 dataset and the models are ready (`GET /status`, docs/20 §3), which hypotheses each profile's
 ``p_model`` covers for a KB promotion's open-mass check (``model_hypotheses``, docs/06 §11), the
-online inference
+retrain a worker queues for artifacts it can no longer read (``retrain_obsolete``), the online
+inference
 (``SensingInference``: the Guardian's ``PriorPort`` and ``p_mule(account)``, docs/13 §1, §7), and
 building the Guardian's ``p_model`` with the payer's mule score (``with_payer_mule``,
 docs/06 §11)."""
@@ -17,21 +18,34 @@ from sqlalchemy.orm import Session
 
 from delphi.platform.clock import Clock
 from delphi.platform.errors import DelphiError, InvalidStateTransitionError, ProblemCode
-from delphi.platform.jobs import Enqueued, JobRecord, JobStatus, JobType, enqueue, list_jobs
+from delphi.platform.jobs import (
+    Enqueued,
+    JobRecord,
+    JobStatus,
+    JobType,
+    enqueue,
+    get_job,
+    list_jobs,
+)
+from delphi.platform.logging import get_logger
 from delphi.platform.tables import jobs
 from delphi.sensing.artifacts import (
     ArtifactKind,
     StoredArtifact,
     active_artifacts,
     model_hypotheses,
+    obsolete_artifacts,
 )
 from delphi.sensing.config import FeatureConfig, load_sensing_config
 from delphi.sensing.features import build_payment_features
 from delphi.sensing.history import load_payment_snapshot
 from delphi.sensing.inference import PriorInputs, SensingInference
+from delphi.sensing.jobs import SEED_CUTOFF
 from delphi.sensing.mule_scores import MuleScores
 from delphi.sensing.prior import with_payer_mule
-from delphi.sim.api import current_dataset
+from delphi.sim.api import current_dataset, history_window
+
+log = get_logger(__name__)
 
 __all__ = [
     "ArtifactKind",
@@ -47,6 +61,7 @@ __all__ = [
     "model_hypotheses",
     "mule_score_fallback",
     "request_training",
+    "retrain_obsolete",
     "scout_feature_config",
     "scout_features",
     "with_payer_mule",
@@ -56,11 +71,17 @@ _ACTIVE = (JobStatus.QUEUED.value, JobStatus.RUNNING.value)
 
 
 def request_training(
-    session: Session, clock: Clock, *, idempotency_key: str, created_by: UUID | None
+    session: Session,
+    clock: Clock,
+    *,
+    idempotency_key: str,
+    created_by: UUID | None,
+    cutoff: str | None = None,
 ) -> Enqueued:
     """Queue ``TRAIN_SENSING`` on the dataset in the bank, in the caller's transaction. A key
     already used returns that job. Otherwise 409 ``INVALID_STATE_TRANSITION`` without a
-    dataset, and 409 ``JOB_ALREADY_RUNNING`` while a training job is queued or running."""
+    dataset, and 409 ``JOB_ALREADY_RUNNING`` while a training job is queued or running.
+    ``cutoff`` is the job's ``params.cutoff`` (docs/13 §7); without one it is when the job runs."""
     known = session.execute(
         select(jobs.c.id).where(jobs.c.idempotency_key == idempotency_key)
     ).scalar_one_or_none()
@@ -84,9 +105,51 @@ def request_training(
         clock,
         JobType.TRAIN_SENSING,
         idempotency_key=idempotency_key,
-        params={"dataset_id": str(dataset.id)},
+        params={"dataset_id": str(dataset.id)} | ({"cutoff": cutoff} if cutoff else {}),
         created_by=created_by,
     )
+
+
+def retrain_obsolete(session: Session, clock: Clock) -> Enqueued | None:
+    """Queue ``TRAIN_SENSING`` when an ACTIVE artifact is in a format this version no longer
+    scores with (ADR-0020), in the caller's transaction. The worker calls it at start, so a
+    release that changes the format replaces the models by itself, once per set of artifacts.
+
+    Models that learned what the seed's history knew are replaced by models that do too; any
+    later cutoff becomes the time the job runs, as for a manual retrain. ``None`` when nothing is
+    obsolete, or when training cannot be queued (a job is already queued, or no dataset). A
+    retrain that finished without replacing them is not run again: it logs an error, because only
+    a manual retrain helps then (docs/23 §9)."""
+    obsolete = obsolete_artifacts(session)
+    if not obsolete:
+        return None
+    ids = "-".join(sorted(str(a.id) for a in obsolete.values()))
+    dataset = current_dataset(session)
+    seeded = dataset is not None and all(
+        a.training_cutoff <= history_window(dataset).end for a in obsolete.values()
+    )
+    try:
+        queued = request_training(
+            session,
+            clock,
+            idempotency_key=f"TRAIN_SENSING:obsolete-{ids}",
+            created_by=None,
+            cutoff=SEED_CUTOFF if seeded else None,
+        )
+    except DelphiError as exc:
+        log.warning("sensing.retrain_not_queued", reason=exc.detail)
+        return None
+    about = {"kinds": sorted(k.value for k in obsolete), "job": str(queued.job_id)}
+    if queued.created:
+        log.warning("sensing.retrain_queued", **about)
+    elif (job := get_job(session, queued.job_id)) is not None and job.status not in _ACTIVE:
+        log.error(
+            "sensing.retrain_left_obsolete_models",
+            **about,
+            status=job.status,
+            fix="POST /admin/sensing/train (docs/23 §9)",
+        )
+    return queued
 
 
 @dataclass(frozen=True, slots=True)
@@ -97,10 +160,17 @@ class Initialisation:
     dataset_ready: bool
     active: dict[ArtifactKind, StoredArtifact]
     seed_job: JobRecord | None
+    # ACTIVE, but in a format this version cannot score with (ADR-0020): not ready.
+    obsolete: frozenset[ArtifactKind] = frozenset()
+
+    @property
+    def missing_models(self) -> list[ArtifactKind]:
+        """The kinds with no ACTIVE model that can score."""
+        return [k for k in ArtifactKind if k not in self.active or k in self.obsolete]
 
     @property
     def models_ready(self) -> bool:
-        return set(self.active) == set(ArtifactKind)
+        return not self.missing_models
 
     @property
     def below_gate(self) -> list[ArtifactKind]:
@@ -119,6 +189,7 @@ def initialisation(session: Session) -> Initialisation:
         dataset_ready=dataset_ready,
         active=active_artifacts(session),
         seed_job=latest[0] if latest else None,
+        obsolete=frozenset(obsolete_artifacts(session)),
     )
 
 

@@ -5,7 +5,7 @@ even though all data is synthetic.
 
 ## 1. Threat model (STRIDE summary)
 
-Assets: availability of the demo, the Anthropic API key and budget, admin and FDE accounts,
+Assets: availability of the demo, the LLM API key (AICredits) and budget, admin and FDE accounts,
 the integrity of KB versions and the audit log, and the home server itself.
 
 | Threat | Example | Mitigation |
@@ -73,7 +73,8 @@ draft. This applies even to ADMIN.
 | Secret | Where | Rotation |
 |---|---|---|
 | DB passwords and URLs (`delphi_app`, `delphi_sim`, postgres superuser) | k8s Secrets `delphi-postgres`, `delphi-app`, `delphi-worker`, `delphi-migrate` (doc 23 §4); created by the bootstrap, never in git | Manual (doc 23 §7) |
-| `ANTHROPIC_API_KEY`, `DELPHI_SECRET_KEY` (keys the OTP digest, doc 08 §4), bootstrap admin | k8s Secret `delphi-app` | Manual; rotate the API key if it ever appears in a log. Rotating `DELPHI_SECRET_KEY` only fails OTPs in flight at that moment |
+| `ANTHROPIC_API_KEY` (the AICredits key, ADR-0021) | k8s Secret `delphi-worker` (only the worker calls the model) | Manual; rotate it if it ever appears in a log. A rupee budget on the key caps the loss if it leaks |
+| `DELPHI_SECRET_KEY` (keys the OTP digest, doc 08 §4), bootstrap admin | k8s Secret `delphi-app` | Manual. Rotating `DELPHI_SECRET_KEY` only fails OTPs in flight at that moment |
 | `delphi-deployer` token, cluster CA, Tailscale OIDC credential | GitHub environment `megatron` secrets and variables (doc 23 §3) | Token every 90 days, at once if leaked (doc 23 §7) |
 | `GHCR_PUSH_TOKEN` (classic PAT, `write:packages` only) | GitHub environment `production` secret, usable only from `main` (doc 23 §3) | On PAT expiry; immediately if leaked. No cluster pull credentials are needed (public package, A-05) |
 

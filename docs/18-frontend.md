@@ -418,26 +418,45 @@ share as the largest figure and the posterior as a tall bar, then what the custo
 this question (the candidates) and the risk table. "Phone only" shows the handset alone on black
 for the projector (Escape returns). The phone's requests and personas use the generated types;
 the phone stream's events (doc 16 §3) are typed by hand in `src/api/phone.ts` from doc 08 §4,
-since an SSE body has no OpenAPI schema. A browser cannot see the phone's call or screen, so
-the presenter sets them in **"Around the customer"**, above the phone (hidden in "Phone only"):
-- **the call:** no call, on a call with an unknown number, or on a call with a contact;
-- **"Screen shared or remote access":** sends both flags;
-- **typing:** natural, pasted and hesitant (a paste and a 34 s field dwell), or not their rhythm
-  (a cadence z of 4.1).
+since an SSE body has no OpenAPI schema.
+
+**The phone's own call and shared screen (#575).** Both are simulated on the handset, and
+neither ends the other. They keep running while the customer uses the bank app, which stays as
+they left it underneath.
+- **A call.** A floating button beside the bank app's name starts an incoming call. It rings
+  over the bank app until it is accepted or declined, and is never answered by itself. An
+  accepted call has its own screen (length, mute, speaker, end) and a green indicator in the
+  status bar that reopens it. The callers' numbers are ones no Indian mobile subscriber can have.
+- **Screen sharing.** Quick Settings (swipe down from the status bar, or press the battery) asks
+  before it starts, and stops it. While it runs, the status bar shows it and the screen has a
+  coloured edge. The browser is never asked to capture anything.
+- **Who calls next** is also set in Quick Settings: an unknown number (the default) or a saved
+  contact.
+- The Theatre's phone has neither. Opening the call's screen is not an app switch: a question's
+  `visibility_hidden_count` still counts only the browser's own (doc 08 §4).
+
+**"Around the customer"**, above the phone (hidden in "Phone only"), says what the bank app's SDK
+reports:
+- **the call, read from the phone:** no call (also while it only rings), on a call with an
+  unknown number, or on a call with a contact;
+- **the shared screen, read from the phone:** sends both flags, remote access and screen share;
+- **typing,** which a browser cannot see, so the presenter sets it: natural, pasted and hesitant
+  (a paste and a 34 s field dwell), or not their rhythm (a cadence z of 4.1).
 
 The payment carries these as its telemetry (doc 08 §5), with the session's real length from the
 moment the form opened. Each preset sits clearly on one side of the KB's classifier thresholds
 (a 20 s dwell, a cadence z of 3.0), so CALL_STATUS, DEVICE_POSTURE and SESSION_BEHAVIOUR observe
-what the presenter chose. The default is calm: no call, no shared screen, natural typing. S-1
-starts with "On a call, unknown number".
+what happened on the phone. The default is calm: no call, no shared screen, natural typing.
+Choosing another customer, or free play, starts from a calm phone.
 
 **Interactive stories.** The **Story** select (or `?story=S1`, from Admin) queues the story's
 `DEMO_STORY` job in `mode: interactive` and reads `GET /jobs/{id}` each second until it
 finishes. The job's result names the story's customer and the payment: the phone switches to
 that customer, the form starts filled in (the story's payee, shown as "New payee" when it is not
-saved; its amount, channel and device, S-2's being the new phone the job staged), and "Around the
-customer" starts where the story's scripted telemetry puts it. The presenter can still change
-either, then pays and answers as the customer. A failed job shows its error.
+saved; its amount, channel and device, S-2's being the new phone the job staged), and the phone
+starts where the story's scripted telemetry puts it. A scripted call rings: S-1's phone shows the
+unknown caller, and the presenter accepts it before paying. The presenter can still change
+anything, then pays and answers as the customer. A failed job shows its error.
 
 **The Theatre (`/theatre`).** The judges' view, full-screen on black and outside the app
 shell. It is the one place the quiet rules above give way to spectacle (bloom, light,

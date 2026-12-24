@@ -10,7 +10,7 @@ produces calibrated priors and scores that the engine consumes.
 | `p_model(h)` over the payment hypotheses {GENUINE, ATO, APP_DIGITAL_ARREST, APP_INVESTMENT} | Guardian prior (with the payer's `p_mule` for MULE, doc 06 §11) | dict, sums to 1 |
 | `q` anomaly percentile ∈ [0, 1] | Guardian prior (open mass) | float |
 | `p_mule(account)` | BENEFICIARY_INTEL (payee), Guardian prior (payer, doc 06 §11), ACCOUNT_REVIEW prior, Chase | float |
-| top feature contributions (LightGBM `pred_contrib`) | DD pack, Guardian monitor | top 5 (feature, value, contribution) |
+| top feature contributions (XGBoost `pred_contribs`) | DD pack, Guardian monitor | top 5 (feature, value, contribution) |
 
 ## 2. Single feature code path (no training–serving skew)
 
@@ -122,8 +122,8 @@ does not intersect `PROBE_INPUT_FEATURES`.
   payment, and because a model hypothesis gets no open mass (doc 06 §11), MULE would vanish
   from the Guardian prior. MULE enters from the payer account's mule score instead (doc 06
   §11, `with_payer_mule`).
-- LightGBM multiclass (`objective=multiclass`, 4 classes). Hyperparameters are fixed in
-  `sensing/config.yaml` (num_leaves 31, learning_rate 0.05, n_estimators 400 with early
+- XGBoost multiclass (`objective=multi:softprob`, 4 classes; LightGBM before ADR-0020). Hyperparameters are fixed in
+  `sensing/config.yaml` (num_leaves 31, learning_rate 0.05, min_child_weight 20, reg_lambda 10, n_estimators 400 with early
   stopping on validation, class weights balanced by inverse frequency, seed 7).
 - **Training labels: only labels the bank has observed as of the training cutoff** (doc 14
   §7), never `sim_truth`. Unlabelled payments are excluded. Observed labels include the
@@ -170,7 +170,7 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   train. A class with no training rows (possible on `test`) gets no weight and no prior shift.
 - **Early stopping:** on the validation split's unweighted multiclass log loss, patience 50
   rounds (`early_stopping_rounds`), keeping the best iteration. Training is deterministic
-  (LightGBM `deterministic`, one thread, `seed`).
+  (XGBoost `hist`, one thread, `seed`).
 - **Temperature and prior shift** (`fit_calibration`): L-BFGS-B on the validation NLL over
   log T (bounded by `temperature_bounds`, [0.05, 20]) and `b` for the classes with validation
   rows; the first such class anchors `b` (only differences matter), and a class without
@@ -179,7 +179,7 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
 - **Metrics:** a class with no positives (or no negatives) in the test split has AUC `null`,
   and macro AUC averages the classes that have one. An undefined macro AUC, or no test split,
   fails the gate where it is enforced.
-- **Contributions:** LightGBM `pred_contrib` for one class, divided by T (so they add up, with
+- **Contributions:** XGBoost `pred_contribs` for one class, divided by T (so they add up, with
   the bias and `b / T`, to that class's calibrated logit). By default, for the most probable class; the top
   `top_contributions` by absolute value, ties in feature order.
 
@@ -222,7 +222,8 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   - `device_shared_accounts_30d` counts other accounts that paid, in the last 30 days, from a
     device fingerprint this account paid from in those 30 days;
   - `complaints_linked` counts complaints that name the account as a counterparty.
-- LightGBM binary (num_leaves 15, n_estimators 300, seed 7); isotonic calibration on validation.
+- XGBoost binary (num_leaves 15, min_child_weight 5, reg_lambda 10, n_estimators 300, seed 7); isotonic
+  calibration on validation.
 - Labels: accounts labelled MULE (registry listing, investigator disposition, complaint) vs
   accounts with ≥ 30 days of activity and no fraud label.
 - Gate: AUC ≥ 0.90 on test (`eval` profile).
@@ -258,7 +259,7 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   class's test part is its latest. Split by date alone, mules whose first activity is early
   all fell in train, and the gate rested on 8–11 test mules out of about 680. The split has no
   random draw: the same database gives the same split whatever the training seed, which
-  drives LightGBM only. What it gives up: with one date cut, every train account came before
+  drives XGBoost only. What it gives up: with one date cut, every train account came before
   every test account; now the two classes are cut at different dates, so some test mules
   first appear before some train non-mules. No feature leaks across, because each account's
   features are taken at its own `as_of` (below).
@@ -319,7 +320,7 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   p95 ≤ 20 ms per payment (NFR-03).
 - **Implementation** (#92): `delphi.sensing.api.SensingInference` is the Guardian's
   `PriorPort` (`prior_inputs(payment) → PriorInputs`: `p_payment`, `q`, the payer's `p_mule`,
-  the top 5 `pred_contrib` entries `{feature, value, contribution}` for the most probable
+  the top 5 contributions `{feature, value, contribution}` for the most probable
   class) and serves `p_mule(account, as_of)` (`MuleScores`, §6) to its other consumers. It
   builds the features with `build_payment_features` on the `delphi.sensing.history` snapshot
   as of the payment's initiation (§2), as `delphi_app`. Loaded models are cached by artifact
@@ -332,7 +333,18 @@ the artifact belong to `TRAIN_SENSING` (#88). Gaps the text above leaves open, f
   computed by `FlatForest`, which walks the isolation forest's trees as flat arrays and gives
   `score_samples`' value (a unit test checks it): `score_samples` on one row takes ~20 ms for
   200 trees. The p95 is measured by the benchmark-marked `test_inference_p95` on `test`; the
-  largest parts are the snapshot's ~8 PostgreSQL round trips and `pred_contrib` (~8 ms).
+  largest parts are the snapshot's ~8 PostgreSQL round trips and the contributions.
+- **A format this version can't score with** (ADR-0020). Each PRIOR and MULE blob names its
+  format. When a release changes how the trees are stored, the ACTIVE artifacts it finds are
+  *obsolete*: their classes can still be read (doc 06 §11's check needs them), but they score
+  nothing. When the worker starts, it queues one `TRAIN_SENSING` for them (key
+  `TRAIN_SENSING:obsolete-<artifact ids>`, so a restart does not queue another), with the seed's
+  cutoff if the old models used it, else the time it runs. Until that job finishes, PRIOR raises
+  `NOT_INITIALISED`, the mule score is the 0.10 fallback, the sweep skips, and `GET /status` counts
+  the kind as not ready. If the job finishes without replacing them (it failed, or the kind is in
+  its `not_trained`), it is not run again: each worker start logs
+  `sensing.retrain_left_obsolete_models`, and a manual retrain is the fix (doc 23 §9). A model that
+  replaces an obsolete one is activated even below its gate, as the first of its kind is.
 - **Retraining with a promoted typology:** if the ACTIVE KB has typologies that are not model
   classes and have ≥ 50 labels, the retrain adds them as classes. The KB does not change: class
   membership is read from the active artifact (doc 06 §11).

@@ -1,7 +1,8 @@
 # 15 — LLM integration (Claude)
 
-Module `delphi.llm`. ADR-0004 (the LLM never decides) and ADR-0007 (Claude plus a template
-fallback).
+Module `delphi.llm`. ADR-0004 (the LLM never decides), ADR-0007 (Claude plus a template
+fallback) and [ADR-0021](adr/0021-claude-through-the-aicredits-gateway.md)
+(Claude is called through the AICredits gateway).
 
 ## 1. What the LLM is allowed to do
 
@@ -44,25 +45,28 @@ fails → `TemplateLlm`. The stored record says which provider produced the text
 
 | Setting | Value |
 |---|---|
-| Model | `claude-opus-5-5` (env `DELPHI_LLM_MODEL`; the default model per Anthropic guidance) |
+| Endpoint | The AICredits gateway: `ANTHROPIC_BASE_URL=https://api.aicredits.in`, without `/v1` (ADR-0021). The SDK reads this variable; unset, it calls Anthropic directly |
+| Model | `anthropic/claude-haiku-5.5` (env `DELPHI_LLM_MODEL`), the gateway's id for Claude Haiku 5.5 (ADR-0021). The code default is `claude-opus-5-5`, for Anthropic's own endpoint |
 | Thinking | omitted (adaptive by default on this model; it cannot be disabled) |
 | Effort | `output_config.effort = "low"` for narratives and descriptions, `"medium"` for question variants. Set it explicitly: the model's default is `medium` |
 | Structured output | Pydantic schema via the SDK's structured-output parse helper (`output_config.format`), so the response is schema-validated |
 | Sampling params | none (`temperature`/`top_p`/`top_k` are rejected by the current API version) |
 | Prefill | none (not supported) |
-| Refusals | check `stop_reason == "refusal"` before reading content → status REFUSED → template fallback. Enable the server-side fallback (`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`) |
+| Refusals | check `stop_reason == "refusal"` before reading content → status REFUSED → template fallback. Enable the server-side fallback (`betas=["server-side-fallback-2026-07-01"]`, `fallbacks="default"`). `DELPHI_LLM_SERVER_FALLBACK=false` leaves it out (default `true`): for a model with no fallback models, or an endpoint that does not take the field (#568) |
 | Timeout / retries | client `timeout=20.0` s, `max_retries=2` (the SDK retries 408/409/429/5xx). Worst case ≈ 60 s, which is acceptable for async jobs |
 | max_tokens | 1,024 (narratives, descriptions), 4,096 (question variants) |
 | Budget guard | `DELPHI_LLM_DAILY_TOKEN_BUDGET` (default 2,000,000 input+output tokens per UTC day), tracked in `llm_calls`. Above it → BUDGET_EXCEEDED → template. Every purpose draws on this one allowance: question-variant drafting (`POST /question-bank/generate`) too, so once enough drafting in a day reaches the budget, the calls whose budget check comes after that use their templates, evidence narratives and case summaries included (#372). What the model wrote before, and a call already past its check, keep the model's text. Once the budget is reached, question-variant drafting makes no drafts (it has no template, §1: the job ends with none drafted), where the other purposes fall back to their templates (#451). Drafting is an FDE's action, a few calls a day, so it has no allowance of its own |
 | Kill switch | `DELPHI_LLM_PROVIDER=template` |
-| Secret | `ANTHROPIC_API_KEY` from the k8s Secret `delphi-app`. Never logged |
+| Secret | `ANTHROPIC_API_KEY` (the AICredits key, with a rupee budget set on it) from the k8s Secret `delphi-worker`: only the worker calls the model. Never logged |
 
-The model id is configuration, so a later change to the Sonnet/Haiku tier for cost is a config
-change. The owner decides that.
+On the gateway, `DELPHI_LLM_SERVER_FALLBACK=false` is required (#568, ADR-0021). The endpoint and
+the model are configuration, so changing either is a config change. The owner decides that, and
+`just llm-eval` (§8) must pass on the new setup first.
 
 **Implementation** (`delphi.llm.anthropic_llm.AnthropicLlm`, #104 part 2):
 
-- **One call:** `client.beta.messages.create` (the beta surface carries `fallbacks`). The
+- **One call:** `client.beta.messages.create` (the beta surface carries `fallbacks`), or
+  `client.messages.create` with the same request when the server-side fallback is off. The
   structured output is the raw `output_config.format` JSON schema, built from the purpose's
   Pydantic model (`output_schema`). The keywords the API does not take (string lengths, array
   sizes, numeric bounds) are left out, and every object is closed with
@@ -87,6 +91,13 @@ Prompts are versioned files in `backend/src/delphi/llm/prompts/<purpose>/v<N>.md
 - The user payload is JSON inside `<evidence>…</evidence>`. Every record has a `record_id`.
 - The output schema requires citations by `record_id`.
 - Stable content first and the variable payload last (prompt-caching friendly).
+- `EVIDENCE_NARRATIVE` and `CASE_SUMMARY` (`v2`, #568) say what every `facts` field of §7 means.
+  No check in §5 catches a fact that is quoted right and explained wrong: with `v1`, a model
+  reported `departure_share`, a threshold, as what had happened. A new or changed field changes
+  the prompts too (a unit test looks for every field). They also ask for ISO dates, amounts in
+  rupees, no `record_id` in the text, no judgement of the facts, and nothing about checks that
+  are not in the evidence.
+- An old version stays in the repository: `llm_calls` names the version that produced each text.
 
 `EVIDENCE_NARRATIVE` output schema:
 
@@ -106,7 +117,12 @@ Option keys MUST equal the source probe's keys exactly.
    citation is present.
 3. **Numeric fidelity**: every number in `finding` (parsed including Indian digit grouping
    "4,80,000", "₹", "%", decimals) equals a number in the cited records, after normalisation
-   (₹ ↔ paise / 100, percentages ↔ fractions × 100, rounded to the precision shown).
+   (₹ ↔ paise / 100, percentages ↔ fractions × 100, rounded to the precision shown). Dates and
+   clock times are held to the same rule (#568): each one equals a date or time in the cited
+   records. A date is read in ISO form, as day-month-year in digits, or with the month in English
+   words; a time as `18:10`, with seconds or am/pm; and an ISO time's UTC offset must match too.
+   A date or time in any other form is read as plain numbers. A cited `record_id` in the text is
+   a citation, not a number. Any other id is read, and so is anything else in brackets.
 4. **No decision language**: case-insensitive regex blocklist (`\b(confirm(ed)?|is|are)\s+(a\s+)?(fraud|mule|scam)\b`,
    `\bshould\s+(be\s+)?(block|hold|freeze|release)`, `\bguilty\b`, `\binnocent\b`, …) kept in
    `llm/validators.py`.
@@ -127,7 +143,8 @@ Validation results are stored in `llm_calls.validation`.
 
 ## 6. Data minimisation (even though all data is synthetic)
 
-The payload contains pseudonyms (`CUST-1234`, `ACC-…5678` masked to the last 4 digits) and only
+The payload goes to the gateway and from there to Anthropic. The gateway normally keeps request and
+response content for 7 days (ADR-0021). The payload contains pseudonyms (`CUST-1234`, `ACC-…5678` masked to the last 4 digits) and only
 the facts for the record. No names, phone numbers or full account numbers are sent. The mapping
 lives only in the database. `llm_calls` stores the redacted payload and the output for 30 days,
 for audit (doc 17 §6).
@@ -169,10 +186,10 @@ that fits the schema's 80 characters (with "…"), since a template name lists t
 template: without a model, no variants are drafted.
 
 **Implementation** (#104): `delphi.llm.port` (the port), `template`, `validators`, `minimise`,
-`prompts` (`prompts/<PURPOSE>/v1.md`), and `service.LlmService`, which runs the fallback chain
+`prompts` (`prompts/<PURPOSE>/v<N>.md`), and `service.LlmService`, which runs the fallback chain
 and records every attempt (model or template) in `llm_calls`. The daily budget counts model
-tokens only. The validators read numbers as written (Indian grouping, `₹`, `%`, decimals) and
-skip citation brackets, dates and clock times; ₹ amounts match `*_paise` facts / 100, and
+tokens only. The validators read numbers as written (Indian grouping, `₹`, `%`, decimals), and
+dates and clock times through `delphi.llm.moments`; ₹ amounts match `*_paise` facts / 100, and
 percentages match fractions × 100.
 
 ## 8. Evaluation of the LLM path (`just llm-eval`, manual, costs money)

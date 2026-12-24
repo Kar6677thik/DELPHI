@@ -58,6 +58,10 @@ class FakeClient:
         self.outcome = outcome
         self.calls: list[dict[str, Any]] = []
         self.beta = SimpleNamespace(messages=SimpleNamespace(create=self._create))
+        self.messages = SimpleNamespace(create=self._create_stable)
+
+    def _create_stable(self, **kwargs: Any) -> Any:
+        return self._create(stable_api=True, **kwargs)
 
     def _create(self, **kwargs: Any) -> Any:
         self.calls.append(kwargs)
@@ -87,6 +91,30 @@ def test_the_request_follows_docs_15_section_3() -> None:
         message["content"].startswith("<evidence>") and '"record_id": "ev-1"' in message["content"]
     )
     assert call["system"].startswith("You write investigator notes")
+
+
+def test_the_server_side_fallback_can_be_turned_off() -> None:
+    """#568: for a model without fallback models, or an endpoint that does not take the field.
+    Everything else in the request stays the same."""
+    llm, client = _llm(_reply(json.dumps(GOOD)))
+    llm.generate(_request())
+    plain = AnthropicLlm(model=MODEL, server_fallback=False, client=client)  # type: ignore[arg-type]
+    assert plain.generate(_request()).status is LlmStatus.OK
+    with_fallback, without = client.calls
+    assert without.pop("stable_api") is True and "stable_api" not in with_fallback
+    assert with_fallback.pop("betas") and with_fallback.pop("fallbacks") == "default"
+    assert without == with_fallback
+
+
+def test_the_setting_turns_the_server_side_fallback_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    built: list[dict[str, Any]] = []
+    monkeypatch.setattr("delphi.llm.service.AnthropicLlm", lambda **kw: built.append(kw))
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key")
+    base = {"database_url": "postgresql://unused/db", "llm_provider": "anthropic"}
+    primary_provider(Settings(**base))
+    monkeypatch.setenv("DELPHI_LLM_SERVER_FALLBACK", "false")
+    primary_provider(Settings(**base))
+    assert [kw["server_fallback"] for kw in built] == [True, False]
 
 
 def test_question_variants_run_at_medium_effort() -> None:

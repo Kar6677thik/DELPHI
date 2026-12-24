@@ -1,4 +1,4 @@
-"""The prior model: LightGBM multiclass over the payment hypotheses, prior-shift corrected
+"""The prior model: XGBoost multiclass over the payment hypotheses, prior-shift corrected
 and temperature-scaled (docs/13 §1, §4, FR-SNS-03).
 
     p_model(h | x) = softmax((z(x) + b) / T)_h
@@ -28,23 +28,31 @@ from __future__ import annotations
 import io
 import itertools
 import math
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 import joblib
-import lightgbm as lgb
 import numpy as np
 from numpy.typing import NDArray
 from scipy.optimize import minimize
 from sklearn.metrics import log_loss, roc_auc_score
 
+from delphi.sensing.boosting import (
+    Booster,
+    ObsoleteArtifactError,
+    dump_trees,
+    load_trees,
+    margins,
+    train_trees,
+    tree_contributions,
+)
 from delphi.sensing.config import PriorConfig, PriorGate, SplitParts
 
 FloatMatrix = NDArray[np.float64]
 IntArray = NDArray[np.int64]
-_BLOB_FORMAT = 2  # 2 adds prior_shift; format 1 blobs load with no shift
-_READABLE_FORMATS = (1, 2)
+_BLOB_FORMAT = 3  # 3: XGBoost trees (ADR-0020)
+_LIGHTGBM_FORMATS = (1, 2)  # their classes can still be read, but not their trees
 _DAY_US = 86_400_000_000
 _MATRIX_NDIM = 2
 # Split codes returned by ``matured_split``.
@@ -217,7 +225,7 @@ def _softmax(logits: FloatMatrix) -> FloatMatrix:
 
 @dataclass(frozen=True, slots=True)
 class Contribution:
-    """One feature's share of a class's calibrated logit (LightGBM ``pred_contrib`` / T)."""
+    """One feature's share of a class's calibrated logit (tree SHAP / T)."""
 
     feature: str
     value: float
@@ -226,14 +234,14 @@ class Contribution:
 
 def _payload(blob: bytes) -> dict[str, Any]:
     payload: dict[str, Any] = joblib.load(io.BytesIO(blob))
-    if payload.get("format") not in _READABLE_FORMATS:
+    if payload.get("format") not in (_BLOB_FORMAT, *_LIGHTGBM_FORMATS):
         raise ValueError(f"unknown prior artifact format {payload.get('format')!r}")
     return payload
 
 
 @dataclass(frozen=True, slots=True, eq=False)
 class PriorModel:
-    booster: lgb.Booster
+    booster: Booster
     classes: tuple[str, ...]
     feature_list: tuple[str, ...]
     temperature: float
@@ -243,8 +251,7 @@ class PriorModel:
 
     def logits(self, matrix: FloatMatrix) -> FloatMatrix:
         """The calibrated logits ``(z + b) / T``."""
-        raw = np.asarray(self.booster.predict(matrix, raw_score=True), dtype=np.float64)
-        raw = raw.reshape(len(matrix), len(self.classes))
+        raw = margins(self.booster, matrix)
         if self.prior_shift:
             raw = raw + np.asarray(self.prior_shift, dtype=np.float64)
         result: FloatMatrix = raw / self.temperature
@@ -267,15 +274,14 @@ class PriorModel:
         (ties by feature order). ``hypothesis`` defaults to the most probable class. The prior
         shift is a per-class constant, so like the bias it is not a feature contribution."""
         matrix = feature_matrix([features], self.feature_list)
-        k = len(self.feature_list) + 1  # each class's block ends with its bias term
-        contrib = np.asarray(self.booster.predict(matrix, pred_contrib=True), dtype=np.float64)
         if hypothesis is None:
             target = int(np.argmax(self.logits(matrix)[0]))
         elif hypothesis in self.classes:
             target = self.classes.index(hypothesis)
         else:
             raise PriorInputError(f"{hypothesis!r} is not a model class")
-        block = contrib[0, target * k : target * k + k - 1] / self.temperature
+        shares = tree_contributions(self.booster, matrix)[0, target]
+        block = shares[:-1] / self.temperature  # without the bias
         order = sorted(range(len(block)), key=lambda i: (-abs(block[i]), i))
         return tuple(
             Contribution(self.feature_list[i], float(matrix[0, i]), float(block[i]))
@@ -288,7 +294,7 @@ class PriorModel:
         joblib.dump(
             {
                 "format": _BLOB_FORMAT,
-                "booster": self.booster.model_to_string(),
+                "booster": dump_trees(self.booster),
                 "classes": list(self.classes),
                 "feature_list": list(self.feature_list),
                 "temperature": self.temperature,
@@ -307,15 +313,18 @@ class PriorModel:
 
     @classmethod
     def from_bytes(cls, blob: bytes) -> PriorModel:
+        """The model of a stored blob; ``ObsoleteArtifactError`` for one from before ADR-0020."""
         payload = _payload(blob)
+        if payload["format"] in _LIGHTGBM_FORMATS:
+            raise ObsoleteArtifactError("this prior artifact holds LightGBM trees; retrain it")
         return cls(
-            booster=lgb.Booster(model_str=payload["booster"]),
+            booster=load_trees(payload["booster"]),
             classes=tuple(payload["classes"]),
             feature_list=tuple(payload["feature_list"]),
             temperature=float(payload["temperature"]),
             top_contributions=int(payload["top_contributions"]),
             report=payload["report"],
-            prior_shift=tuple(float(b) for b in payload.get("prior_shift", ())),
+            prior_shift=tuple(float(b) for b in payload["prior_shift"]),
         )
 
 
@@ -542,47 +551,25 @@ def train_prior(
             raise PriorInputError("a split's columns do not match the feature list")
         if len(split) and (split.labels.min() < 0 or split.labels.max() >= n_classes):
             raise PriorInputError("labels must be class indices")
-    params = {
-        "objective": "multiclass",
-        "num_class": n_classes,
-        "num_leaves": config.num_leaves,
-        "learning_rate": config.learning_rate,
-        "seed": config.seed,
-        "deterministic": True,
-        "force_row_wise": True,
-        "num_threads": 1,
-        "verbosity": -1,
-    }
-    names = list(feature_list)
-    data = lgb.Dataset(
+    booster = train_trees(
+        {"objective": "multi:softprob", "num_class": n_classes, "eval_metric": "mlogloss"},
         train.features,
-        label=train.labels,
-        weight=class_weights(train.labels, n_classes),
-        feature_name=names,
-        free_raw_data=False,
+        train.labels,
+        num_leaves=config.num_leaves,
+        learning_rate=config.learning_rate,
+        min_child_weight=config.min_child_weight,
+        reg_lambda=config.reg_lambda,
+        seed=config.seed,
+        rounds=config.n_estimators,
+        weights=class_weights(train.labels, n_classes),
+        validation=(validation.features, validation.labels) if len(validation) else None,
+        patience=config.early_stopping_rounds,
     )
-    valid_sets: list[lgb.Dataset] = []
-    callbacks: list[Callable[..., Any]] = []
-    if len(validation):
-        valid_sets.append(lgb.Dataset(validation.features, label=validation.labels, reference=data))
-        callbacks.append(lgb.early_stopping(config.early_stopping_rounds, verbose=False))
-    booster = lgb.train(
-        params,
-        data,
-        num_boost_round=config.n_estimators,
-        valid_sets=valid_sets,
-        callbacks=callbacks,
-    )
-    if booster.best_iteration > 0:
-        booster = lgb.Booster(
-            model_str=booster.model_to_string(num_iteration=booster.best_iteration)
-        )
     shift = prior_shift(train.labels, n_classes)
     temperature = 1.0
     if len(validation):
-        raw = np.asarray(booster.predict(validation.features, raw_score=True), dtype=np.float64)
         temperature, shift = fit_calibration(
-            raw.reshape(len(validation), n_classes),
+            margins(booster, validation.features),
             validation.labels,
             shift,
             config.temperature_bounds,
@@ -614,7 +601,7 @@ def train_prior(
                 config.classes, np.bincount(train.labels, minlength=n_classes), strict=True
             )
         },
-        "boosting_rounds": booster.num_trees() // n_classes,
+        "boosting_rounds": booster.num_boosted_rounds(),
         "temperature": temperature,
         "prior_shift": dict(zip(config.classes, shift, strict=True)),
         "test": test_metrics,

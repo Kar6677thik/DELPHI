@@ -207,8 +207,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 /**
  * The payment an interactive `DEMO_STORY` job staged, from its result; `null` until it
- * succeeds. The story's scripted telemetry sets where "Around the customer" starts (S-1 is on a
- * call with an unknown number), and the presenter can still change it.
+ * succeeds. The story's scripted telemetry sets how the phone starts (S-1's rings with an
+ * unknown number), and the presenter can still change it.
  */
 export function stagedStory(job: JobView | undefined): StagedStory | null {
   if (job?.status !== 'SUCCEEDED' || !isRecord(job.result)) return null;

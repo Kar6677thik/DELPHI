@@ -69,16 +69,16 @@ test('E2E-S1: Kamala is protected, and her case ends in a complete DD pack', asy
   await page.goto('/phone?story=S1');
   await expect(page.getByText(/S-1 Kamala is staged/)).toBeVisible({ timeout: STAGED_WITHIN_MS });
   const around = page.getByRole('group', { name: 'Around the customer' });
-  await expect(around.getByRole('button', { name: 'On a call, unknown number' })).toHaveAttribute(
-    'aria-pressed',
-    'true',
-  );
+  // Her caller rings (#575): she accepts, and goes back to the bank app with the call running.
+  const phone = page.getByRole('region', { name: 'Customer’s phone' });
+  await phone.getByRole('button', { name: 'Accept' }).click();
+  await phone.getByRole('button', { name: 'Back to DemoBank' }).click();
+  await expect(around.getByText('On a call, unknown number')).toBeVisible();
   await expect(around.getByRole('button', { name: 'Natural' })).toHaveAttribute(
     'aria-pressed',
     'true',
   );
 
-  const phone = page.getByRole('region', { name: 'Customer’s phone' });
   const paid = page.waitForResponse(
     (r) => r.url().endsWith('/api/v1/guardian/sessions') && r.request().method() === 'POST',
   );
